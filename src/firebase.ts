@@ -91,6 +91,16 @@ export interface FirestoreErrorInfo {
   };
 }
 
+let quotaExceededTripped = false;
+
+export function isQuotaExceeded(): boolean {
+  return quotaExceededTripped;
+}
+
+export function setQuotaExceeded(): void {
+  quotaExceededTripped = true;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -104,6 +114,7 @@ export function handleFirestoreError(
     errStr.includes('429');
 
   if (isQuotaError) {
+    quotaExceededTripped = true;
     console.warn(`Firestore quota limit exceeded on [${operationType}] ${path}. Continuing using local cache/state.`);
     throw new Error('Firestore quota exceeded (offline fallback active).');
   }
