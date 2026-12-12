@@ -22,6 +22,27 @@ interface MobileFightControlsProps {
   onAction: (action: TouchFightAction) => void;
 }
 
+type RadialOptionId =
+  | 'block'
+  | 'kick'
+  | 'left_punch'
+  | 'right_punch'
+  | 'capture'
+  | 'break'
+  | 'jump';
+
+const ARC_TARGETS: Array<{
+  id: 'block' | 'kick' | 'left_punch' | 'right_punch';
+  xPct: number;
+  yPct: number;
+  angleRad: number;
+}> = [
+  { id: 'block', xPct: 18, yPct: 80, angleRad: Math.PI }, // 180° (left)
+  { id: 'kick', xPct: 26.3, yPct: 49, angleRad: (5 * Math.PI) / 6 }, // 150°
+  { id: 'left_punch', xPct: 49, yPct: 26.3, angleRad: (2 * Math.PI) / 3 }, // 120°
+  { id: 'right_punch', xPct: 80, yPct: 18, angleRad: Math.PI / 2 }, // 90° (up)
+];
+
 export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
   hud,
   player,
@@ -31,7 +52,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
   onAutoAimChange,
   onAction,
 }) => {
-  // Joystick tracking
+  // Left joystick tracking
   const joyBaseRef = useRef<HTMLDivElement | null>(null);
   const joyPointerIdRef = useRef<number | null>(null);
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
@@ -41,13 +62,28 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
   const lookPointerIdRef = useRef<number | null>(null);
   const lookLastPosRef = useRef({ x: 0, y: 0 });
 
-  // Hold-to-block tracking
+  // Direct hold-to-block tracking (without pressing AIM)
   const blockPointerIdRef = useRef<number | null>(null);
   const [blockPressed, setBlockPressed] = useState(false);
 
-  // Press/Hold-to-Aim nearest target tracking (only aims while pressed)
+  // Corner AIM circle radial slide-to-attack tracking
+  const radialPadRef = useRef<HTMLDivElement | null>(null);
+  const aimCircleRef = useRef<HTMLButtonElement | null>(null);
+  const optionBtnRefs = useRef<Record<RadialOptionId, HTMLButtonElement | null>>({
+    block: null,
+    kick: null,
+    left_punch: null,
+    right_punch: null,
+    capture: null,
+    break: null,
+    jump: null,
+  });
   const aimPointerIdRef = useRef<number | null>(null);
-  const [aimPressed, setAimPressed] = useState(false);
+  const aimOriginRef = useRef({ x: 0, y: 0 });
+  const aimBlockActiveRef = useRef(false);
+  const [aimActive, setAimActive] = useState(false);
+  const [aimDragOffset, setAimDragOffset] = useState({ x: 0, y: 0 });
+  const [hoveredOption, setHoveredOption] = useState<RadialOptionId | null>(null);
 
   // Release virtual inputs safely if unmounted
   useEffect(() => {
@@ -73,7 +109,6 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
       dy = (dy / dist) * maxRadius;
     }
     setKnobOffset({ x: dx, y: dy });
-    // Normalized: x right positive, y forward positive (screen up is -dy)
     onMove(dx / maxRadius, -dy / maxRadius);
   };
 
@@ -122,7 +157,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
     lookPointerIdRef.current = null;
   };
 
-  // Manual Hold-to-Block handlers (also releases capture when tapped)
+  // Direct manual Hold-to-Block (without auto-aim)
   const handleBlockDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     e.preventDefault();
@@ -140,21 +175,123 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
     onBlockChange(false);
   };
 
-  // Press/Hold AIM button: aims at nearest opponent only while pressed
-  const handleAimDown = (e: React.PointerEvent<HTMLButtonElement>) => {
+  // Resolve which attack option the user is sliding toward from the corner AIM circle
+  const resolveHoveredOption = (clientX: number, clientY: number): RadialOptionId | null => {
+    // 1. Direct bounding-box match (with generous 10px touch forgiveness) for ALL 7 buttons
+    const order: RadialOptionId[] = [
+      'capture',
+      'break',
+      'jump',
+      'right_punch',
+      'left_punch',
+      'kick',
+      'block',
+    ];
+    for (const id of order) {
+      const el = optionBtnRefs.current[id];
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      const pad = 10;
+      if (
+        clientX >= r.left - pad &&
+        clientX <= r.right + pad &&
+        clientY >= r.top - pad &&
+        clientY <= r.bottom + pad
+      ) {
+        return id;
+      }
+    }
+
+    // 2. Directional radial sector fallback once slid >= 34px from the AIM circle center
+    const dx = clientX - aimOriginRef.current.x;
+    const dy = clientY - aimOriginRef.current.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 34) return null;
+
+    // Screen-up is -dy; convert to math angle where left=PI, up=PI/2
+    const angle = Math.atan2(-dy, dx);
+    // Only snap when sliding into the arc fan (from slightly below left to slightly right of top)
+    if (angle < Math.PI * 0.35 || angle > Math.PI * 1.12) {
+      return null;
+    }
+
+    let bestId: 'block' | 'kick' | 'left_punch' | 'right_punch' = 'left_punch';
+    let bestDiff = Infinity;
+    for (const item of ARC_TARGETS) {
+      const diff = Math.abs(angle - item.angleRad);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        bestId = item.id;
+      }
+    }
+    return bestId;
+  };
+
+  // Press the corner AIM circle to lock onto nearest target, then slide to the attack option you want
+  const handleAimCircleDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     e.preventDefault();
+    if (aimPointerIdRef.current !== null) return;
     aimPointerIdRef.current = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
-    setAimPressed(true);
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    aimOriginRef.current = {
+      x: rect.left + rect.width * 0.5,
+      y: rect.top + rect.height * 0.5,
+    };
+    aimBlockActiveRef.current = false;
+    setAimActive(true);
+    setAimDragOffset({ x: 0, y: 0 });
+    setHoveredOption(null);
     onAutoAimChange(true);
   };
 
-  const handleAimEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+  const handleAimCircleMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (aimPointerIdRef.current !== e.pointerId) return;
+
+    const rawDx = e.clientX - aimOriginRef.current.x;
+    const rawDy = e.clientY - aimOriginRef.current.y;
+    const dist = Math.hypot(rawDx, rawDy);
+    const maxKnob = 22;
+    const clampedDx = dist > maxKnob ? (rawDx / dist) * maxKnob : rawDx;
+    const clampedDy = dist > maxKnob ? (rawDy / dist) * maxKnob : rawDy;
+    setAimDragOffset({ x: clampedDx, y: clampedDy });
+
+    const nextOption = resolveHoveredOption(e.clientX, e.clientY);
+    setHoveredOption(nextOption);
+
+    // Sliding onto BLOCK holds guard immediately while held on BLOCK
+    if (nextOption === 'block' && !aimBlockActiveRef.current) {
+      aimBlockActiveRef.current = true;
+      onBlockChange(true);
+    } else if (nextOption !== 'block' && aimBlockActiveRef.current) {
+      aimBlockActiveRef.current = false;
+      onBlockChange(false);
+    }
+  };
+
+  const handleAimCircleEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (aimPointerIdRef.current !== e.pointerId) return;
+
+    const finalOption = resolveHoveredOption(e.clientX, e.clientY);
+
     aimPointerIdRef.current = null;
-    setAimPressed(false);
+    setAimActive(false);
+    setAimDragOffset({ x: 0, y: 0 });
+    setHoveredOption(null);
+
+    if (aimBlockActiveRef.current) {
+      aimBlockActiveRef.current = false;
+      onBlockChange(false);
+    }
+
+    // Fire the selected attack option on release (if slid onto one), then release auto-aim
+    if (finalOption && finalOption !== 'block') {
+      onAction(finalOption);
+    }
     onAutoAimChange(false);
   };
 
@@ -166,6 +303,9 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
 
   const isCapturing = hud.captureBanner?.role === 'capturer';
   const isDowned = Boolean(player && player.isDowned && !player.isKO);
+
+  // Connector beam endpoint inside the 100×100 radial SVG
+  const activeArcTarget = ARC_TARGETS.find((t) => t.id === hoveredOption);
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none select-none touch-none overflow-hidden">
@@ -179,7 +319,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
         className="absolute inset-0 pointer-events-auto touch-none"
       />
 
-      {/* LEFT THUMB ZONE: Compact non-overlapping movement + Run/Stop/Stand (max 140px on small phones) */}
+      {/* LEFT THUMB ZONE: Compact non-overlapping movement + Run/Stop/Stand */}
       <div
         className="fixed left-2 sm:left-5 bottom-2.5 sm:bottom-5 z-30 pointer-events-auto flex flex-col items-start gap-1.5 sm:gap-2 touch-none"
         style={{
@@ -268,7 +408,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
         </div>
       </div>
 
-      {/* RIGHT THUMB ZONE: Single Press-to-Aim Button + 100% Manual Combat Controls */}
+      {/* RIGHT CORNER THUMB ZONE: Corner AIM Circle — Slide out to any attack option (or tap any attack directly without AIM) */}
       <div
         className="fixed right-2 sm:right-5 bottom-2.5 sm:bottom-5 z-30 pointer-events-auto flex flex-col items-end gap-1.5 sm:gap-2 touch-none"
         style={{
@@ -276,123 +416,216 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
           paddingBottom: 'env(safe-area-inset-bottom, 0px)',
         }}
       >
-        {/* Dedicated Auto-Aim to Nearest Target Button (only aims when pressed) */}
-        <button
-          type="button"
-          onPointerDown={handleAimDown}
-          onPointerUp={handleAimEnd}
-          onPointerCancel={handleAimEnd}
-          aria-label="Aim at nearest target while pressed"
-          className={`h-[34px] sm:h-[38px] px-3.5 sm:px-4 rounded-xl border-2 text-[10px] sm:text-[11px] font-extrabold tracking-wide transition-transform active:scale-95 touch-none cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap shadow-lg ${
-            aimPressed
-              ? 'bg-sky-400 border-white text-slate-950'
-              : 'bg-[#0E1117]/90 border-sky-400/70 text-sky-200'
-          }`}
-        >
-          <Crosshair className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-          AIM TARGET
-        </button>
-
-        {/* Row 1: Manual CATCH (C), BREAK (V), JUMP (Space) */}
+        {/* Top Row: CATCH (C), BREAK (V), JUMP (Space) — reachable by direct tap OR sliding up from AIM */}
         <div className="flex items-center gap-1.5 sm:gap-2">
           <button
+            ref={(el) => {
+              optionBtnRefs.current.capture = el;
+            }}
             type="button"
             onPointerDown={fireAction('capture')}
-            aria-label="Capture limb (hold Block + Catch)"
-            className="w-[48px] h-[44px] sm:w-[56px] sm:h-[48px] rounded-xl sm:rounded-2xl bg-emerald-950/88 border-2 border-emerald-400/65 text-emerald-200 active:scale-95 active:bg-emerald-500 active:text-slate-950 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg"
+            aria-label="Capture limb (C)"
+            className={`w-[50px] h-[38px] sm:w-[58px] sm:h-[42px] rounded-xl border-2 transition-transform active:scale-95 touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg ${
+              hoveredOption === 'capture'
+                ? 'bg-emerald-400 border-white text-slate-950 scale-110'
+                : 'bg-emerald-950/90 border-emerald-400/65 text-emerald-200 active:bg-emerald-500 active:text-slate-950'
+            }`}
           >
-            <Grab className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <Grab className="w-3.5 h-3.5" />
             <span className="text-[8px] sm:text-[9px] font-extrabold tracking-wide leading-none mt-0.5">
               CATCH
             </span>
           </button>
 
           <button
+            ref={(el) => {
+              optionBtnRefs.current.break = el;
+            }}
             type="button"
             onPointerDown={fireAction('break')}
-            aria-label="Break captured limb"
-            className={`w-[48px] h-[44px] sm:w-[56px] sm:h-[48px] rounded-xl sm:rounded-2xl border-2 active:scale-95 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg ${
-              isCapturing
-                ? 'bg-amber-500 border-amber-200 text-slate-950'
-                : 'bg-[#1A161E]/88 border-amber-500/45 text-amber-200 active:bg-amber-500 active:text-slate-950'
+            aria-label="Break captured limb (V)"
+            className={`w-[50px] h-[38px] sm:w-[58px] sm:h-[42px] rounded-xl border-2 transition-transform active:scale-95 touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg ${
+              hoveredOption === 'break'
+                ? 'bg-amber-300 border-white text-slate-950 scale-110'
+                : isCapturing
+                  ? 'bg-amber-500 border-amber-200 text-slate-950'
+                  : 'bg-[#1A161E]/90 border-amber-500/45 text-amber-200 active:bg-amber-500 active:text-slate-950'
             }`}
           >
-            <Zap className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <Zap className="w-3.5 h-3.5" />
             <span className="text-[8px] sm:text-[9px] font-extrabold tracking-wide leading-none mt-0.5">
               BREAK
             </span>
           </button>
 
           <button
+            ref={(el) => {
+              optionBtnRefs.current.jump = el;
+            }}
             type="button"
             onPointerDown={fireAction('jump')}
-            aria-label="Big jump attack or jump back"
-            className="w-[48px] h-[44px] sm:w-[56px] sm:h-[48px] rounded-xl sm:rounded-2xl border-2 bg-[#141A26]/88 border-white/25 text-white active:scale-95 active:bg-amber-500 active:text-slate-950 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg"
+            aria-label="Jump attack or jump back (Space)"
+            className={`w-[50px] h-[38px] sm:w-[58px] sm:h-[42px] rounded-xl border-2 transition-transform active:scale-95 touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg ${
+              hoveredOption === 'jump'
+                ? 'bg-amber-400 border-white text-slate-950 scale-110'
+                : 'bg-[#141A26]/90 border-white/28 text-white active:bg-amber-500 active:text-slate-950'
+            }`}
           >
-            <ArrowUp className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <ArrowUp className="w-3.5 h-3.5" />
             <span className="text-[8px] sm:text-[9px] font-extrabold tracking-wide leading-none mt-0.5">
               JUMP
             </span>
           </button>
         </div>
 
-        {/* Row 2: Manual Left Punch (Q) + Right Punch (E) */}
-        <div className="flex items-center gap-2 sm:gap-3">
-          <button
-            type="button"
-            onPointerDown={fireAction('left_punch')}
-            aria-label="Left hand punch (Q)"
-            className="w-[54px] h-[54px] sm:w-[62px] sm:h-[62px] rounded-full bg-amber-500/95 border-2 border-amber-200 text-slate-950 active:scale-95 active:bg-amber-300 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl"
+        {/* Radial Corner Hub: AIM Circle in Bottom-Right Corner surrounded by BLOCK · KICK · L PUNCH · R PUNCH */}
+        <div
+          ref={radialPadRef}
+          className="relative w-[166px] h-[166px] sm:w-[198px] sm:h-[198px] touch-none"
+        >
+          {/* Quarter-circle guide rail & live slide-to-attack beam */}
+          <svg
+            viewBox="0 0 100 100"
+            className="absolute inset-0 w-full h-full pointer-events-none"
+            aria-hidden="true"
           >
-            <Hand className="w-4 h-4 sm:w-5 sm:h-5 -scale-x-100" />
-            <span className="text-[9px] sm:text-[10px] font-extrabold leading-none mt-0.5">
-              L PUNCH
-            </span>
-          </button>
+            <path
+              d="M 18 80 A 62 62 0 0 1 80 18"
+              fill="none"
+              stroke={aimActive ? 'rgba(56, 189, 248, 0.55)' : 'rgba(255, 255, 255, 0.14)'}
+              strokeWidth={aimActive ? '2.2' : '1.4'}
+              strokeDasharray="3 3"
+            />
+            {aimActive && activeArcTarget && (
+              <line
+                x1="80"
+                y1="80"
+                x2={activeArcTarget.xPct}
+                y2={activeArcTarget.yPct}
+                stroke="#38BDF8"
+                strokeWidth="3"
+                strokeLinecap="round"
+              />
+            )}
+          </svg>
 
+          {/* 180° (Left): BLOCK */}
           <button
-            type="button"
-            onPointerDown={fireAction('right_punch')}
-            aria-label="Right hand punch (E)"
-            className="w-[54px] h-[54px] sm:w-[62px] sm:h-[62px] rounded-full bg-amber-500/95 border-2 border-amber-200 text-slate-950 active:scale-95 active:bg-amber-300 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl"
-          >
-            <Hand className="w-4 h-4 sm:w-5 sm:h-5" />
-            <span className="text-[9px] sm:text-[10px] font-extrabold leading-none mt-0.5">
-              R PUNCH
-            </span>
-          </button>
-        </div>
-
-        {/* Row 3: Manual Hold Block (Shift) + Kick (F) */}
-        <div className="flex items-center gap-2 sm:gap-3">
-          <button
+            ref={(el) => {
+              optionBtnRefs.current.block = el;
+            }}
             type="button"
             onPointerDown={handleBlockDown}
             onPointerUp={handleBlockEnd}
             onPointerCancel={handleBlockEnd}
             aria-label="Hold to block (Shift)"
-            className={`w-[64px] h-[48px] sm:w-[74px] sm:h-[56px] rounded-xl sm:rounded-2xl border-2 transition-transform active:scale-95 touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg ${
-              blockPressed || player?.isBlocking
-                ? 'bg-sky-500 border-sky-200 text-slate-950'
-                : 'bg-sky-950/88 border-sky-400/65 text-sky-200'
+            style={{ left: '18%', top: '80%' }}
+            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[50px] h-[50px] sm:w-[58px] sm:h-[58px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg ${
+              hoveredOption === 'block' || blockPressed || player?.isBlocking
+                ? 'bg-sky-400 border-white text-slate-950 scale-110'
+                : 'bg-sky-950/90 border-sky-400/70 text-sky-200 active:scale-95'
             }`}
           >
-            <Shield className="w-4 h-4" />
-            <span className="text-[9px] sm:text-[10px] font-extrabold tracking-wide leading-none mt-0.5">
+            <Shield className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <span className="text-[8px] sm:text-[9px] font-extrabold tracking-wide leading-none mt-0.5">
               BLOCK
             </span>
           </button>
 
+          {/* 150° (Lower-Left-Up): KICK */}
           <button
+            ref={(el) => {
+              optionBtnRefs.current.kick = el;
+            }}
             type="button"
             onPointerDown={fireAction('kick')}
             aria-label="Kick (F)"
-            className="w-[56px] h-[56px] sm:w-[64px] sm:h-[64px] rounded-full bg-red-600/95 border-2 border-red-300/85 text-white active:scale-95 active:bg-red-400 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl"
+            style={{ left: '26.3%', top: '49%' }}
+            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[50px] h-[50px] sm:w-[58px] sm:h-[58px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl ${
+              hoveredOption === 'kick'
+                ? 'bg-red-400 border-white text-slate-950 scale-110'
+                : 'bg-red-600/95 border-red-300/85 text-white active:scale-95 active:bg-red-400'
+            }`}
           >
-            <Footprints className="w-4 h-4 sm:w-5 sm:h-5" />
-            <span className="text-[9px] sm:text-[10px] font-extrabold tracking-wide leading-none mt-0.5">
+            <Footprints className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <span className="text-[8px] sm:text-[9px] font-extrabold tracking-wide leading-none mt-0.5">
               KICK
             </span>
+          </button>
+
+          {/* 120° (Upper-Left): L PUNCH */}
+          <button
+            ref={(el) => {
+              optionBtnRefs.current.left_punch = el;
+            }}
+            type="button"
+            onPointerDown={fireAction('left_punch')}
+            aria-label="Left hand punch (Q)"
+            style={{ left: '49%', top: '26.3%' }}
+            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[50px] h-[50px] sm:w-[58px] sm:h-[58px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl ${
+              hoveredOption === 'left_punch'
+                ? 'bg-amber-200 border-white text-slate-950 scale-110'
+                : 'bg-amber-500/95 border-amber-200 text-slate-950 active:scale-95 active:bg-amber-300'
+            }`}
+          >
+            <Hand className="w-3.5 h-3.5 sm:w-4 sm:h-4 -scale-x-100" />
+            <span className="text-[8px] sm:text-[9px] font-extrabold leading-none mt-0.5">
+              L PUNCH
+            </span>
+          </button>
+
+          {/* 90° (Top): R PUNCH */}
+          <button
+            ref={(el) => {
+              optionBtnRefs.current.right_punch = el;
+            }}
+            type="button"
+            onPointerDown={fireAction('right_punch')}
+            aria-label="Right hand punch (E)"
+            style={{ left: '80%', top: '18%' }}
+            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[50px] h-[50px] sm:w-[58px] sm:h-[58px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl ${
+              hoveredOption === 'right_punch'
+                ? 'bg-amber-200 border-white text-slate-950 scale-110'
+                : 'bg-amber-500/95 border-amber-200 text-slate-950 active:scale-95 active:bg-amber-300'
+            }`}
+          >
+            <Hand className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+            <span className="text-[8px] sm:text-[9px] font-extrabold leading-none mt-0.5">
+              R PUNCH
+            </span>
+          </button>
+
+          {/* Corner Hub: Circular AIM Button — press to aim at nearest target, slide to any attack option */}
+          <button
+            ref={aimCircleRef}
+            type="button"
+            onPointerDown={handleAimCircleDown}
+            onPointerMove={handleAimCircleMove}
+            onPointerUp={handleAimCircleEnd}
+            onPointerCancel={handleAimCircleEnd}
+            aria-label="Press to aim at nearest target and slide to an attack option"
+            style={{ left: '80%', top: '80%' }}
+            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[62px] h-[62px] sm:w-[74px] sm:h-[74px] rounded-full border-2 transition-colors touch-none cursor-pointer flex items-center justify-center shadow-2xl ${
+              aimActive
+                ? 'bg-sky-500/35 border-sky-300'
+                : 'bg-[#0E1117]/90 border-sky-400/75'
+            }`}
+          >
+            <div
+              className={`w-[48px] h-[48px] sm:w-[56px] sm:h-[56px] rounded-full border-2 flex flex-col items-center justify-center pointer-events-none shadow-md ${
+                aimActive
+                  ? 'bg-sky-400 border-white text-slate-950'
+                  : 'bg-[#152033] border-sky-400/60 text-sky-200'
+              }`}
+              style={{
+                transform: `translate3d(${aimDragOffset.x}px, ${aimDragOffset.y}px, 0)`,
+              }}
+            >
+              <Crosshair className="w-4 h-4 sm:w-5 sm:h-5" />
+              <span className="text-[9px] sm:text-[10px] font-extrabold tracking-wide leading-none mt-0.5">
+                AIM
+              </span>
+            </div>
           </button>
         </div>
       </div>
