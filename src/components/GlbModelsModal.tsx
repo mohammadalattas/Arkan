@@ -1,5 +1,14 @@
 import React, { useState } from 'react';
-import { X, Box, Upload, Trash2, ExternalLink, CheckCircle2, Sparkles } from 'lucide-react';
+import {
+  X,
+  Box,
+  Upload,
+  Trash2,
+  ExternalLink,
+  CheckCircle2,
+  Sparkles,
+  ShieldAlert,
+} from 'lucide-react';
 import { CHARACTERS, CharacterId } from '../game/types';
 import {
   GlbSlotMeta,
@@ -8,6 +17,7 @@ import {
 } from '../game/glbLoader';
 
 interface GlbModelsModalProps {
+  isAdmin: boolean;
   glbMeta: Partial<Record<CharacterId, GlbSlotMeta>>;
   onModelsChanged: () => void;
   onNotify: (msg: string) => void;
@@ -19,6 +29,7 @@ function formatMb(bytes: number): string {
 }
 
 export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
+  isAdmin,
   glbMeta,
   onModelsChanged,
   onNotify,
@@ -26,6 +37,29 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
 }) => {
   const [busyId, setBusyId] = useState<CharacterId | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  if (!isAdmin) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+        <div className="w-full max-w-md rounded-xl border border-red-500/35 bg-[#11151C] p-6 text-center shadow-2xl">
+          <ShieldAlert className="mx-auto h-8 w-8 text-red-400" />
+          <h2 className="mt-2 font-display text-xl font-bold text-white">
+            Admin Access Required
+          </h2>
+          <p className="mt-1 text-xs text-slate-400">
+            Only administrators can add or replace 3D character models.
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="mt-4 rounded-lg bg-[#1A202C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#252D3D] cursor-pointer"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const handleFileChange = async (charId: CharacterId, file: File | null) => {
     if (!file) return;

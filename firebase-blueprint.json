@@ -47,6 +47,10 @@
         "adSlotPriceUsd": {
           "type": "number"
         },
+        "paymentLink": {
+          "type": "string",
+          "maxLength": 500
+        },
         "flagImageUrl": {
           "type": "string",
           "maxLength": 500
@@ -103,6 +107,7 @@
         "limbsBroken",
         "headshotsLanded",
         "adSlotPriceUsd",
+        "paymentLink",
         "flagImageUrl",
         "flagStatus",
         "entranceSongUrl",

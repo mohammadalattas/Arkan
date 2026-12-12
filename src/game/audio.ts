@@ -8,6 +8,7 @@ class SoundEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private entranceAudioEl: HTMLAudioElement | null = null;
   private entranceStopTimer: number | null = null;
+  private entranceQueueToken = 0;
 
   private ensureContext(): AudioContext | null {
     if (this.muted) return null;
@@ -45,6 +46,9 @@ class SoundEngine {
     if (this.entranceAudioEl) {
       this.entranceAudioEl.muted = mute;
     }
+    if (mute) {
+      this.entranceQueueToken += 1;
+    }
   }
 
   public toggleMute(): boolean {
@@ -52,16 +56,23 @@ class SoundEngine {
     return this.muted;
   }
 
-  public stopEntranceMusic(): void {
+  private clearActiveEntranceAudio(): void {
     if (this.entranceStopTimer !== null) {
       clearTimeout(this.entranceStopTimer);
       this.entranceStopTimer = null;
     }
     if (this.entranceAudioEl) {
+      this.entranceAudioEl.onended = null;
+      this.entranceAudioEl.onerror = null;
       this.entranceAudioEl.pause();
       this.entranceAudioEl.src = '';
       this.entranceAudioEl = null;
     }
+  }
+
+  public stopEntranceMusic(): void {
+    this.entranceQueueToken += 1;
+    this.clearActiveEntranceAudio();
   }
 
   /**
@@ -93,6 +104,73 @@ class SoundEngine {
     }
 
     this.playSynthAnthem(titleHint);
+  }
+
+  /**
+   * Plays multiple fighters' entrance themes sequentially (one after another) at match start.
+   */
+  public playEntranceQueue(
+    tracks: Array<{ url: string; title: string; durationMs?: number }>,
+  ): void {
+    this.stopEntranceMusic();
+    if (this.muted || tracks.length === 0) return;
+
+    const queue = tracks.slice(0, 4);
+    const token = this.entranceQueueToken;
+
+    const playNext = (idx: number) => {
+      if (token !== this.entranceQueueToken || this.muted || idx >= queue.length) {
+        this.clearActiveEntranceAudio();
+        return;
+      }
+      this.clearActiveEntranceAudio();
+
+      const track = queue[idx];
+      const slotMs = track.durationMs ?? (queue.length <= 2 ? 5000 : 3800);
+      let advanced = false;
+      const advance = () => {
+        if (advanced || token !== this.entranceQueueToken) return;
+        advanced = true;
+        this.clearActiveEntranceAudio();
+        playNext(idx + 1);
+      };
+
+      const trimmed = (track.url || '').trim();
+      if (trimmed.startsWith('https://')) {
+        try {
+          const audio = new Audio(trimmed);
+          audio.crossOrigin = 'anonymous';
+          audio.volume = 0.52;
+          audio.muted = this.muted;
+          this.entranceAudioEl = audio;
+
+          const fallbackToSynth = () => {
+            if (advanced || token !== this.entranceQueueToken) return;
+            this.clearActiveEntranceAudio();
+            this.playSynthAnthem(track.title);
+            this.entranceStopTimer = window.setTimeout(advance, 2100);
+          };
+
+          audio.onended = advance;
+          audio.onerror = fallbackToSynth;
+          audio
+            .play()
+            .then(() => {
+              if (token !== this.entranceQueueToken || advanced) return;
+              this.entranceStopTimer = window.setTimeout(advance, slotMs);
+            })
+            .catch(fallbackToSynth);
+          return;
+        } catch {
+          // Fall through to procedural anthem
+        }
+      }
+
+      this.playSynthAnthem(track.title);
+      this.entranceStopTimer = window.setTimeout(advance, 2100);
+    };
+
+    playNext(0);
   }
 
   private playSynthAnthem(titleHint: string): void {

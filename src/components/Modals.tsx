@@ -10,9 +10,9 @@ const CONTROL_ROWS: Array<{ key: string; action: string }> = [
   { key: 'Q', action: 'Left hand punch (style-authentic technique)' },
   { key: 'E', action: 'Right hand punch (style-authentic technique)' },
   { key: 'F', action: 'Kick (Muay Thai shin, Shaolin crescent, Capoeira Meia Lua, Karate Mawashi)' },
-  { key: 'Shift', action: 'Block attack (or escape immediately if captured)' },
-  { key: 'Shift + C', action: 'Capture incoming attacking arm or leg' },
-  { key: 'V', action: 'Break captured limb within 2s (instant KO)' },
+  { key: 'Shift', action: 'Block attack (very low 1–2 HP chip dmg) or escape if captured' },
+  { key: 'Shift + C', action: 'Capture attacking or grounded limb (standing or on ground)' },
+  { key: 'V', action: 'Break captured limb within 2s (standing or on ground · instant KO)' },
   { key: 'Space', action: 'Big jump attack forward (or back-off leap with S)' },
   { key: 'R', action: 'Stand up when knocked down' },
   { key: '1 – 4', action: 'Switch style (1 Muay Thai · 2 Shaolin · 3 Capoeira · 4 Karate)' },
@@ -53,7 +53,10 @@ export const ControlsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                   key={row.key}
                   className="flex items-center justify-between gap-3 px-3 py-2 bg-[#151a24] text-xs"
                 >
-                  <span className="font-mono-nums font-bold text-amber-400 whitespace-nowrap">
+                  <span
+                    translate="no"
+                    className="notranslate font-mono-nums font-bold text-amber-400 whitespace-nowrap"
+                  >
                     {row.key}
                   </span>
                   <span className="text-slate-200 text-right">{row.action}</span>
@@ -68,9 +71,10 @@ export const ControlsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
             </h3>
             <div className="space-y-2.5 text-xs text-slate-300 leading-relaxed bg-[#151a24] border border-white/10 rounded-lg p-4">
               <p>
-                <strong className="text-white">Doubling Streak Damage:</strong> Your first unblocked
-                strike takes 1 HP. Every consecutive hit in a row doubles the previous damage
-                (1 → 2 → 4 → 8 → 16 → 32 → 64). Blocking resets the streak.
+                <strong className="text-white">Doubling Streak Damage &amp; Low Block Chip:</strong>{' '}
+                Your first unblocked strike takes 1 HP. Every consecutive hit in a row doubles the
+                previous damage (1 → 2 → 4 → 8 → 16 → 32 → 64). Blocking resets the streak and
+                reduces damage to very low chip damage (1 HP melee, 2 HP jump stomp).
               </p>
               <p>
                 <strong className="text-white">2x Headshot Knockdown:</strong> Aim high with the
@@ -81,17 +85,18 @@ export const ControlsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
               <p>
                 <strong className="text-white">Jump Stomp &amp; Face Finisher:</strong> Jumping onto
                 an opponent&apos;s body (<span className="text-amber-400 font-mono-nums">Space</span>
-                ) deals 25% health unless blocked. Jumping onto a downed fighter&apos;s{' '}
-                <strong className="text-red-400">face</strong> ends the fight immediately unless
-                they hold <span className="text-amber-400 font-mono-nums">Shift</span> to block!
+                ) deals 25% health unless blocked (2 HP chip if blocked). Jumping onto a downed
+                fighter&apos;s <strong className="text-red-400">face</strong> ends the fight
+                immediately unless they hold{' '}
+                <span className="text-amber-400 font-mono-nums">Shift</span> to block!
               </p>
               <p>
-                <strong className="text-white">Capture &amp; Break:</strong> Press{' '}
-                <span className="text-amber-400 font-mono-nums">Shift + C</span> together as an
-                attack reaches you to capture their arm or leg. Press{' '}
-                <span className="text-amber-400 font-mono-nums">V</span> within 2 seconds to break
-                the limb and drain all remaining health! If you are captured, press{' '}
-                <span className="text-amber-400 font-mono-nums">Shift</span> to release immediately.
+                <strong className="text-white">Capture &amp; Break (Standing or On Ground):</strong>{' '}
+                Press <span className="text-amber-400 font-mono-nums">Shift + C</span> whether
+                standing or downed on the ground to catch an incoming attack or grab a downed
+                opponent&apos;s limb. Press <span className="text-amber-400 font-mono-nums">V</span>{' '}
+                within 2 seconds to break the limb and drain all remaining health! If captured,
+                press <span className="text-amber-400 font-mono-nums">Shift</span> to release.
               </p>
             </div>
           </div>

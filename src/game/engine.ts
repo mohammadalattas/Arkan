@@ -220,6 +220,8 @@ export class ArkanEngine {
   private playMode: EnginePlayMode = 'solo';
   private pvpIsHost = false;
   private pvpSyncAccum = 0;
+  private pvpSeq = 0;
+  private remoteLastSeq = new Map<number, number>();
 
   // Replay recording & playback
   private recordedFrames: ReplayFrame[] = [];
@@ -771,6 +773,9 @@ export class ArkanEngine {
     this.replayTime = 0;
     this.replayPaused = false;
     this.replaySpeed = 1;
+    this.pvpSyncAccum = 0;
+    this.pvpSeq = 0;
+    this.remoteLastSeq.clear();
   }
 
   public startMatch(cfg: MatchConfig, profile?: PlayerProfile | null): void {
@@ -789,10 +794,16 @@ export class ArkanEngine {
     soundEngine.playBell();
     soundEngine.triggerCrowdCheer(0.65);
 
-    const p = this.fighters.find((f) => f.isPlayer);
-    if (p) {
-      soundEngine.playEntranceMusic(p.entranceSongUrl, p.entranceSongTitle, 6500);
-    }
+    const entranceQueue = [...this.fighters].sort((a, b) =>
+      a.isPlayer === b.isPlayer ? 0 : a.isPlayer ? -1 : 1,
+    );
+    soundEngine.playEntranceQueue(
+      entranceQueue.map((f) => ({
+        url: f.entranceSongUrl,
+        title: f.entranceSongTitle,
+        durationMs: entranceQueue.length <= 2 ? 4800 : 3500,
+      })),
+    );
     this.emitHud();
   }
 
@@ -827,14 +838,16 @@ export class ArkanEngine {
     soundEngine.playBell();
     soundEngine.triggerCrowdCheer(0.8);
 
-    const introFighter = this.fighters.find((f) => f.isPlayer) ?? this.fighters[0];
-    if (introFighter) {
-      soundEngine.playEntranceMusic(
-        introFighter.entranceSongUrl,
-        introFighter.entranceSongTitle,
-        6500,
-      );
-    }
+    const entranceQueue = [...this.fighters].sort((a, b) =>
+      a.isPlayer === b.isPlayer ? 0 : a.isPlayer ? -1 : 1,
+    );
+    soundEngine.playEntranceQueue(
+      entranceQueue.map((f) => ({
+        url: f.entranceSongUrl,
+        title: f.entranceSongTitle,
+        durationMs: entranceQueue.length <= 2 ? 4800 : 3500,
+      })),
+    );
     this.emitHud();
   }
 
@@ -880,6 +893,136 @@ export class ArkanEngine {
     this.emitHud();
   }
 
+  public setPvpHost(isHost: boolean): void {
+    this.pvpIsHost = isHost;
+  }
+
+  public forceRemoteMatchEnd(winnerText: string, winnerReason: string): void {
+    if (this.matchEnded || this.phase !== 'playing') return;
+    if (this.playMode !== 'pvp' && this.playMode !== 'spectate_live') return;
+    const alive = this.fighters.filter((f) => f.state !== 'ko');
+    const champ = alive[0] ?? this.fighters[0];
+    const player = this.fighters.find((f) => f.isPlayer);
+    const winningTeam = alive.length > 0 ? alive[0].team : -1;
+    const didPlayerWin = player ? winningTeam === player.team : false;
+
+    this.sampleReplayFrame();
+    this.matchEnded = true;
+    this.phase = 'gameover';
+    this.exitPointerLockSafe();
+    this.syncFirstPersonVisibility();
+
+    this.winnerText = winnerText || (didPlayerWin ? 'VICTORY' : 'KNOCKED OUT');
+    this.winnerReason = winnerReason || `${champ?.name ?? 'Champion'} claimed the arena.`;
+    this.winnerFlagUrl = champ?.flagImageUrl || '';
+    this.winnerCountryCode = champ?.countryCode || 'US';
+    this.winnerUid = champ?.uid || '';
+    this.winnerEntranceSongTitle = champ?.entranceSongTitle || 'Arkan Arena Walkout';
+    this.playerWon = this.playMode === 'spectate_live' ? null : didPlayerWin;
+
+    if (champ) {
+      this.arenaBuild?.setFighterFlags([
+        {
+          countryCode: champ.countryCode,
+          fighterName: champ.name,
+          flagImageUrl: champ.flagImageUrl,
+          portraitUrl: champ.portraitUrl,
+        },
+        {
+          countryCode: champ.countryCode,
+          fighterName: `${champ.name} WINS`,
+          flagImageUrl: champ.flagImageUrl,
+          portraitUrl: champ.portraitUrl,
+        },
+      ]);
+      soundEngine.playEntranceMusic(champ.entranceSongUrl, champ.entranceSongTitle, 7000);
+    }
+
+    const participants: RecordedParticipant[] = this.fighters.map((f) => ({
+      id: f.id,
+      uid: f.uid,
+      name: f.name,
+      countryCode: f.countryCode,
+      characterId: f.characterId,
+      styleId: f.style,
+      team: f.team,
+      flagImageUrl: f.flagImageUrl,
+      entranceSongTitle: f.entranceSongTitle,
+    }));
+
+    this.emitHud();
+    this.callbacks.onMatchEnd({
+      playMode: this.playMode,
+      playerWon: didPlayerWin,
+      winnerText: this.winnerText,
+      winnerReason: this.winnerReason,
+      winnerName: champ?.name ?? 'Champion',
+      winnerCountry: champ?.countryCode ?? 'US',
+      winnerCharacter: champ?.characterId ?? 'middle_eastern',
+      winnerFlagUrl: champ?.flagImageUrl ?? '',
+      arena: this.config.arena,
+      mode: this.config.mode,
+      durationSec: Math.round(this.matchTime),
+      participants,
+      replayFrames: [...this.recordedFrames],
+      playerStats: {
+        kos: player?.kos ?? 0,
+        damageDealt: player?.damageDealt ?? 0,
+        headshotsLanded: player?.headshotsLanded ?? 0,
+        limbsBroken: player?.limbsBroken ?? 0,
+        faceStompFinishers: player?.faceStompFinishers ?? 0,
+        highestStreakDamage: player?.highestStreakDamage ?? 0,
+      },
+    });
+  }
+
+  private buildPvpSyncState(f: FighterActor): PvpFighterSyncState {
+    this.pvpSeq += 1;
+    return {
+      seatIndex: f.seatIndex,
+      x: Number(f.x.toFixed(3)),
+      y: Number(f.jumpY.toFixed(3)),
+      z: Number(f.z.toFixed(3)),
+      vx: Number(f.vx.toFixed(2)),
+      vz: Number(f.vz.toFixed(2)),
+      yaw: Number(f.rotY.toFixed(3)),
+      seq: this.pvpSeq,
+      hp: Math.ceil(f.hp),
+      maxHp: f.maxHp,
+      style: f.style,
+      state: f.state,
+      stateTimer: Number(f.stateTime.toFixed(3)),
+      stateDuration: Number(f.stateDuration.toFixed(3)),
+      isBlocking: f.isBlocking || f.state === 'block',
+      isRunning: f.isRunning,
+      isDowned: f.state === 'downed',
+      isKO: f.state === 'ko',
+      consecutiveHitsTaken: f.consecutiveHitsTaken,
+      headshotCount: f.headshotCount,
+      capturedPart: f.capturedPart,
+      captureTimer: Number(f.captureTimer.toFixed(2)),
+      kos: f.kos,
+      damageDealt: Math.round(f.damageDealt),
+      headshotsLanded: f.headshotsLanded,
+      limbsBroken: f.limbsBroken,
+    };
+  }
+
+  private forcePvpSyncNow(actor?: FighterActor): void {
+    if (this.playMode !== 'pvp') return;
+    if (actor) {
+      if (actor.isPlayer || (!actor.isRemoteHuman && this.pvpIsHost)) {
+        multiplayerClient.sendFighterState(this.buildPvpSyncState(actor), true);
+      }
+      return;
+    }
+    for (const f of this.fighters) {
+      if (f.isPlayer || (!f.isRemoteHuman && this.pvpIsHost)) {
+        multiplayerClient.sendFighterState(this.buildPvpSyncState(f), true);
+      }
+    }
+  }
+
   public applyPvpSnapshot(states: PvpFighterSyncState[]): void {
     if (this.playMode !== 'pvp' && this.playMode !== 'spectate_live') return;
     for (const s of states) {
@@ -889,16 +1032,36 @@ export class ArkanEngine {
       if (this.playMode === 'pvp' && (f.isPlayer || (!f.isRemoteHuman && this.pvpIsHost))) {
         continue;
       }
+      if (typeof s.seq === 'number') {
+        const lastSeq = this.remoteLastSeq.get(s.seatIndex);
+        if (lastSeq !== undefined && s.seq <= lastSeq && lastSeq - s.seq < 120) {
+          continue;
+        }
+        this.remoteLastSeq.set(s.seatIndex, s.seq);
+      }
+
+      const distGap = Math.hypot(s.x - f.x, s.z - f.z);
+      if (distGap > 5.0) {
+        f.x = s.x;
+        f.z = s.z;
+      }
       f.remoteTargetX = s.x;
       f.remoteTargetZ = s.z;
       f.remoteTargetY = s.y;
       f.remoteTargetRotY = s.yaw;
+      f.vx = typeof s.vx === 'number' ? s.vx : 0;
+      f.vz = typeof s.vz === 'number' ? s.vz : 0;
       f.hp = s.hp;
       f.maxHp = s.maxHp;
       f.style = s.style;
-      f.state = s.state;
-      f.stateTime = s.stateTimer;
-      f.stateDuration = s.stateDuration;
+      if (f.state !== s.state) {
+        f.state = s.state;
+        f.stateTime = s.stateTimer;
+        f.stateDuration = s.stateDuration;
+      } else if (Math.abs(f.stateTime - s.stateTimer) > 0.14) {
+        f.stateTime = s.stateTimer;
+        f.stateDuration = s.stateDuration;
+      }
       f.isBlocking = s.isBlocking;
       f.isRunning = s.isRunning;
       f.consecutiveHitsTaken = s.consecutiveHitsTaken;
@@ -916,19 +1079,35 @@ export class ArkanEngine {
     if (this.playMode !== 'pvp' && this.playMode !== 'spectate_live') return;
     const attacker = this.fighters.find((f) => f.seatIndex === ev.attackerSeat);
     const victim = this.fighters.find((f) => f.seatIndex === ev.targetSeat);
-    if (!attacker || !victim) return;
+    if (!attacker) return;
 
-    if (ev.type === 'hit' && victim.isPlayer) {
-      // Apply incoming remote PvP strike directly on our local fighter using Arkan exact rules!
-      this.applyIncomingDamageOnVictim(
-        attacker,
-        victim,
-        ev.aimZone === 'head',
-        ev.attackKind === 'kick',
-        ev.attackKind === 'jump_body' || ev.attackKind === 'jump_face',
-        ev.attackKind === 'jump_face',
-      );
-    } else if (ev.type === 'capture' && victim.isPlayer) {
+    if (ev.type === 'style' && ev.style) {
+      attacker.style = ev.style;
+      return;
+    }
+    if (!victim) return;
+
+    const victimIsLocalAuth = victim.isPlayer || (!victim.isRemoteHuman && this.pvpIsHost);
+
+    if (ev.type === 'hit') {
+      if (victimIsLocalAuth) {
+        // Apply incoming remote PvP strike directly on our authoritative fighter
+        this.applyIncomingDamageOnVictim(
+          attacker,
+          victim,
+          ev.aimZone === 'head',
+          ev.attackKind === 'kick',
+          ev.attackKind === 'jump_body' || ev.attackKind === 'jump_face',
+          ev.attackKind === 'jump_face',
+        );
+        this.forcePvpSyncNow(victim);
+      } else {
+        // Spectators & non-victim teammates see immediate visual/audio feedback
+        const isHead = ev.aimZone === 'head';
+        this.spawnBurst(victim.x, isHead ? 1.6 : 1.15, victim.z, 12, isHead ? 0xf59e0b : 0xef4444);
+        soundEngine.playHit(1.0, isHead);
+      }
+    } else if (ev.type === 'capture') {
       const limb = ev.limb ?? 'arm';
       attacker.state = 'capturing';
       attacker.capturePartnerId = victim.id;
@@ -942,8 +1121,20 @@ export class ArkanEngine {
       victim.capturePartnerId = attacker.id;
       victim.capturedPart = limb;
       soundEngine.playCaptureLock();
-      this.spawnCallout(victim.x, 1.9, victim.z, `${limb.toUpperCase()} CAPTURED!`, '#38BDF8', 'PRESS [SHIFT] TO ESCAPE!');
-    } else if (ev.type === 'break' && victim.isPlayer) {
+      this.spawnBurst((attacker.x + victim.x) * 0.5, 1.2, (attacker.z + victim.z) * 0.5, 12, 0x38bdf8);
+      this.spawnCallout(
+        victim.x,
+        1.9,
+        victim.z,
+        `${limb.toUpperCase()} CAPTURED!`,
+        '#38BDF8',
+        victim.isPlayer ? 'PRESS [SHIFT] TO ESCAPE!' : undefined,
+      );
+      if (victimIsLocalAuth) {
+        this.forcePvpSyncNow(victim);
+      }
+    } else if (ev.type === 'break') {
+      const limb = ev.limb ?? 'arm';
       victim.hp = 0;
       victim.state = 'ko';
       victim.capturePartnerId = null;
@@ -951,9 +1142,15 @@ export class ArkanEngine {
       victim.hitFlash = 1.0;
       soundEngine.playLimbBreak();
       this.spawnBurst(victim.x, 1.1, victim.z, 26, 0xef4444);
-      this.spawnCallout(victim.x, 1.9, victim.z, 'LIMB BROKEN!', '#EF4444', 'INSTANT KO');
-    } else if (ev.type === 'release' && (victim.isPlayer || attacker.isPlayer)) {
+      this.spawnCallout(victim.x, 1.9, victim.z, `${limb.toUpperCase()} BROKEN!`, '#EF4444', 'INSTANT KO');
+      if (victimIsLocalAuth) {
+        this.forcePvpSyncNow(victim);
+      }
+    } else if (ev.type === 'release' && (victimIsLocalAuth || attacker.isPlayer || this.playMode === 'spectate_live')) {
       this.releaseCapture(victim, true);
+      if (victimIsLocalAuth) {
+        this.forcePvpSyncNow(victim);
+      }
     }
   }
 
@@ -1216,10 +1413,11 @@ export class ArkanEngine {
     }
 
     this.arenaBuild?.setFighterFlags(
-      this.fighters.slice(0, 2).map((f) => ({
+      this.fighters.map((f) => ({
         countryCode: f.countryCode,
         fighterName: f.name,
         flagImageUrl: f.flagImageUrl,
+        portraitUrl: f.portraitUrl,
       })),
     );
 
@@ -1276,10 +1474,11 @@ export class ArkanEngine {
     });
 
     this.arenaBuild?.setFighterFlags(
-      this.fighters.slice(0, 2).map((f) => ({
+      this.fighters.map((f) => ({
         countryCode: f.countryCode,
         fighterName: f.name,
         flagImageUrl: f.flagImageUrl,
+        portraitUrl: f.portraitUrl,
       })),
     );
   }
@@ -1316,10 +1515,11 @@ export class ArkanEngine {
     });
 
     this.arenaBuild?.setFighterFlags(
-      this.fighters.slice(0, 2).map((f) => ({
+      this.fighters.map((f) => ({
         countryCode: f.countryCode,
         fighterName: f.name,
         flagImageUrl: f.flagImageUrl,
+        portraitUrl: f.portraitUrl,
       })),
     );
 
@@ -1535,9 +1735,12 @@ export class ArkanEngine {
         }
       }
 
-      // Remote PvP human or Live Spectator fighter interpolation
+      // Remote PvP human or Live Spectator fighter interpolation + smooth client-side extrapolation
       if (this.playMode === 'spectate_live' || (this.playMode === 'pvp' && (f.isRemoteHuman || (!f.isPlayer && !this.pvpIsHost)))) {
-        const smooth = 1 - Math.exp(-16 * dt);
+        const smooth = 1 - Math.exp(-24 * dt);
+        const extrapDt = Math.min(dt, 0.035);
+        f.remoteTargetX += f.vx * extrapDt;
+        f.remoteTargetZ += f.vz * extrapDt;
         f.x = THREE.MathUtils.lerp(f.x, f.remoteTargetX, smooth);
         f.z = THREE.MathUtils.lerp(f.z, f.remoteTargetZ, smooth);
         f.jumpY = THREE.MathUtils.lerp(f.jumpY, f.remoteTargetY, smooth);
@@ -1545,6 +1748,25 @@ export class ArkanEngine {
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
         f.rotY += diff * smooth;
+
+        if (f.state !== 'ko' && f.state !== 'downed' && f.state !== 'idle' && f.state !== 'move' && f.state !== 'run' && f.state !== 'block') {
+          f.stateTime += dt;
+          if (
+            (f.state === 'attack_left' ||
+              f.state === 'attack_right' ||
+              f.state === 'attack_kick' ||
+              f.state === 'jump_attack' ||
+              f.state === 'jump_back' ||
+              f.state === 'standup' ||
+              f.state === 'breaking' ||
+              f.state === 'stunned') &&
+            f.stateTime >= Math.max(0.15, f.stateDuration)
+          ) {
+            f.state = 'idle';
+            f.stateTime = 0;
+            f.jumpY = 0;
+          }
+        }
         continue;
       }
 
@@ -1567,38 +1789,14 @@ export class ArkanEngine {
       this.resolveFighterCollisions();
     }
 
-    // Broadcast local PvP fighter (and AI seats if host) at 20 Hz
+    // Broadcast local PvP fighter (and AI seats if host) at 30 Hz
     if (this.playMode === 'pvp') {
       this.pvpSyncAccum += dt;
-      if (this.pvpSyncAccum >= 0.05) {
+      if (this.pvpSyncAccum >= 0.033) {
         this.pvpSyncAccum = 0;
         for (const f of this.fighters) {
           if (f.isPlayer || (!f.isRemoteHuman && this.pvpIsHost)) {
-            multiplayerClient.sendFighterState({
-              seatIndex: f.seatIndex,
-              x: Number(f.x.toFixed(3)),
-              y: Number(f.jumpY.toFixed(3)),
-              z: Number(f.z.toFixed(3)),
-              yaw: Number(f.rotY.toFixed(3)),
-              hp: Math.ceil(f.hp),
-              maxHp: f.maxHp,
-              style: f.style,
-              state: f.state,
-              stateTimer: Number(f.stateTime.toFixed(3)),
-              stateDuration: Number(f.stateDuration.toFixed(3)),
-              isBlocking: f.isBlocking || f.state === 'block',
-              isRunning: f.isRunning,
-              isDowned: f.state === 'downed',
-              isKO: f.state === 'ko',
-              consecutiveHitsTaken: f.consecutiveHitsTaken,
-              headshotCount: f.headshotCount,
-              capturedPart: f.capturedPart,
-              captureTimer: Number(f.captureTimer.toFixed(2)),
-              kos: f.kos,
-              damageDealt: Math.round(f.damageDealt),
-              headshotsLanded: f.headshotsLanded,
-              limbsBroken: f.limbsBroken,
-            });
+            multiplayerClient.sendFighterState(this.buildPvpSyncState(f), false);
           }
         }
       }
@@ -1750,6 +1948,15 @@ export class ArkanEngine {
       soundEngine.playStyleSwitch(style);
       const sCfg = getFightStyleConfig(style);
       this.spawnCallout(f.x, 2.2, f.z, sCfg.name.toUpperCase(), sCfg.accentHex);
+      if (this.playMode === 'pvp') {
+        multiplayerClient.sendCombatEvent({
+          type: 'style',
+          attackerSeat: f.seatIndex,
+          targetSeat: f.seatIndex,
+          style,
+        });
+        this.forcePvpSyncNow(f);
+      }
     }
   }
 
@@ -1786,12 +1993,26 @@ export class ArkanEngine {
     }
 
     if (p.state === 'downed') {
-      p.isBlocking = this.isShiftHeld();
+      const shiftHeldDown = this.isShiftHeld();
+      p.isBlocking = shiftHeldDown;
+      const cJustDown = this.justPressedKeys.has('KeyC');
+      const cHeldDown = this.heldKeys.has('KeyC');
+      const syncCaptureDown =
+        (shiftHeldDown && cJustDown) ||
+        (this.isShiftJustPressed() && cHeldDown) ||
+        (Math.abs(this.shiftPressTimestamp - this.capturePressTimestamp) < 0.24 &&
+          (cJustDown || this.isShiftJustPressed()));
+      if (syncCaptureDown || cJustDown) {
+        if (this.tryCaptureIncomingAttack(p)) {
+          return;
+        }
+      }
       if (this.justPressedKeys.has('KeyR')) {
         p.state = 'standup';
         p.stateTime = 0;
         p.stateDuration = 0.42;
         p.isBlocking = false;
+        this.forcePvpSyncNow(p);
         soundEngine.playWhoosh(1.2);
         this.spawnCallout(p.x, 1.5, p.z, 'STAND UP', '#F59E0B');
       }
@@ -1899,17 +2120,25 @@ export class ArkanEngine {
     }
 
     if (shiftHeld) {
+      const wasBlocking = p.isBlocking || p.state === 'block';
       p.isBlocking = true;
       if (p.state === 'idle' || p.state === 'move' || p.state === 'run') {
         p.state = 'block';
       }
       p.vx *= 0.8;
       p.vz *= 0.8;
+      if (!wasBlocking) {
+        this.forcePvpSyncNow(p);
+      }
       return;
     } else {
+      const wasBlocking = p.isBlocking || p.state === 'block';
       p.isBlocking = false;
       if (p.state === 'block') {
         p.state = 'idle';
+      }
+      if (wasBlocking) {
+        this.forcePvpSyncNow(p);
       }
     }
 
@@ -2041,6 +2270,12 @@ export class ArkanEngine {
           other.state === 'jump_attack' &&
           Math.hypot(other.x - ai.x, other.z - ai.z) < 4.5,
       );
+      if (threateningJump && ai.aiDecisionTimer <= 0) {
+        ai.aiDecisionTimer = 0.7;
+        if (Math.random() < 0.14 && this.tryCaptureIncomingAttack(ai)) {
+          return;
+        }
+      }
       ai.isBlocking = threateningJump && Math.random() < 0.22;
       if (ai.downedTimer > 2.8) {
         ai.state = 'standup';
@@ -2186,6 +2421,7 @@ export class ArkanEngine {
     f.vx = Math.sin(f.rotY) * (kind === 'attack_kick' ? 3.2 : 2.2);
     f.vz = Math.cos(f.rotY) * (kind === 'attack_kick' ? 3.2 : 2.2);
     soundEngine.playWhoosh(kind === 'attack_kick' ? 0.85 : 1.15);
+    this.forcePvpSyncNow(f);
   }
 
   private startJumpAttack(f: FighterActor, aimHead: boolean, explicitTarget?: FighterActor): void {
@@ -2220,6 +2456,7 @@ export class ArkanEngine {
     f.vx = (tx - f.x) / f.stateDuration;
     f.vz = (tz - f.z) / f.stateDuration;
     soundEngine.playJump();
+    this.forcePvpSyncNow(f);
   }
 
   private startJumpBack(f: FighterActor): void {
@@ -2231,25 +2468,49 @@ export class ArkanEngine {
     f.vx = (-Math.sin(f.rotY) * backDist) / f.stateDuration;
     f.vz = (-Math.cos(f.rotY) * backDist) / f.stateDuration;
     soundEngine.playJump();
+    this.forcePvpSyncNow(f);
   }
 
   private tryCaptureIncomingAttack(defender: FighterActor): boolean {
     const styleCfg = getFightStyleConfig(defender.style);
     const captureRange = 2.65 + styleCfg.captureWindowBonus * 2.0;
+    const defenderDowned = defender.state === 'downed';
 
     for (const attacker of this.fighters) {
       if (attacker.id === defender.id || attacker.team === defender.team) continue;
       if (
-        attacker.state !== 'attack_left' &&
-        attacker.state !== 'attack_right' &&
-        attacker.state !== 'attack_kick'
+        attacker.state === 'ko' ||
+        attacker.state === 'captured' ||
+        attacker.state === 'capturing' ||
+        attacker.state === 'breaking'
       ) {
         continue;
       }
 
+      const isIncomingStrike =
+        attacker.state === 'attack_left' ||
+        attacker.state === 'attack_right' ||
+        attacker.state === 'attack_kick' ||
+        attacker.state === 'jump_attack';
+      const isGroundTarget = attacker.state === 'downed';
+
+      // Can catch: (1) any incoming attack/jump_attack standing or downed,
+      // (2) a downed opponent on the ground, or (3) any close opponent from the ground
+      if (!isIncomingStrike && !isGroundTarget && !defenderDowned) {
+        continue;
+      }
+
       const dist = Math.hypot(attacker.x - defender.x, attacker.z - defender.z);
-      if (dist <= captureRange) {
-        const limb: 'arm' | 'leg' = attacker.state === 'attack_kick' ? 'leg' : 'arm';
+      const effectiveRange = !isIncomingStrike && !isGroundTarget && defenderDowned ? captureRange * 0.92 : captureRange;
+      if (dist <= effectiveRange) {
+        const limb: 'arm' | 'leg' =
+          attacker.state === 'attack_kick' ||
+          attacker.state === 'jump_attack' ||
+          defenderDowned ||
+          attacker.state === 'downed'
+            ? 'leg'
+            : 'arm';
+
         defender.state = 'capturing';
         defender.stateTime = 0;
         defender.stateDuration = 2.0;
@@ -2257,6 +2518,8 @@ export class ArkanEngine {
         defender.capturePartnerId = attacker.id;
         defender.capturedPart = limb;
         defender.isBlocking = false;
+        defender.downedTimer = 0;
+        defender.jumpY = 0;
         defender.vx = 0;
         defender.vz = 0;
 
@@ -2266,6 +2529,9 @@ export class ArkanEngine {
         attacker.captureTimer = 2.0;
         attacker.capturePartnerId = defender.id;
         attacker.capturedPart = limb;
+        attacker.jumpY = 0;
+        attacker.jumpHitApplied = true;
+        attacker.attackHitApplied = true;
         attacker.vx = 0;
         attacker.vz = 0;
         attacker.aiEscapeTimer = 1.15 + Math.random() * 0.65;
@@ -2284,6 +2550,7 @@ export class ArkanEngine {
             limb,
           });
         }
+        this.forcePvpSyncNow();
 
         this.hitstopTimer = 0.065;
         this.crowdHype = Math.min(1, this.crowdHype + 0.45);
@@ -2380,6 +2647,7 @@ export class ArkanEngine {
         limb,
       });
     }
+    this.forcePvpSyncNow();
 
     this.hitstopTimer = 0.095;
     this.shakeIntensity = 0.42;
@@ -2499,6 +2767,10 @@ export class ArkanEngine {
     const fwdZ = Math.cos(attacker.rotY);
 
     if (victim.isBlocking || victim.state === 'block') {
+      const chipDmg = isJumpStomp ? 2 : 1;
+      victim.hp = Math.max(0, victim.hp - chipDmg);
+      attacker.damageDealt += chipDmg;
+      victim.hitFlash = 0.25;
       victim.consecutiveHitsTaken = 0;
       victim.headshotCount = 0;
       soundEngine.playBlock();
@@ -2509,9 +2781,19 @@ export class ArkanEngine {
         10,
         0x38bdf8,
       );
-      this.spawnCallout(victim.x, 1.9, victim.z, isJumpStomp ? 'STOMP BLOCKED!' : 'BLOCKED', '#38BDF8');
       victim.vx += fwdX * 2.4;
       victim.vz += fwdZ * 2.4;
+      if (victim.hp <= 0) {
+        this.applyKO(attacker, victim, 'BLOCK CHIP KO!');
+      } else {
+        this.spawnCallout(
+          victim.x,
+          1.9,
+          victim.z,
+          `-${chipDmg} ${isJumpStomp ? 'STOMP BLOCKED' : 'BLOCKED'}`,
+          '#38BDF8',
+        );
+      }
       return;
     }
 
@@ -2714,6 +2996,7 @@ export class ArkanEngine {
     soundEngine.playBell();
     soundEngine.triggerCrowdCheer(1.0);
     this.spawnCallout(victim.x, 1.95, victim.z, reason, '#EF4444', `${attacker.name} WINS CLASH`);
+    this.forcePvpSyncNow();
   }
 
   private resolveFighterCollisions(): void {
@@ -2842,18 +3125,20 @@ export class ArkanEngine {
         this.winnerReason = `${champ?.name ?? 'Champion'} (${champ?.countryCode ?? 'US'}) claimed the arena.`;
       }
 
-      // Raise winner's flag on both arena poles & play winner's victory song!
+      // Raise winner's flag & portrait on arena poles & play winner's victory song!
       if (champ) {
         this.arenaBuild?.setFighterFlags([
           {
             countryCode: champ.countryCode,
             fighterName: champ.name,
             flagImageUrl: champ.flagImageUrl,
+            portraitUrl: champ.portraitUrl,
           },
           {
             countryCode: champ.countryCode,
             fighterName: `${champ.name} WINS`,
             flagImageUrl: champ.flagImageUrl,
+            portraitUrl: champ.portraitUrl,
           },
         ]);
         soundEngine.playEntranceMusic(champ.entranceSongUrl, champ.entranceSongTitle, 7000);

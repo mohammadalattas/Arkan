@@ -518,19 +518,39 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                   </div>
 
                   {selectedTarget && (
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs">
-                      <span className="text-slate-200">
-                        1-Month Ad Price for{' '}
-                        <strong className="text-white">{selectedTarget.displayName}</strong>:
-                      </span>
-                      <div className="flex items-center gap-3 font-mono-nums">
-                        <span className="text-base font-bold text-emerald-400">
-                          ${selectedTarget.adSlotPriceUsd} USD
+                    <div className="space-y-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-slate-200">
+                          1-Month Ad Price for{' '}
+                          <strong className="text-white">{selectedTarget.displayName}</strong>:
                         </span>
-                        <span className="text-[11px] text-slate-300">
-                          (20% platform fee: $
-                          {calculatePlatformFeeUsd(selectedTarget.adSlotPriceUsd).toFixed(2)})
-                        </span>
+                        <div className="flex items-center gap-3 font-mono-nums">
+                          <span className="text-base font-bold text-emerald-400">
+                            ${selectedTarget.adSlotPriceUsd} USD
+                          </span>
+                          <span className="text-[11px] text-slate-300">
+                            (20% platform fee: $
+                            {calculatePlatformFeeUsd(selectedTarget.adSlotPriceUsd).toFixed(2)})
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-500/20 pt-2 text-[11px]">
+                        <span className="text-slate-300">Fighter Payment Link:</span>
+                        {isSafeHttpsUrl(selectedTarget.paymentLink) ? (
+                          <a
+                            href={selectedTarget.paymentLink}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 font-semibold text-sky-300 hover:text-sky-200 underline break-all"
+                          >
+                            {selectedTarget.paymentLink}
+                            <ExternalLink className="h-3 w-3 shrink-0" />
+                          </a>
+                        ) : (
+                          <span className="text-amber-300">
+                            Fighter hasn&apos;t added a payment link in Profile yet
+                          </span>
+                        )}
                       </div>
                     </div>
                   )}
@@ -708,6 +728,23 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                                     Payment note: {ad.paymentNote}
                                   </div>
                                 )}
+                                <div className="mt-1 text-[11px] text-slate-400">
+                                  Your Payment Link:{' '}
+                                  {isSafeHttpsUrl(currentProfile.paymentLink) ? (
+                                    <a
+                                      href={currentProfile.paymentLink}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="text-sky-400 underline break-all"
+                                    >
+                                      {currentProfile.paymentLink}
+                                    </a>
+                                  ) : (
+                                    <span className="text-amber-300">
+                                      Not set — add your https:// payment link in Profile
+                                    </span>
+                                  )}
+                                </div>
                               </div>
 
                               <div className="flex shrink-0 items-center gap-2">
@@ -768,6 +805,11 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                           const badge = expired
                             ? { label: 'Expired (1-Month Window Ended)', cls: 'bg-slate-700 text-slate-300' }
                             : STATUS_BADGE[ad.status];
+                          const targetFighter = players.find((p) => p.uid === ad.targetPlayerId);
+                          const fighterPayLink =
+                            targetFighter && isSafeHttpsUrl(targetFighter.paymentLink)
+                              ? targetFighter.paymentLink
+                              : '';
                           return (
                             <div
                               key={ad.id}
@@ -798,8 +840,38 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                                     : ''}
                                 </div>
 
+                                {fighterPayLink ? (
+                                  <div className="mt-1 text-[11px] text-slate-300">
+                                    Fighter Payment Link:{' '}
+                                    <a
+                                      href={fighterPayLink}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-semibold text-sky-400 underline break-all"
+                                    >
+                                      {fighterPayLink}
+                                      <ExternalLink className="h-3 w-3 shrink-0" />
+                                    </a>
+                                  </div>
+                                ) : (
+                                  <div className="mt-1 text-[11px] text-amber-300/90">
+                                    No payment link set on fighter&apos;s profile yet.
+                                  </div>
+                                )}
+
                                 {ad.status === 'awaiting_payment' && (
                                   <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                                    {fighterPayLink && (
+                                      <a
+                                        href={fighterPayLink}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                                      >
+                                        <ExternalLink className="h-3.5 w-3.5" />
+                                        Pay Fighter (${ad.priceUsd})
+                                      </a>
+                                    )}
                                     <input
                                       type="text"
                                       maxLength={100}

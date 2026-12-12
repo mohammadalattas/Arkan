@@ -83,8 +83,8 @@ const FighterHealthCard: React.FC<{
     >
       <div
         className={`${
-          compact ? 'w-9 h-9' : 'w-11 h-11'
-        } hidden sm:block rounded-md overflow-hidden bg-[#1a1f29] border border-white/15 shrink-0`}
+          compact ? 'w-7 h-7 sm:w-9 sm:h-9' : 'w-8 h-8 sm:w-11 sm:h-11'
+        } rounded-md overflow-hidden bg-[#1a1f29] border border-white/15 shrink-0`}
       >
         <img
           src={fighter.portraitUrl}
@@ -111,7 +111,10 @@ const FighterHealthCard: React.FC<{
               {country.code} · {styleCfg.shortName}
             </span>
           </div>
-          <span className="font-mono-nums text-[10px] sm:text-xs font-bold text-white shrink-0">
+          <span
+            translate="no"
+            className="notranslate font-mono-nums text-[10px] sm:text-xs font-bold text-white shrink-0"
+          >
             {fighter.hp}/{fighter.maxHp}
           </span>
         </div>
@@ -236,7 +239,10 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
           ))}
         </div>
 
-        <div className="flex flex-col items-center bg-[#0E1117]/90 border border-white/12 rounded-lg px-2 py-1 sm:px-4 sm:py-1.5 shrink-0">
+        <div
+          translate="no"
+          className="notranslate flex flex-col items-center bg-[#0E1117]/90 border border-white/12 rounded-lg px-2 py-1 sm:px-4 sm:py-1.5 shrink-0"
+        >
           <span className="font-mono-nums text-sm sm:text-xl font-bold text-white leading-none">
             {formatClock(hud.matchTime)}
           </span>
@@ -360,7 +366,10 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
                   ? `Instant KO on ${hud.captureBanner.otherName}`
                   : 'Press Block immediately to release'}
               </span>
-              <span className="text-amber-400 font-bold shrink-0 ml-2">
+              <span
+                translate="no"
+                className="notranslate text-amber-400 font-bold shrink-0 ml-2"
+              >
                 {hud.captureBanner.timeLeft.toFixed(2)}s
               </span>
             </div>
@@ -386,32 +395,34 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
           </div>
           <div className="text-[11px] sm:text-xs text-slate-300 mt-0.5">
             {touchControlsEnabled
-              ? 'Hold BLOCK to guard against jump stomps'
-              : 'Hold [Shift] to block incoming jump stomps on your face or body'}
+              ? 'Hold BLOCK to guard or tap CATCH when an attacker strikes'
+              : 'Hold [Shift] to block jump stomps or press [Shift+C] to catch'}
           </div>
         </div>
       )}
 
       {/* Floating 3D-Projected Hit / Damage / Streak Callouts */}
-      {hud.callouts.map((c) => (
-        <div
-          key={c.id}
-          className="fixed z-20 animate-hit-pop text-center pointer-events-none"
-          style={{ left: `${c.screenX}px`, top: `${c.screenY}px` }}
-        >
+      <div translate="no" className="notranslate pointer-events-none">
+        {hud.callouts.map((c) => (
           <div
-            className="font-display text-2xl md:text-3xl font-extrabold tracking-wide drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)] whitespace-nowrap"
-            style={{ color: c.color }}
+            key={c.id}
+            className="fixed z-20 animate-hit-pop text-center pointer-events-none"
+            style={{ left: `${c.screenX}px`, top: `${c.screenY}px` }}
           >
-            {c.text}
-          </div>
-          {c.subtext && (
-            <div className="text-[11px] font-semibold text-white bg-black/75 px-2 py-0.5 rounded mt-0.5 whitespace-nowrap">
-              {c.subtext}
+            <div
+              className="font-display text-2xl md:text-3xl font-extrabold tracking-wide drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)] whitespace-nowrap"
+              style={{ color: c.color }}
+            >
+              {c.text}
             </div>
-          )}
-        </div>
-      ))}
+            {c.subtext && (
+              <div className="text-[11px] font-semibold text-white bg-black/75 px-2 py-0.5 rounded mt-0.5 whitespace-nowrap">
+                {c.subtext}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
 
       {/* Reticle (Active Fighter Only — centered in 1P and Mobile 360° 3P) */}
       {!isViewerOnly &&
@@ -457,7 +468,8 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
               <circle cx="18" cy="18" r="2.2" fill={isHead ? '#EF4444' : '#F8FAFC'} />
             </svg>
             <span
-              className={`mt-1 text-[10px] font-mono-nums font-bold px-1.5 py-0.5 rounded bg-black/70 whitespace-nowrap ${
+              translate="no"
+              className={`notranslate mt-1 text-[10px] font-mono-nums font-bold px-1.5 py-0.5 rounded bg-black/70 whitespace-nowrap ${
                 isHead ? 'text-red-400' : 'text-amber-300'
               }`}
             >
@@ -488,7 +500,8 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
               </div>
               <div className="mt-1 text-center">
                 <span
-                  className={`text-[10px] font-mono-nums font-bold px-1.5 py-0.5 rounded bg-black/75 whitespace-nowrap ${
+                  translate="no"
+                  className={`notranslate text-[10px] font-mono-nums font-bold px-1.5 py-0.5 rounded bg-black/75 whitespace-nowrap ${
                     isHead ? 'text-red-400' : 'text-amber-300'
                   }`}
                 >
@@ -523,7 +536,7 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
               )}
             </button>
 
-            <span className="font-mono-nums text-xs text-slate-300">
+            <span translate="no" className="notranslate font-mono-nums text-xs text-slate-300">
               {formatClock(hud.replayProgress.currentTime)} /{' '}
               {formatClock(hud.replayProgress.duration)}
             </span>

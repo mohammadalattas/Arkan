@@ -465,6 +465,7 @@ export interface PlayerProfile {
   limbsBroken: number;
   headshotsLanded: number;
   adSlotPriceUsd: number;
+  paymentLink: string;
   flagImageUrl: string;
   flagStatus: ModerationStatus;
   entranceSongUrl: string;
@@ -726,7 +727,10 @@ export interface PvpFighterSyncState {
   x: number;
   y: number;
   z: number;
+  vx: number;
+  vz: number;
   yaw: number;
+  seq: number;
   hp: number;
   maxHp: number;
   style: FightStyleId;

@@ -537,27 +537,29 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   <ChevronRight className="w-4 h-4 text-slate-500" />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMobileMenuOpen(false);
-                    onOpenGlbModels();
-                  }}
-                  className="w-full min-h-[56px] flex items-center justify-between gap-3 py-2 text-left cursor-pointer"
-                >
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
-                      <Box className="w-5 h-5" />
-                    </div>
-                    <div>
-                      <div className="text-sm font-semibold text-white">3D Models (.GLB)</div>
-                      <div className="text-xs text-slate-400">
-                        {glbCount}/4 Meshy character models loaded
+                {isAdmin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      onOpenGlbModels();
+                    }}
+                    className="w-full min-h-[56px] flex items-center justify-between gap-3 py-2 text-left cursor-pointer"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0">
+                        <Box className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <div className="text-sm font-semibold text-white">3D Models (.GLB)</div>
+                        <div className="text-xs text-slate-400">
+                          {glbCount}/4 Meshy character models loaded
+                        </div>
                       </div>
                     </div>
-                  </div>
-                  <ChevronRight className="w-4 h-4 text-slate-500" />
-                </button>
+                    <ChevronRight className="w-4 h-4 text-slate-500" />
+                  </button>
+                )}
 
                 {isSignedIn && profile && (
                   <button
@@ -768,19 +770,21 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={onOpenGlbModels}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#141820]/95 hover:bg-[#1E2430] border border-white/12 text-xs font-medium text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
-          >
-            <Box className="w-3.5 h-3.5 text-amber-400" />
-            3D Models
-            {glbCount > 0 && (
-              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono-nums text-[10px] font-bold text-amber-300">
-                {glbCount}/4
-              </span>
-            )}
-          </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={onOpenGlbModels}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#141820]/95 hover:bg-[#1E2430] border border-white/12 text-xs font-medium text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Box className="w-3.5 h-3.5 text-amber-400" />
+              3D Models
+              {glbCount > 0 && (
+                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono-nums text-[10px] font-bold text-amber-300">
+                  {glbCount}/4
+                </span>
+              )}
+            </button>
+          )}
 
           {isAdmin && (
             <button

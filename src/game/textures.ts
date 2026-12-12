@@ -28,6 +28,50 @@ function finalizeTexture(
   return tex;
 }
 
+function getProxyBaseOrigin(): string | null {
+  const configured = String(import.meta.env.VITE_WS_URL || '').trim();
+  if (configured) {
+    try {
+      const normalized = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(configured)
+        ? configured
+        : `https://${configured}`;
+      const u = new URL(normalized);
+      if (u.protocol === 'wss:') u.protocol = 'https:';
+      if (u.protocol === 'ws:') u.protocol = 'http:';
+      return u.origin;
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  if (typeof window !== 'undefined' && !window.location.hostname.toLowerCase().endsWith('.github.io')) {
+    return window.location.origin;
+  }
+  return null;
+}
+
+function loadCanvasSafeImage(rawUrl: string, onLoad: (img: HTMLImageElement) => void): void {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return;
+  const isHttps = trimmed.startsWith('https://');
+  const isLocal = trimmed.startsWith('/') || trimmed.startsWith('./');
+  if (!isHttps && !isLocal) return;
+
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  let triedProxy = false;
+  img.onload = () => onLoad(img);
+  img.onerror = () => {
+    if (!triedProxy && isHttps) {
+      triedProxy = true;
+      const proxyOrigin = getProxyBaseOrigin();
+      if (proxyOrigin) {
+        img.src = `${proxyOrigin}/api/image-proxy?url=${encodeURIComponent(trimmed)}`;
+      }
+    }
+  };
+  img.src = trimmed;
+}
+
 export interface PBRMapSet {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
@@ -532,61 +576,116 @@ export function createSponsorBillboardTexture(
   drawBase();
 
   if (ad?.imageUrl && ad.imageUrl.startsWith('https://')) {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => drawBase(img);
-    img.onerror = () => {};
-    img.src = ad.imageUrl;
+    loadCanvasSafeImage(ad.imageUrl, (img) => drawBase(img));
   }
 
   return tex;
 }
 
 /**
- * Generates dynamic 3D Arena Entrance/Victory Flag Banner texture for a fighter.
+ * Generates dynamic 3D Arena Entrance/Victory Flag & Portrait Banner texture for a fighter.
  */
 export function createFlagBannerTexture(
   countryCode: string,
   fighterName: string,
   customFlagUrl: string,
+  portraitUrl: string,
   anisotropy: number,
 ): THREE.CanvasTexture {
   const [canvas, ctx] = createCanvas(512, 320);
   const tex = finalizeTexture(canvas, anisotropy, true, 1, 1);
 
-  const drawFlag = (loadedImg?: HTMLImageElement) => {
+  let loadedFlag: HTMLImageElement | undefined;
+  let loadedPortrait: HTMLImageElement | undefined;
+
+  const drawFlag = () => {
     const grad = ctx.createLinearGradient(0, 0, 512, 320);
     grad.addColorStop(0, '#0f172a');
     grad.addColorStop(0.5, '#1e293b');
-    grad.addColorStop(1, '#991b1b');
+    grad.addColorStop(1, '#7f1d1d');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 512, 320);
 
-    if (loadedImg) {
-      ctx.drawImage(loadedImg, 0, 0, 512, 320);
-      // Dark bottom ribbon for readable fighter name
-      ctx.fillStyle = 'rgba(8, 10, 16, 0.72)';
-      ctx.fillRect(0, 240, 512, 80);
+    if (loadedFlag) {
+      ctx.drawImage(loadedFlag, 0, 0, 512, 320);
+      ctx.fillStyle = 'rgba(8, 10, 16, 0.42)';
+      ctx.fillRect(0, 0, 512, 240);
     } else {
-      // Bold championship geometric stripes + country code
       ctx.fillStyle = '#f59e0b';
-      ctx.fillRect(0, 0, 512, 26);
-      ctx.fillRect(0, 294, 512, 26);
-
-      ctx.fillStyle = '#ffffff';
-      ctx.font = '900 124px "Barlow Condensed", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillText(countryCode.toUpperCase() || 'AR', 256, 170);
+      ctx.fillRect(0, 0, 512, 20);
     }
+
+    // Fighter Portrait Card on the left side of the arena banner
+    const cardX = 20;
+    const cardY = 26;
+    const cardW = 166;
+    const cardH = 200;
+    ctx.fillStyle = '#0b0f19';
+    ctx.fillRect(cardX, cardY, cardW, cardH);
+
+    if (loadedPortrait) {
+      const iw = loadedPortrait.naturalWidth || 1024;
+      const ih = loadedPortrait.naturalHeight || 1024;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(cardX + 3, cardY + 3, cardW - 6, cardH - 6);
+      ctx.clip();
+      ctx.drawImage(
+        loadedPortrait,
+        iw * 0.16,
+        ih * 0.02,
+        iw * 0.68,
+        ih * 0.78,
+        cardX + 3,
+        cardY + 3,
+        cardW - 6,
+        cardH - 6,
+      );
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#f59e0b';
+      ctx.font = '900 56px "Barlow Condensed", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(countryCode.toUpperCase() || 'AR', cardX + cardW / 2, cardY + 114);
+    }
+
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 4;
+    ctx.strokeRect(cardX, cardY, cardW, cardH);
+
+    // Right side Country Badge & Fighter Info
+    ctx.textAlign = 'center';
+    const rightCenter = 346;
+    if (!loadedFlag) {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 104px "Barlow Condensed", sans-serif';
+      ctx.fillText(countryCode.toUpperCase() || 'AR', rightCenter, 138);
+      ctx.fillStyle = '#fbbf24';
+      ctx.font = '700 20px "Inter", sans-serif';
+      ctx.fillText('ARKAN FIGHTER', rightCenter, 186);
+    } else {
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+      ctx.fillRect(216, 72, 260, 108);
+      ctx.strokeStyle = 'rgba(251, 191, 36, 0.7)';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(216, 72, 260, 108);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '900 66px "Barlow Condensed", sans-serif';
+      ctx.fillText(countryCode.toUpperCase() || 'AR', rightCenter, 146);
+    }
+
+    // Dark bottom ribbon for crisp fighter name + country
+    ctx.fillStyle = 'rgba(8, 10, 16, 0.86)';
+    ctx.fillRect(0, 240, 512, 80);
 
     ctx.strokeStyle = '#f59e0b';
     ctx.lineWidth = 8;
     ctx.strokeRect(4, 4, 504, 312);
 
     ctx.fillStyle = '#f8fafc';
-    ctx.font = '800 38px "Barlow Condensed", sans-serif';
+    ctx.font = '800 36px "Barlow Condensed", sans-serif';
     ctx.textAlign = 'center';
-    ctx.fillText(`${fighterName.toUpperCase().slice(0, 18)} · ${countryCode.toUpperCase()}`, 256, 292);
+    ctx.fillText(`${fighterName.toUpperCase().slice(0, 18)} · ${countryCode.toUpperCase()}`, 256, 291);
 
     tex.needsUpdate = true;
   };
@@ -594,11 +693,17 @@ export function createFlagBannerTexture(
   drawFlag();
 
   if (customFlagUrl && customFlagUrl.startsWith('https://')) {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => drawFlag(img);
-    img.onerror = () => {};
-    img.src = customFlagUrl;
+    loadCanvasSafeImage(customFlagUrl, (img) => {
+      loadedFlag = img;
+      drawFlag();
+    });
+  }
+
+  if (portraitUrl) {
+    loadCanvasSafeImage(portraitUrl, (img) => {
+      loadedPortrait = img;
+      drawFlag();
+    });
   }
 
   return tex;

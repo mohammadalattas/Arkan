@@ -140,7 +140,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'displayName', 'countryCode', 'countryName',
           'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
-          'adSlotPriceUsd', 'flagImageUrl', 'flagStatus',
+          'adSlotPriceUsd', 'paymentLink', 'flagImageUrl', 'flagStatus',
           'entranceSongUrl', 'entranceSongTitle', 'songStatus',
           'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
           'createdAt', 'updatedAt'
@@ -156,6 +156,7 @@ service cloud.firestore {
         && data.limbsBroken is number && data.limbsBroken >= 0 && data.limbsBroken <= 500000
         && data.headshotsLanded is number && data.headshotsLanded >= 0 && data.headshotsLanded <= 500000
         && data.adSlotPriceUsd is number && data.adSlotPriceUsd >= 1 && data.adSlotPriceUsd <= 100000
+        && (!('paymentLink' in data) || isOptionalHttpsUrl(data.paymentLink))
         && isOptionalHttpsUrl(data.flagImageUrl)
         && data.flagStatus in ['active', 'flagged', 'removed']
         && isOptionalHttpsUrl(data.entranceSongUrl)
@@ -332,6 +333,7 @@ service cloud.firestore {
         && incoming().subscriptionDueUsd == 0
         && incoming().subscriptionDueAt == null
         && incoming().subscriptionStatus == 'clear'
+        && (!('paymentLink' in incoming()) || isOptionalHttpsUrl(incoming().paymentLink))
         && incoming().subscriptionPaymentNote == '';
 
       allow update: if isValidId(uid)
@@ -356,11 +358,18 @@ service cloud.firestore {
             && incoming().subscriptionPaymentNote == ''
           )
           || (
+            // Owner one-time backfill of paymentLink on legacy docs
+            isOwner(uid)
+            && !('paymentLink' in existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentLink', 'updatedAt'])
+            && incoming().paymentLink == ''
+          )
+          || (
             // Owner updates profile/stats (blocked while frozen; cannot reduce subscription due or clear status)
             isOwner(uid)
             && existingSubStatus(existing()) != 'frozen'
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'countryCode', 'countryName', 'adSlotPriceUsd',
+              'displayName', 'countryCode', 'countryName', 'adSlotPriceUsd', 'paymentLink',
               'flagImageUrl', 'entranceSongUrl', 'entranceSongTitle',
               'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
               'updatedAt'

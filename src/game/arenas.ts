@@ -15,6 +15,7 @@ export interface ArenaFlagDescriptor {
   countryCode: string;
   fighterName: string;
   flagImageUrl: string;
+  portraitUrl?: string;
 }
 
 export interface ArenaBuildResult {
@@ -853,12 +854,14 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     group.add(bGroup);
   });
 
-  // --- 3D Fighter Entrance & Victory Flag Poles (2 tall animated arena flags) ---
+  // --- 3D Fighter Entrance, Portrait & Victory Flag Poles (4 corner arena banners) ---
   const flagPoles: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; baseRotY: number }> = [];
-  const flagDist = arenaId === 'ring' ? 10.6 : 12.6;
+  const flagDist = arenaId === 'ring' ? 10.2 : 12.2;
   const flagCoords: Array<[number, number, number]> = [
-    [-flagDist * 0.75, -flagDist * 0.85, 0.35],
-    [flagDist * 0.75, -flagDist * 0.85, -0.35],
+    [-flagDist * 0.78, -flagDist * 0.84, 0.38],
+    [flagDist * 0.78, -flagDist * 0.84, -0.38],
+    [-flagDist * 0.86, flagDist * 0.62, Math.PI * 0.72],
+    [flagDist * 0.86, flagDist * 0.62, -Math.PI * 0.72],
   ];
 
   flagCoords.forEach(([fx, fz, rotY], idx) => {
@@ -872,8 +875,9 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     fGroup.add(pole);
 
     const initFlagTex = createFlagBannerTexture(
-      idx === 0 ? 'AR' : 'VS',
-      idx === 0 ? 'PLAYER 1' : 'CHALLENGER',
+      idx % 2 === 0 ? 'AR' : 'VS',
+      idx % 2 === 0 ? 'PLAYER 1' : 'CHALLENGER',
+      '',
       '',
       maxAnisotropy,
     );
@@ -882,13 +886,16 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     const flagMat = trackMat(
       new THREE.MeshStandardMaterial({
         map: initFlagTex,
-        roughness: 0.72,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: initFlagTex,
+        emissiveIntensity: 0.34,
+        roughness: 0.65,
         metalness: 0.02,
         side: THREE.DoubleSide,
       }),
     );
-    const flagMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.6, 1.65, 8, 4)), flagMat);
-    flagMesh.position.set(1.32, 5.1, 0);
+    const flagMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(2.75, 1.72, 8, 4)), flagMat);
+    flagMesh.position.set(1.38, 4.95, 0);
     fGroup.add(flagMesh);
 
     flagPoles.push({ mesh: flagMesh, mat: flagMat, baseRotY: rotY });
@@ -910,17 +917,20 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
   };
 
   const setFighterFlags = (flags: ArenaFlagDescriptor[]) => {
+    if (flags.length === 0) return;
     flagPoles.forEach((pole, idx) => {
-      const desc = flags[idx] ?? flags[0];
+      const desc = flags[idx % flags.length];
       if (!desc) return;
       const newTex = createFlagBannerTexture(
         desc.countryCode,
         desc.fighterName,
         desc.flagImageUrl,
+        desc.portraitUrl || '',
         maxAnisotropy,
       );
       dynamicTextures.push(newTex);
       pole.mat.map = newTex;
+      pole.mat.emissiveMap = newTex;
       pole.mat.needsUpdate = true;
     });
   };

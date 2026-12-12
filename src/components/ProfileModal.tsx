@@ -1,5 +1,17 @@
 import React, { useState } from 'react';
-import { X, User, Flag, Music, DollarSign, Save, Volume2, Square, ShieldAlert } from 'lucide-react';
+import {
+  X,
+  User,
+  Flag,
+  Music,
+  DollarSign,
+  Save,
+  Volume2,
+  Square,
+  ShieldAlert,
+  Link2,
+  ExternalLink,
+} from 'lucide-react';
 import {
   COUNTRIES,
   ENTRANCE_ANTHEM_PRESETS,
@@ -24,6 +36,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [countryCode, setCountryCode] = useState(profile.countryCode || 'US');
   const [adSlotPriceUsd, setAdSlotPriceUsd] = useState(String(profile.adSlotPriceUsd || 50));
+  const [paymentLink, setPaymentLink] = useState(profile.paymentLink || '');
   const [flagImageUrl, setFlagImageUrl] = useState(profile.flagImageUrl || '');
   const [entranceSongUrl, setEntranceSongUrl] = useState(profile.entranceSongUrl || '');
   const [entranceSongTitle, setEntranceSongTitle] = useState(
@@ -52,6 +65,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     e.preventDefault();
     setError(null);
 
+    if (paymentLink.trim() && !isSafeHttpsUrl(paymentLink)) {
+      setError('Payment link URL must start with https://');
+      return;
+    }
     if (flagImageUrl.trim() && !isSafeHttpsUrl(flagImageUrl)) {
       setError('Custom flag picture URL must start with https://');
       return;
@@ -73,13 +90,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         displayName,
         countryCode,
         adSlotPriceUsd: numericPrice,
+        paymentLink,
         flagImageUrl,
         entranceSongUrl,
         entranceSongTitle,
       });
       soundEngine.stopEntranceMusic();
       onProfileUpdated(updated);
-      onNotify('Fighter profile, country, flag & entrance song saved!');
+      onNotify('Fighter profile, payment link, flag & entrance song saved!');
       onClose();
     } catch {
       setError('Could not save profile changes. Please try again.');
@@ -155,24 +173,51 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </div>
           </div>
 
-          {/* Ad Price */}
-          <div className="rounded-xl border border-white/10 bg-[#151A24] p-4">
-            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400">
-              <DollarSign className="h-4 w-4" />
-              Your Sponsored Arena Ad Price (USD)
+          {/* Ad Price & Payment Link */}
+          <div className="rounded-xl border border-white/10 bg-[#151A24] p-4 space-y-3">
+            <div>
+              <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400">
+                <DollarSign className="h-4 w-4" />
+                Your Sponsored Arena Ad Price &amp; Payment Link
+              </div>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Sponsors pay this exact price using your payment link below before you confirm and show their sign on 3D arena billboards.
+              </p>
+              <input
+                type="number"
+                min={1}
+                max={100000}
+                required
+                value={adSlotPriceUsd}
+                onChange={(e) => setAdSlotPriceUsd(e.target.value)}
+                className="mt-2.5 w-40 rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 font-mono-nums text-sm font-bold text-emerald-400 focus:border-amber-400 focus:outline-none"
+              />
             </div>
-            <p className="mt-1 text-[11px] text-slate-400">
-              Sponsors must pay this exact price to your account before you confirm and show their sign on 3D arena billboards.
-            </p>
-            <input
-              type="number"
-              min={1}
-              max={100000}
-              required
-              value={adSlotPriceUsd}
-              onChange={(e) => setAdSlotPriceUsd(e.target.value)}
-              className="mt-2.5 w-40 rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 font-mono-nums text-sm font-bold text-emerald-400 focus:border-amber-400 focus:outline-none"
-            />
+
+            <div className="border-t border-white/8 pt-3">
+              <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-200">
+                <Link2 className="h-3.5 w-3.5 text-sky-400" />
+                Your Payment Link (PayPal.me, Stripe, CashApp — https://)
+              </label>
+              <input
+                type="url"
+                maxLength={500}
+                value={paymentLink}
+                onChange={(e) => setPaymentLink(e.target.value)}
+                placeholder="https://paypal.me/yourname (shown in Sponsor Ads Control)"
+                className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+              />
+              {isSafeHttpsUrl(paymentLink) && (
+                <a
+                  href={paymentLink.trim()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-sky-400 hover:text-sky-300"
+                >
+                  Test Payment Link <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            </div>
           </div>
 
           {/* Custom Flag Picture */}

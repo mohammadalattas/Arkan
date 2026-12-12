@@ -308,7 +308,10 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
   const activeArcTarget = ARC_TARGETS.find((t) => t.id === hoveredOption);
 
   return (
-    <div className="fixed inset-0 z-20 pointer-events-none select-none touch-none overflow-hidden">
+    <div
+      translate="no"
+      className="notranslate fixed inset-0 z-20 pointer-events-none select-none touch-none overflow-hidden"
+    >
       {/* Full-viewport 360° manual slide-to-look layer behind buttons */}
       <div
         onPointerDown={handleLookDown}

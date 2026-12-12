@@ -265,8 +265,8 @@ export class MultiplayerClient {
     this.send({ type: 'room:leave' });
   }
 
-  public sendFighterState(state: PvpFighterSyncState): void {
-    this.send({ type: 'pvp:state', state });
+  public sendFighterState(state: PvpFighterSyncState, immediate = false): void {
+    this.send({ type: 'pvp:state', state, immediate });
   }
 
   public sendCombatEvent(event: PvpCombatEvent): void {

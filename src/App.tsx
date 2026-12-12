@@ -286,6 +286,7 @@ function ArkanAppInner() {
       },
       onRoomState: (room) => {
         setCurrentRoom(room);
+        engineRef.current?.setPvpHost(room.hostClientId === wsClientIdRef.current);
       },
       onRoomClosed: (reason) => {
         setCurrentRoom(null);
@@ -321,15 +322,7 @@ function ArkanAppInner() {
         engineRef.current?.applyPvpEvent(ev);
       },
       onMatchEnded: (winnerText, winnerReason) => {
-        if (isSpectatorRef.current) {
-          setMatchResult({
-            playerWon: true,
-            winnerText,
-            winnerReason,
-            isPvpOrSpectate: true,
-          });
-          setPhase('gameover');
-        }
+        engineRef.current?.forceRemoteMatchEnd(winnerText, winnerReason);
       },
       onError: (msg) => {
         notify(msg);
@@ -649,7 +642,8 @@ function ArkanAppInner() {
       {/* Isolated WebGL Canvas Container */}
       <div
         ref={canvasHostRef}
-        className={`absolute inset-0 w-full h-full ${
+        translate="no"
+        className={`notranslate absolute inset-0 w-full h-full ${
           phase === 'playing' && (hud.playMode === 'solo' || hud.playMode === 'pvp')
             ? 'cursor-crosshair'
             : ''
@@ -658,8 +652,11 @@ function ArkanAppInner() {
 
       {/* Non-blocking Toast Banner */}
       {toast && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-md rounded-lg border border-amber-400/50 bg-[#121722] px-4 py-2.5 text-center text-xs font-semibold text-white shadow-2xl">
-          {toast}
+        <div
+          translate="no"
+          className="notranslate fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-md rounded-lg border border-amber-400/50 bg-[#121722] px-4 py-2.5 text-center text-xs font-semibold text-white shadow-2xl"
+        >
+          <span>{toast}</span>
         </div>
       )}
 
@@ -696,7 +693,9 @@ function ArkanAppInner() {
             setShowSponsors(true);
           }}
           onOpenBilling={openBillingModal}
-          onOpenGlbModels={() => setShowGlbModels(true)}
+          onOpenGlbModels={() => {
+            if (isAdmin) setShowGlbModels(true);
+          }}
           onOpenProfile={() => setShowProfile(true)}
           onOpenAdmin={() => setShowAdmin(true)}
           onSignIn={handleGoogleSignIn}
@@ -861,9 +860,10 @@ function ArkanAppInner() {
         />
       )}
 
-      {/* Meshy 3D Models (.GLB) Loader */}
-      {showGlbModels && (
+      {/* Meshy 3D Models (.GLB) Loader (Admin Only) */}
+      {showGlbModels && isAdmin && (
         <GlbModelsModal
+          isAdmin={isAdmin}
           glbMeta={glbMeta}
           onModelsChanged={() => {
             setGlbMeta(getAllGlbMeta());

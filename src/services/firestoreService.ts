@@ -67,6 +67,7 @@ function normalizeProfile(raw: Partial<PlayerProfile> & { uid: string }): Player
     limbsBroken: raw.limbsBroken ?? 0,
     headshotsLanded: raw.headshotsLanded ?? 0,
     adSlotPriceUsd: raw.adSlotPriceUsd ?? 50,
+    paymentLink: raw.paymentLink || '',
     flagImageUrl: raw.flagImageUrl || '',
     flagStatus: raw.flagStatus || 'active',
     entranceSongUrl: raw.entranceSongUrl || '',
@@ -115,13 +116,19 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
     const snap = await getDoc(publicRef);
     if (snap.exists()) {
       const rawData = snap.data() as Partial<PlayerProfile> & { uid: string };
-      // Backfill subscription fields on legacy docs if missing
+      // Backfill subscription or paymentLink fields on legacy docs if missing
       if (!('subscriptionStatus' in rawData)) {
         await updateDoc(publicRef, {
           subscriptionDueUsd: 0,
           subscriptionDueAt: null,
           subscriptionStatus: 'clear',
           subscriptionPaymentNote: '',
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+      if (!('paymentLink' in rawData)) {
+        await updateDoc(publicRef, {
+          paymentLink: '',
           updatedAt: serverTimestamp(),
         }).catch(() => {});
       }
@@ -171,6 +178,7 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       limbsBroken: 0,
       headshotsLanded: 0,
       adSlotPriceUsd: 50,
+      paymentLink: '',
       flagImageUrl: '',
       flagStatus: 'active',
       entranceSongUrl: '',
@@ -205,6 +213,7 @@ export async function updatePlayerProfile(
     displayName: string;
     countryCode: string;
     adSlotPriceUsd: number;
+    paymentLink: string;
     flagImageUrl: string;
     entranceSongUrl: string;
     entranceSongTitle: string;
@@ -212,6 +221,7 @@ export async function updatePlayerProfile(
 ): Promise<PlayerProfile> {
   const ref = doc(db, 'players', uid);
   const country = getCountryOption(updates.countryCode);
+  const safePaymentLink = sanitizeOptionalHttpsUrl(updates.paymentLink);
   const safeFlag = sanitizeOptionalHttpsUrl(updates.flagImageUrl);
   const safeSong = sanitizeOptionalHttpsUrl(updates.entranceSongUrl);
   const safePrice = Math.min(100000, Math.max(1, Math.round(Number(updates.adSlotPriceUsd) || 50)));
@@ -224,6 +234,7 @@ export async function updatePlayerProfile(
       countryCode: country.code,
       countryName: country.name,
       adSlotPriceUsd: safePrice,
+      paymentLink: safePaymentLink,
       flagImageUrl: safeFlag,
       entranceSongUrl: safeSong,
       entranceSongTitle: safeTitle,

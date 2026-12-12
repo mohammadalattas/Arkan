@@ -1,6 +1,8 @@
 import express from 'express';
+import dns from 'dns/promises';
 import fs from 'fs';
 import http from 'http';
+import net from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -79,6 +81,70 @@ function sanitizeHttpsUrl(input: unknown): string {
   const trimmed = input.trim().slice(0, 500);
   if (trimmed.startsWith('https://')) return trimmed;
   return '';
+}
+
+function isDisallowedIpAddress(ip: string): boolean {
+  const normalized = ip.trim().toLowerCase();
+  if (!normalized) return true;
+  if (normalized.startsWith('::ffff:')) {
+    return isDisallowedIpAddress(normalized.slice(7));
+  }
+  const version = net.isIP(normalized);
+  if (version === 4) {
+    const parts = normalized.split('.').map((n) => Number(n));
+    if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (version === 6) {
+    if (normalized === '::' || normalized === '::1') return true;
+    if (normalized.startsWith('fe80:') || normalized.startsWith('fc') || normalized.startsWith('fd')) {
+      return true;
+    }
+    if (normalized.startsWith('ff')) return true;
+    return false;
+  }
+  return true;
+}
+
+async function validatePublicImageTarget(rawUrl: string): Promise<URL | null> {
+  if (!rawUrl || rawUrl.length > 600) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null;
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal') ||
+    host === 'metadata.google.internal'
+  ) {
+    return null;
+  }
+  if (net.isIP(host)) {
+    return isDisallowedIpAddress(host) ? null : parsed;
+  }
+  try {
+    const records = await dns.lookup(host, { all: true, verbatim: true });
+    if (!records.length || records.some((r) => isDisallowedIpAddress(r.address))) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 function getTeamForSeat(mode: MatchModeId, seatIndex: number): number {
@@ -277,11 +343,97 @@ async function startServer() {
     });
   });
 
+  app.get('/api/image-proxy', async (req, res) => {
+    const origin = req.headers.origin;
+    if (origin && !isOriginAllowed(origin)) {
+      res.status(403).end('Origin not allowed');
+      return;
+    }
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    } else if (allowedOrigins.size === 0) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    let target = await validatePublicImageTarget(rawUrl);
+    if (!target) {
+      res.status(400).end('Invalid image URL');
+      return;
+    }
+
+    const MAX_BYTES = 4 * 1024 * 1024;
+    try {
+      let currentTarget = target;
+      let upstream: Response | null = null;
+      for (let hop = 0; hop < 3; hop += 1) {
+        const resp = await fetch(currentTarget.toString(), {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(7000),
+          headers: {
+            Accept: 'image/png,image/jpeg,image/webp,image/gif,image/avif,image/*;q=0.8',
+            'User-Agent': 'ArkanArenaImageProxy/1.0',
+          },
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const location = resp.headers.get('location');
+          await resp.body?.cancel().catch(() => {});
+          if (!location) {
+            res.status(400).end('Invalid redirect');
+            return;
+          }
+          const redirected = new URL(location, currentTarget).toString();
+          const checked = await validatePublicImageTarget(redirected);
+          if (!checked) {
+            res.status(403).end('Blocked redirect target');
+            return;
+          }
+          currentTarget = checked;
+          continue;
+        }
+        upstream = resp;
+        break;
+      }
+
+      if (!upstream || !upstream.ok) {
+        res.status(502).end('Failed to fetch upstream image');
+        return;
+      }
+      const contentType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!/^image\/(png|jpe?g|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon)$/.test(contentType)) {
+        await upstream.body?.cancel().catch(() => {});
+        res.status(415).end('Unsupported image content type');
+        return;
+      }
+      const contentLen = Number(upstream.headers.get('content-length') || '0');
+      if (contentLen > MAX_BYTES) {
+        await upstream.body?.cancel().catch(() => {});
+        res.status(413).end('Image too large');
+        return;
+      }
+
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (buf.byteLength === 0 || buf.byteLength > MAX_BYTES) {
+        res.status(413).end('Invalid image payload size');
+        return;
+      }
+
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.status(200).send(buf);
+    } catch {
+      res.status(504).end('Image fetch error');
+    }
+  });
+
   const server = http.createServer(app);
   const wss = new WebSocketServer({
     server,
     path: '/ws',
     maxPayload: 64 * 1024,
+    perMessageDeflate: false,
     verifyClient: (info, done) => {
       if (!isOriginAllowed(info.origin)) {
         done(false, 403, 'Origin not allowed');
@@ -291,14 +443,32 @@ async function startServer() {
     },
   });
 
-  // Broadcast consolidated PvP snapshots at 20 Hz for active rooms
+  // Broadcast consolidated PvP snapshots at 30 Hz for active rooms (omitting each human's own seat)
   const snapshotInterval = setInterval(() => {
+    const now = Date.now();
     for (const room of rooms.values()) {
       if (room.status !== 'playing' || room.liveStates.size === 0) continue;
-      const fighters = Array.from(room.liveStates.values());
-      broadcastToRoom(room, { type: 'pvp:snapshot', fighters, serverTime: Date.now() });
+      const allFighters = Array.from(room.liveStates.values());
+      for (const seat of room.seats) {
+        if (!seat.clientId) continue;
+        const c = clients.get(seat.clientId);
+        if (!c || c.ws.readyState !== WebSocket.OPEN) continue;
+        const remoteFighters = allFighters.filter((f) => Number(f.seatIndex) !== seat.seatIndex);
+        if (remoteFighters.length > 0) {
+          c.ws.send(JSON.stringify({ type: 'pvp:snapshot', fighters: remoteFighters, serverTime: now }));
+        }
+      }
+      if (room.spectators.size > 0) {
+        const specPayload = JSON.stringify({ type: 'pvp:snapshot', fighters: allFighters, serverTime: now });
+        for (const specId of room.spectators) {
+          const c = clients.get(specId);
+          if (c && c.ws.readyState === WebSocket.OPEN) {
+            c.ws.send(specPayload);
+          }
+        }
+      }
     }
-  }, 50);
+  }, 33);
 
   // 25s heartbeat keeps WebSockets alive across Render/Railway/Cloud Run proxies and clears dead clients
   const heartbeatInterval = setInterval(() => {
@@ -314,7 +484,8 @@ async function startServer() {
     }
   }, 25000);
 
-  wss.on('connection', (ws) => {
+  wss.on('connection', (ws, req) => {
+    (req.socket as { setNoDelay?: (noDelay?: boolean) => void } | undefined)?.setNoDelay?.(true);
     const clientId = makeId('cli');
     const client: ClientConn = {
       clientId,
@@ -595,6 +766,13 @@ async function startServer() {
           if (!isOwnSeat && !isHostForAI) return;
 
           room.liveStates.set(state.seatIndex, state);
+          if (msg.immediate === true) {
+            broadcastToRoom(
+              room,
+              { type: 'pvp:snapshot', fighters: [state], serverTime: Date.now() },
+              client.clientId,
+            );
+          }
           break;
         }
 
