@@ -49,6 +49,14 @@ service cloud.firestore {
         && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
     }
 
+    function isValidCharacterId(id) {
+      return id in ['asian', 'african', 'western', 'middle_eastern'];
+    }
+
+    function isValidChunkId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 3 && id.matches('^[0-9]{1,3}$');
+    }
+
     function isSafeHttpsUrl(url) {
       return url is string && url.size() >= 8 && url.size() <= 500 && url.matches('^https://.*');
     }
@@ -262,6 +270,40 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCharacterModel(data, charId) {
+      return data.keys().hasAll([
+          'characterId', 'fileName', 'sizeBytes', 'chunkCount', 'version',
+          'hasSkeleton', 'boneCount', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'characterId', 'fileName', 'sizeBytes', 'chunkCount', 'version',
+          'hasSkeleton', 'boneCount', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ])
+        && data.characterId == charId
+        && isValidCharacterId(data.characterId)
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 140
+        && data.sizeBytes is number && data.sizeBytes >= 1 && data.sizeBytes <= 26214400
+        && data.chunkCount is number && data.chunkCount >= 1 && data.chunkCount <= 52
+        && data.version is number && data.version >= 1
+        && data.hasSkeleton is bool
+        && data.boneCount is number && data.boneCount >= 0 && data.boneCount <= 2000
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 60
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCharacterModelChunk(data) {
+      return data.keys().hasAll(['index', 'version', 'data', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['index', 'version', 'data', 'updatedByUid', 'updatedAt'])
+        && data.index is number && data.index >= 0 && data.index <= 51
+        && data.version is number && data.version >= 1
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 750000
+        && isValidId(data.updatedByUid)
+        && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Admins UID registry (legacy/direct UID admins)
@@ -310,6 +352,52 @@ service cloud.firestore {
           'clientId', 'currency', 'instructions', 'updatedByEmail', 'updatedAt'
         ]);
       allow delete: if false;
+    }
+
+    // Shared 3D Fighter Models (Publicly readable by all players; strictly Admin-only writes)
+    match /characterModels/{characterId} {
+      allow get: if isValidCharacterId(characterId);
+      allow list: if request.query.limit <= 10;
+
+      allow create: if isValidCharacterId(characterId)
+        && isAdmin()
+        && isValidCharacterModel(incoming(), characterId)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidCharacterId(characterId)
+        && isAdmin()
+        && isValidCharacterModel(incoming(), characterId)
+        && incoming().characterId == existing().characterId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fileName', 'sizeBytes', 'chunkCount', 'version',
+          'hasSkeleton', 'boneCount', 'updatedByUid', 'updatedByName', 'updatedAt'
+        ]);
+
+      allow delete: if isValidCharacterId(characterId) && isAdmin();
+
+      match /chunks/{chunkId} {
+        allow get: if isValidCharacterId(characterId) && isValidChunkId(chunkId);
+        allow list: if isValidCharacterId(characterId) && request.query.limit <= 60;
+
+        allow create: if isValidCharacterId(characterId)
+          && isValidChunkId(chunkId)
+          && isAdmin()
+          && isValidCharacterModelChunk(incoming())
+          && incoming().updatedAt == request.time;
+
+        allow update: if isValidCharacterId(characterId)
+          && isValidChunkId(chunkId)
+          && isAdmin()
+          && isValidCharacterModelChunk(incoming())
+          && incoming().index == existing().index
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'version', 'data', 'updatedByUid', 'updatedAt'
+          ]);
+
+        allow delete: if isValidCharacterId(characterId) && isValidChunkId(chunkId) && isAdmin();
+      }
     }
 
     // Public Champion Ranking & Fighter Profiles (Zero PII)

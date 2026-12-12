@@ -8,7 +8,7 @@ import {
   createTorsoShadingMap,
   PBRMapSet,
 } from './textures';
-import { CharacterConfig, FighterStateKind, FightStyleId } from './types';
+import { CharacterConfig, CharacterId, FighterStateKind, FightStyleId } from './types';
 
 export interface FighterRig {
   root: THREE.Group;
@@ -688,8 +688,8 @@ export function createFighterRig(
     return { shoulder, elbow };
   };
 
-  const leftArm = buildArm(-1);
-  const rightArm = buildArm(1);
+  const leftArm = buildArm(1);
+  const rightArm = buildArm(-1);
 
   // Sculpted Gi Legs & Bare Anatomical Feet
   const thighGeo = trackGeo(
@@ -759,8 +759,8 @@ export function createFighterRig(
     return { hip, knee };
   };
 
-  const leftLeg = buildLeg(-1);
-  const rightLeg = buildLeg(1);
+  const leftLeg = buildLeg(1);
+  const rightLeg = buildLeg(-1);
 
   const shieldGeo = trackGeo(
     new THREE.SphereGeometry(0.9, 20, 14, -Math.PI * 0.45, Math.PI * 0.9, Math.PI * 0.18, Math.PI * 0.62),
@@ -804,6 +804,9 @@ export function createFighterRig(
       materials.forEach((m) => m.dispose());
       mapSets.forEach((ms) => ms.dispose());
       extraTextures.forEach((t) => t.dispose());
+      if (glbInstance) {
+        glbInstance.hitFlashMaterials.forEach((rec) => rec.mat.dispose());
+      }
     },
   };
 }
@@ -967,10 +970,10 @@ export function createFirstPersonRig(
 
 /**
  * Authentic real-life martial arts First-Person Viewmodel Kinematics:
- * 1 Muay Thai (high Thai guard, slashing elbow-crosses, shin roundhouse, flying knee)
- * 2 Kung Fu Shaolin (extended lead crane guard, rapid tiger-palm thrusts, crescent kick)
+ * 1 Muay Thai (high Thai temple guard, Sok Ngat/Sok Tat elbow-crosses, shin roundhouse, flying knee)
+ * 2 Kung Fu Shaolin (extended lead crane/tiger bridge guard, blazing spear-palm chains, outside crescent kick)
  * 3 Capoeira (flowing diagonal ginga guard weave, whipping Meia Lua sweep)
- * 4 Karate (bladed lead guard + low hip hikite retraction, snapping kizami/gyaku-zuki, chambered mawashi-geri)
+ * 4 Karate (bladed lead guard + crisp hip Hikite retraction, Kizami/Gyaku-Zuki, 3-beat chambered Mawashi-Geri)
  */
 export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams): void {
   const { state, style, stateTime, stateDuration, time, moveSpeed, hitFlash } = p;
@@ -1011,49 +1014,51 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
   let rrz = 0.16;
 
   if (style === 1) {
-    // Muay Thai: high cheek guard with rhythmic Nak Muay bounce
-    const bounce = Math.abs(Math.sin(time * 5.6)) * 0.018;
-    lx = -0.25;
-    ly = -0.18 + bounce;
-    lz = -0.26;
-    rx = 0.25;
-    ry = -0.18 + bounce;
-    rz = -0.23;
-    lrz = -0.26;
-    rrz = 0.26;
+    // Muay Thai: high cheek/temple guard with rhythmic Nak Muay bounce
+    const bounce = Math.max(0, Math.sin(time * 5.6)) * 0.022;
+    lx = -0.23;
+    ly = -0.15 + bounce;
+    lz = -0.27;
+    lrx = 0.32;
+    lrz = -0.28;
+    rx = 0.23;
+    ry = -0.15 + bounce;
+    rz = -0.24;
+    rrx = 0.32;
+    rrz = 0.28;
   } else if (style === 2) {
-    // Shaolin Kung Fu: lead hand extended long in bridge guard, rear palm chambered at ribs
-    lx = -0.21;
-    ly = -0.21;
-    lz = -0.4;
-    lrx = 0.05;
+    // Shaolin Kung Fu: lead palm extended long in bridge guard, rear palm chambered tightly at ribs
+    lx = -0.2;
+    ly = -0.2;
+    lz = -0.44;
+    lrx = 0.04;
     lry = -0.14;
-    rx = 0.36;
-    ry = -0.35;
-    rz = -0.09;
-    rrx = -0.08;
+    rx = 0.37;
+    ry = -0.36;
+    rz = -0.07;
+    rrx = -0.1;
   } else if (style === 3) {
-    // Capoeira: flowing Ginga diagonal weave
+    // Capoeira: flowing Ginga diagonal weave across centerline
     const ginga = Math.sin(time * 4.5);
-    lx = -0.3 + ginga * 0.14;
+    lx = -0.29 + ginga * 0.15;
     ly = -0.24 + ginga * 0.06;
-    lz = -0.28 + ginga * 0.08;
-    lrz = -0.3 + ginga * 0.28;
-    rx = 0.3 + ginga * 0.14;
+    lz = -0.29 + ginga * 0.08;
+    lrz = -0.32 + ginga * 0.3;
+    rx = 0.29 + ginga * 0.15;
     ry = -0.24 - ginga * 0.06;
-    rz = -0.28 - ginga * 0.08;
-    rrz = 0.3 + ginga * 0.28;
+    rz = -0.29 - ginga * 0.08;
+    rrz = 0.32 + ginga * 0.3;
   } else {
     // Karate: crisp forward lead guard + tight low Hikite hip chamber
     lx = -0.24;
     ly = -0.22;
-    lz = -0.35;
-    lrx = 0.12;
-    rx = 0.35;
-    ry = -0.37;
-    rz = -0.04;
-    rrx = -0.15;
-    rrz = 0.35;
+    lz = -0.36;
+    lrx = 0.1;
+    rx = 0.36;
+    ry = -0.39;
+    rz = -0.03;
+    rrx = -0.16;
+    rrz = 0.38;
   }
 
   const t = stateDuration > 0 ? Math.min(1, stateTime / stateDuration) : 0;
@@ -1063,56 +1068,66 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
 
   if (state === 'attack_left') {
     if (style === 1) {
-      // Muay Thai: jab-elbow slash inward
-      lx = THREE.MathUtils.lerp(lx, 0.02, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.09, strikeCurve);
-      lz = THREE.MathUtils.lerp(lz, -0.78, strikeCurve);
-      lry = THREE.MathUtils.lerp(lry, -0.75, strikeCurve);
-      lrz = THREE.MathUtils.lerp(lrz, -1.1, strikeCurve);
+      // Muay Thai: Sok Ngat slashing upward-inward jab-elbow
+      lx = THREE.MathUtils.lerp(lx, 0.04, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.07, strikeCurve);
+      lz = THREE.MathUtils.lerp(lz, -0.76, strikeCurve);
+      lry = THREE.MathUtils.lerp(lry, -0.82, strikeCurve);
+      lrz = THREE.MathUtils.lerp(lrz, -1.18, strikeCurve);
     } else if (style === 2) {
-      // Shaolin: rapid straight spear-palm thrust
-      lx = THREE.MathUtils.lerp(lx, -0.04, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.12, strikeCurve);
-      lz = THREE.MathUtils.lerp(lz, -0.88, strikeCurve);
-      lrx = THREE.MathUtils.lerp(lrx, -0.18, strikeCurve);
-      lrz = THREE.MathUtils.lerp(lrz, -0.25, strikeCurve);
-    } else if (style === 3) {
-      // Capoeira: hooking slap from low weave
-      lx = THREE.MathUtils.lerp(lx, 0.14, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.14, strikeCurve);
-      lz = THREE.MathUtils.lerp(lz, -0.72, strikeCurve);
-      lry = THREE.MathUtils.lerp(lry, -0.95, strikeCurve);
-    } else {
-      // Karate: snapping Kizami-Zuki lunge + crisp Hikite rear pull
+      // Shaolin: blazing fast straight spear-palm thrust
       lx = THREE.MathUtils.lerp(lx, -0.03, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.11, strikeCurve);
+      lz = THREE.MathUtils.lerp(lz, -0.92, strikeCurve);
+      lrx = THREE.MathUtils.lerp(lrx, -0.2, strikeCurve);
+      lrz = THREE.MathUtils.lerp(lrz, -0.28, strikeCurve);
+    } else if (style === 3) {
+      // Capoeira: sweeping Ginga hook from low weave
+      lx = THREE.MathUtils.lerp(lx, 0.16, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.13, strikeCurve);
+      lz = THREE.MathUtils.lerp(lz, -0.74, strikeCurve);
+      lry = THREE.MathUtils.lerp(lry, -1.02, strikeCurve);
+    } else {
+      // Karate: lightning Kizami-Zuki lunge + crisp Hikite rear pull
+      lx = THREE.MathUtils.lerp(lx, -0.02, strikeCurve);
       ly = THREE.MathUtils.lerp(ly, -0.1, strikeCurve);
-      lz = THREE.MathUtils.lerp(lz, -0.86, strikeCurve);
-      lrz = THREE.MathUtils.lerp(lrz, -1.45, strikeCurve);
+      lz = THREE.MathUtils.lerp(lz, -0.88, strikeCurve);
+      lrz = THREE.MathUtils.lerp(lrz, -1.48, strikeCurve);
       rx += 0.12 * strikeCurve;
       rz += 0.16 * strikeCurve;
     }
   } else if (state === 'attack_right') {
     if (style === 1) {
-      // Muay Thai: heavy cross / horizontal Sok Tat elbow
-      rx = THREE.MathUtils.lerp(rx, -0.04, strikeCurve);
-      ry = THREE.MathUtils.lerp(ry, -0.09, strikeCurve);
+      // Muay Thai: heavy Sok Tat horizontal cross-elbow
+      rx = THREE.MathUtils.lerp(rx, -0.05, strikeCurve);
+      ry = THREE.MathUtils.lerp(ry, -0.08, strikeCurve);
       rz = THREE.MathUtils.lerp(rz, -0.82, strikeCurve);
-      rry = THREE.MathUtils.lerp(rry, 0.85, strikeCurve);
-      rrz = THREE.MathUtils.lerp(rrz, 1.15, strikeCurve);
-    } else if (style === 4) {
-      // Karate: explosive Gyaku-Zuki corkscrew reverse punch + sharp left Hikite pull
-      rx = THREE.MathUtils.lerp(rx, 0.03, strikeCurve);
+      rry = THREE.MathUtils.lerp(rry, 0.9, strikeCurve);
+      rrz = THREE.MathUtils.lerp(rrz, 1.22, strikeCurve);
+    } else if (style === 2) {
+      // Shaolin: snapping chain-palm / chopping backfist
+      rx = THREE.MathUtils.lerp(rx, 0.02, strikeCurve);
       ry = THREE.MathUtils.lerp(ry, -0.1, strikeCurve);
-      rz = THREE.MathUtils.lerp(rz, -0.9, strikeCurve);
-      rrz = THREE.MathUtils.lerp(rrz, 1.5, strikeCurve);
-      lx -= 0.14 * strikeCurve;
-      ly -= 0.12 * strikeCurve;
-      lz += 0.2 * strikeCurve;
+      rz = THREE.MathUtils.lerp(rz, -0.88, strikeCurve);
+      rrx = THREE.MathUtils.lerp(rrx, -0.14, strikeCurve);
+      rry = THREE.MathUtils.lerp(rry, 0.5, strikeCurve);
+      lx -= 0.08 * strikeCurve;
+      lz += 0.12 * strikeCurve;
+    } else if (style === 4) {
+      // Karate: explosive Gyaku-Zuki corkscrew reverse punch + sharp left Hikite hip pull
+      rx = THREE.MathUtils.lerp(rx, 0.02, strikeCurve);
+      ry = THREE.MathUtils.lerp(ry, -0.1, strikeCurve);
+      rz = THREE.MathUtils.lerp(rz, -0.92, strikeCurve);
+      rrz = THREE.MathUtils.lerp(rrz, 1.54, strikeCurve);
+      lx -= 0.15 * strikeCurve;
+      ly -= 0.14 * strikeCurve;
+      lz += 0.24 * strikeCurve;
     } else {
-      rx = THREE.MathUtils.lerp(rx, 0.04, strikeCurve);
-      ry = THREE.MathUtils.lerp(ry, -0.11, strikeCurve);
-      rz = THREE.MathUtils.lerp(rz, -0.84, strikeCurve);
-      rrx = THREE.MathUtils.lerp(rrx, -0.06, strikeCurve);
+      // Capoeira: rising corkscrew Galopante slap
+      rx = THREE.MathUtils.lerp(rx, -0.08, strikeCurve);
+      ry = THREE.MathUtils.lerp(ry, -0.08, strikeCurve);
+      rz = THREE.MathUtils.lerp(rz, -0.78, strikeCurve);
+      rry = THREE.MathUtils.lerp(rry, 0.95, strikeCurve);
       rrz = THREE.MathUtils.lerp(rrz, 0.85, strikeCurve);
       lx -= 0.08 * strikeCurve;
       lz += 0.08 * strikeCurve;
@@ -1121,38 +1136,51 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     const kickCurve = Math.sin(t * Math.PI);
     fp.kickLegGroup.visible = true;
     if (style === 1) {
-      // Muay Thai horizontal shin roundhouse whip
+      // Muay Thai horizontal shin roundhouse whip + counter-arm whip
       fp.kickLegGroup.position.set(
-        THREE.MathUtils.lerp(0.42, -0.14, kickCurve),
-        THREE.MathUtils.lerp(-0.46, -0.14, kickCurve),
+        THREE.MathUtils.lerp(0.46, -0.2, t),
+        THREE.MathUtils.lerp(-0.46, -0.13, kickCurve),
+        THREE.MathUtils.lerp(-0.1, -0.64, kickCurve),
+      );
+      fp.kickLegGroup.rotation.set(0.18 * kickCurve, THREE.MathUtils.lerp(-0.85, 0.6, t), 0.78 * kickCurve);
+      rx += 0.16 * kickCurve;
+      ry -= 0.18 * kickCurve;
+      rz += 0.18 * kickCurve;
+    } else if (style === 2) {
+      // Shaolin upright high Outside Crescent Kick sweep
+      fp.kickLegGroup.position.set(
+        THREE.MathUtils.lerp(-0.34, 0.44, t),
+        THREE.MathUtils.lerp(-0.44, -0.08, kickCurve),
         THREE.MathUtils.lerp(-0.1, -0.62, kickCurve),
       );
-      fp.kickLegGroup.rotation.set(0.18 * kickCurve, THREE.MathUtils.lerp(-0.8, 0.55, kickCurve), 0.72 * kickCurve);
+      fp.kickLegGroup.rotation.set(0.22 * kickCurve, THREE.MathUtils.lerp(0.6, -0.75, t), -0.35 * kickCurve);
     } else if (style === 3) {
-      // Capoeira sweeping low-to-high Meia Lua arc
+      // Capoeira sweeping low-to-high Meia Lua de Compasso arc
       fp.kickLegGroup.position.set(
-        THREE.MathUtils.lerp(-0.45, 0.42, t),
-        THREE.MathUtils.lerp(-0.48, -0.12, kickCurve),
-        THREE.MathUtils.lerp(-0.12, -0.64, kickCurve),
+        THREE.MathUtils.lerp(-0.48, 0.46, t),
+        THREE.MathUtils.lerp(-0.48, -0.1, kickCurve),
+        THREE.MathUtils.lerp(-0.12, -0.66, kickCurve),
       );
-      fp.kickLegGroup.rotation.set(0.28 * kickCurve, THREE.MathUtils.lerp(0.75, -0.75, t), -0.55 * kickCurve);
+      fp.kickLegGroup.rotation.set(0.3 * kickCurve, THREE.MathUtils.lerp(0.8, -0.82, t), -0.6 * kickCurve);
+      ly -= 0.18 * kickCurve;
+      ry -= 0.18 * kickCurve;
     } else {
-      // Karate chambered Mawashi-Geri / Shaolin crescent snap
-      const chamber = t < 0.35 ? t / 0.35 : 1 - (t - 0.35) / 0.65;
-      const snap = Math.pow(Math.max(0, Math.sin(t * Math.PI)), 1.4);
+      // Karate 3-beat chambered Mawashi-Geri: fast knee chamber -> whip snap -> recoil
+      const snap = t < 0.28 ? 0 : t < 0.68 ? Math.sin(((t - 0.28) / 0.4) * Math.PI) : 0;
+      const chamber = t < 0.28 ? t / 0.28 : t < 0.68 ? 1 : (1 - t) / 0.32;
       fp.kickLegGroup.position.set(
-        THREE.MathUtils.lerp(0.32, -0.05, snap),
+        THREE.MathUtils.lerp(0.32, -0.08, snap),
         THREE.MathUtils.lerp(-0.56, -0.14, chamber),
-        THREE.MathUtils.lerp(-0.08, -0.62, snap),
+        THREE.MathUtils.lerp(-0.08, -0.64, snap),
       );
       fp.kickLegGroup.rotation.set(
-        THREE.MathUtils.lerp(-0.45, 0.25, snap),
-        THREE.MathUtils.lerp(-0.35, 0.35, snap),
-        0.3 * snap,
+        THREE.MathUtils.lerp(-0.55, 0.25, snap),
+        THREE.MathUtils.lerp(-0.4, 0.4, snap),
+        0.48 * chamber,
       );
     }
-    ly -= 0.1 * kickCurve;
-    ry -= 0.1 * kickCurve;
+    ly -= 0.09 * kickCurve;
+    ry -= 0.09 * kickCurve;
   } else if (state === 'block') {
     lx = -0.15;
     ly = -0.13;
@@ -1205,8 +1233,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     ry = -0.12;
     rz = -0.48;
     fp.kickLegGroup.visible = true;
-    fp.kickLegGroup.position.set(0.08, -0.3, -0.46);
-    fp.kickLegGroup.rotation.set(-0.28, 0, 0);
+    fp.kickLegGroup.position.set(style === 1 ? 0.06 : 0.08, style === 1 ? -0.22 : -0.3, -0.46);
+    fp.kickLegGroup.rotation.set(style === 1 ? -0.65 : -0.28, 0, 0);
   } else if (state === 'downed') {
     lx = -0.34;
     ly = -0.32;
@@ -1223,8 +1251,84 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
   fp.rightArmGroup.rotation.set(rrx, rry, rrz);
 }
 
+// Pre-allocated scratch helpers for zero-GC per-frame skeletal retargeting
+const _glbEuler = new THREE.Euler();
+const _glbDeltaQuat = new THREE.Quaternion();
+const _glbTorsoQuat = new THREE.Quaternion();
+const _glbUpperQuat = new THREE.Quaternion();
+const _glbJointQuat = new THREE.Quaternion();
+const _glbPoseQuat = new THREE.Quaternion();
+const _glbTargetCharQuat = new THREE.Quaternion();
+const _glbParentCharQuat = new THREE.Quaternion();
+const _glbParentInvQuat = new THREE.Quaternion();
+const _glbUpperEuler = new THREE.Euler();
+const _glbElbowEuler = new THREE.Euler();
+
+function computeParentCharQuat(parentChain: THREE.Object3D[], out: THREE.Quaternion): void {
+  out.identity();
+  for (let i = parentChain.length - 1; i >= 0; i--) {
+    out.multiply(parentChain[i].quaternion);
+  }
+}
+
+function rotateGlbBoneCharSpace(
+  glb: LoadedGlbInstance,
+  bone: THREE.Bone | undefined,
+  rx: number,
+  ry: number,
+  rz: number,
+): void {
+  if (!bone) return;
+  const info = glb.boneRest.get(bone);
+  if (!info) return;
+
+  _glbEuler.set(rx, ry, rz, 'YXZ');
+  _glbDeltaQuat.setFromEuler(_glbEuler);
+  _glbTargetCharQuat.copy(_glbDeltaQuat).multiply(info.restCharQuat);
+
+  computeParentCharQuat(info.parentChain, _glbParentCharQuat);
+  _glbParentInvQuat.copy(_glbParentCharQuat).invert();
+  bone.quaternion.copy(_glbParentInvQuat).multiply(_glbTargetCharQuat);
+}
+
+/**
+ * Maps a bone from its character-space rest direction -> neutral downward (0, -1, 0) frame
+ * via precomputed restToDownQuat, then applies the exact martial-arts pose rotation cleanly
+ * with zero shortest-arc axial twist or 180-degree flips.
+ */
+function poseGlbLimbFromDown(
+  glb: LoadedGlbInstance,
+  bone: THREE.Bone | undefined,
+  poseCharQuat: THREE.Quaternion,
+): void {
+  if (!bone) return;
+  const info = glb.boneRest.get(bone);
+  if (!info) return;
+
+  _glbTargetCharQuat
+    .copy(poseCharQuat)
+    .multiply(info.restToDownQuat)
+    .multiply(info.restCharQuat);
+
+  computeParentCharQuat(info.parentChain, _glbParentCharQuat);
+  _glbParentInvQuat.copy(_glbParentCharQuat).invert();
+  bone.quaternion.copy(_glbParentInvQuat).multiply(_glbTargetCharQuat);
+}
+
+function resetGlbBoneToRest(glb: LoadedGlbInstance, bone: THREE.Bone | undefined): void {
+  if (!bone) return;
+  const info = glb.boneRest.get(bone);
+  if (!info) return;
+  bone.quaternion.copy(info.restLocalQuat);
+}
+
 /**
  * Full-Body Realistic Real-Life Martial Arts Kinematics for all 4 styles!
+ * Anatomical Coordinate Convention (matches both procedural rig & normalized glTF/Meshy rigs):
+ *   +Z = Forward, +Y = Up, +X = Left Side, -X = Right Side
+ *   Left limb (+X):  +Z rotation = outward abduction, -Z rotation = inward adduction
+ *   Right limb (-X): -Z rotation = outward abduction, +Z rotation = inward adduction
+ *   Torso Y twist:   negative = turns Left (+X) shoulder forward, positive = turns Right (-X) shoulder forward
  */
 export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
   const {
@@ -1258,114 +1362,138 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
 
   rig.bodyPivot.position.set(0, jumpY, 0);
   rig.bodyPivot.rotation.set(0, 0, 0);
-  rig.torsoGroup.rotation.set(0, 0, 0);
+  rig.torsoGroup.rotation.set(0, 0, 0, 'YXZ');
   rig.headGroup.rotation.set(aimHead ? -0.1 : 0.05, 0, 0);
 
   let lShX = -0.95;
-  let lShZ = -0.22;
+  let lShZ = -0.18;
   let lElX = -1.45;
+  let lForeY = 0;
   let rShX = -1.05;
-  let rShZ = 0.22;
+  let rShZ = 0.18;
   let rElX = -1.55;
-  let torsoY = 0;
-  let torsoX = 0.06;
+  let rForeY = 0;
+  let torsoY = -0.16;
+  let torsoX = 0.05;
   let torsoZ = 0;
   let lHipX = -0.18;
-  let lHipZ = -0.06;
+  let lHipZ = 0.08;
   let lKneeX = 0.25;
   let rHipX = 0.16;
-  let rHipZ = 0.06;
+  let rHipZ = -0.08;
   let rKneeX = 0.22;
 
   const breath = Math.sin(time * 4.2) * 0.04;
 
-  // Authentic real-life martial arts stances
+  // Authentic real-life martial arts stances (Left-lead Orthodox orientation)
   if (style === 1) {
-    // 1. MUAY THAI: Tall upright Nak Muay stance, high hands framing temples, rhythmic lead-leg shin-check bounce
-    const thaiBeat = Math.max(0, Math.sin(time * 5.4));
-    lShX = -1.38 + breath;
-    rShX = -1.42 - breath;
-    lElX = -1.72;
-    rElX = -1.76;
-    lShZ = -0.16;
-    rShZ = 0.16;
-    torsoY = 0.14;
-    torsoX = 0.03;
-    lHipX = -0.22 - thaiBeat * 0.24; // rhythmic front shin check tap!
-    lKneeX = 0.28 + thaiBeat * 0.32;
-    rHipX = 0.14;
+    // 1. MUAY THAI: Tall upright Nak Muay stance, high hands framing temples, rhythmic lead shin-check bounce
+    const thaiBeat = Math.max(0, Math.sin(time * 5.6));
+    lShX = -1.42 + breath;
+    rShX = -1.46 - breath;
+    lElX = -1.78;
+    rElX = -1.82;
+    lShZ = -0.18; // pulled inward in front of left cheekbone
+    rShZ = 0.18; // pulled inward in front of right cheekbone
+    lForeY = 0.18;
+    rForeY = -0.18;
+    torsoY = -0.18;
+    torsoX = 0.04;
+    lHipX = -0.24 - thaiBeat * 0.26; // rhythmic lead-leg shin-check tap!
+    lKneeX = 0.3 + thaiBeat * 0.34;
+    lHipZ = 0.1;
+    rHipX = 0.16;
+    rHipZ = -0.1;
     rKneeX = 0.2;
-    rig.bodyPivot.position.y += thaiBeat * 0.05;
+    rig.bodyPivot.position.y += thaiBeat * 0.045;
   } else if (style === 2) {
-    // 2. KUNG FU SHAOLIN: Low rooted Bow/Horse stance, extended lead crane bridge, rear chambered palm
-    lShX = -1.18;
-    lElX = -0.45;
-    lShZ = -0.26;
-    rShX = -0.35;
-    rElX = -1.85;
-    rShZ = 0.34;
-    torsoY = 0.42;
-    torsoX = 0.12;
-    rig.bodyPivot.position.y -= 0.11;
-    lHipX = -0.48;
-    lHipZ = -0.22;
-    lKneeX = 0.66;
-    rHipX = 0.28;
-    rHipZ = 0.22;
-    rKneeX = 0.52;
+    // 2. KUNG FU SHAOLIN: Deep rooted Bow/Horse stance, extended lead crane bridge, rear chambered palm-up
+    lShX = -1.24 + breath * 0.5;
+    lElX = -0.35;
+    lShZ = -0.18;
+    lForeY = 0.34; // angled lead spear-palm
+    rShX = 0.25; // rear palm chambered tightly back at lower ribs
+    rElX = -1.92;
+    rShZ = -0.22;
+    rForeY = 0.78; // supinated palm-up chamber
+    torsoY = -0.44;
+    torsoX = 0.1;
+    rig.bodyPivot.position.y -= 0.065;
+    lHipX = -0.52;
+    lHipZ = 0.2;
+    lKneeX = 0.72;
+    rHipX = 0.34;
+    rHipZ = -0.2;
+    rKneeX = 0.44;
   } else if (style === 3) {
     // 3. CAPOEIRA: Continuous triangular Ginga footwork & diagonal protective arm weave
-    const ginga = Math.sin(time * 4.6);
+    const ginga = Math.sin(time * 4.5);
     const gingaAbs = Math.abs(ginga);
-    torsoY = ginga * 0.46;
-    torsoZ = -ginga * 0.14;
+    torsoY = ginga * 0.52;
+    torsoZ = -ginga * 0.16;
     torsoX = 0.16 + gingaAbs * 0.08;
-    rig.bodyPivot.position.x = ginga * 0.16;
-    rig.bodyPivot.position.y -= 0.07 + gingaAbs * 0.06;
-    lShX = -0.95 + ginga * 0.45;
-    lShZ = 0.18 + ginga * 0.3;
+    rig.bodyPivot.position.x = ginga * 0.17;
+    rig.bodyPivot.position.y -= 0.045 + gingaAbs * 0.04;
+    lShX = -1.05 + ginga * 0.44;
+    lShZ = -0.28 + ginga * 0.24;
     lElX = -1.35;
-    rShX = -0.95 - ginga * 0.45;
-    rShZ = -0.18 + ginga * 0.3;
+    lForeY = 0.25 + ginga * 0.22;
+    rShX = -1.05 - ginga * 0.44;
+    rShZ = 0.28 + ginga * 0.24;
     rElX = -1.35;
-    lHipX = -0.32 + ginga * 0.42;
-    rHipX = -0.32 - ginga * 0.42;
-    lHipZ = -0.18;
-    rHipZ = 0.18;
-    lKneeX = 0.52;
-    rKneeX = 0.52;
-  } else {
-    // 4. KARATE: Bladed Zenkutsu-dachi front stance + crisp Hikite rear fist chambered tight to ribs
-    lShX = -1.08;
-    lElX = -0.92;
-    lShZ = -0.12;
-    rShX = 0.22; // pulled cleanly back at hip (Hikite)
-    rElX = -1.85;
-    rShZ = 0.18;
-    torsoY = 0.48;
-    torsoX = 0.08;
-    rig.bodyPivot.position.y -= 0.08;
-    lHipX = -0.42;
-    rHipX = 0.36;
+    rForeY = -0.25 + ginga * 0.22;
+    lHipX = -0.34 + ginga * 0.46;
+    rHipX = -0.34 - ginga * 0.46;
+    lHipZ = 0.18;
+    rHipZ = -0.18;
     lKneeX = 0.54;
-    rKneeX = 0.24;
+    rKneeX = 0.54;
+  } else {
+    // 4. KARATE: Bladed Zenkutsu-dachi front stance + crisp Hikite rear fist locked palm-up to ribs
+    lShX = -1.16 + breath * 0.4;
+    lElX = -0.82;
+    lShZ = -0.14;
+    lForeY = 0.24;
+    rShX = 0.28; // pulled cleanly back at right hip (Hikite)
+    rElX = -1.92;
+    rShZ = -0.16;
+    rForeY = 0.85; // authentic Karate palm-up Hikite chamber!
+    torsoY = -0.48;
+    torsoX = 0.06;
+    rig.bodyPivot.position.y -= 0.05;
+    lHipX = -0.46;
+    lHipZ = 0.12;
+    lKneeX = 0.58;
+    rHipX = 0.38;
+    rHipZ = -0.12;
+    rKneeX = 0.22;
   }
 
   if (state === 'move' || state === 'run') {
-    const freq = state === 'run' ? 13.5 : 8.5;
-    const stride = state === 'run' ? 0.72 : 0.44;
+    const isRun = state === 'run';
+    const freq = isRun ? 13.5 : 8.5;
+    const stride = isRun ? 0.72 : 0.44;
     const cycle = Math.sin(time * freq);
     lHipX = cycle * stride;
     rHipX = -cycle * stride;
-    lKneeX = Math.max(0.1, -cycle * stride * 0.9 + 0.25);
-    rKneeX = Math.max(0.1, cycle * stride * 0.9 + 0.25);
-    torsoX = state === 'run' ? 0.28 : 0.12;
-    rig.bodyPivot.position.y += Math.abs(Math.cos(time * freq)) * (state === 'run' ? 0.08 : 0.04);
-    if (state === 'run') {
+    lKneeX = Math.max(0.12, -cycle * stride * 0.9 + 0.26);
+    rKneeX = Math.max(0.12, cycle * stride * 0.9 + 0.26);
+    torsoX = isRun ? 0.28 : 0.12;
+    torsoY *= isRun ? 0.35 : 0.7;
+    rig.bodyPivot.position.y += Math.abs(Math.cos(time * freq)) * (isRun ? 0.08 : 0.04);
+    if (isRun) {
       lShX = -0.6 - cycle * 0.55;
       rShX = -0.6 + cycle * 0.55;
-      lElX = -1.3;
-      rElX = -1.3;
+      lShZ = -0.06;
+      rShZ = 0.06;
+      lElX = -1.35;
+      rElX = -1.35;
+      lForeY = 0;
+      rForeY = 0;
+    } else {
+      // Combat footwork arm bob synchronized with guard
+      lShX += cycle * 0.14;
+      rShX -= cycle * 0.14;
     }
   }
 
@@ -1375,157 +1503,249 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
   if (state === 'attack_left') {
     const headLift = aimHead ? -0.34 : 0.04;
     if (style === 1) {
-      // Muay Thai stepping jab-elbow slash
-      torsoY = -0.72 * punchCurve;
+      // Muay Thai Sok Ngat: stepping jab-elbow slash inward across centerline
+      torsoY = THREE.MathUtils.lerp(torsoY, -0.72, punchCurve);
       torsoX = 0.16 * punchCurve;
-      lShX = THREE.MathUtils.lerp(lShX, -1.62 + headLift, punchCurve);
-      lElX = THREE.MathUtils.lerp(lElX, -0.78, punchCurve); // bent elbow slash!
-      lShZ = THREE.MathUtils.lerp(lShZ, 0.42, punchCurve);
-      rShX = -1.38;
-      rElX = -1.75;
+      lShX = THREE.MathUtils.lerp(lShX, -1.68 + headLift, punchCurve);
+      lElX = THREE.MathUtils.lerp(lElX, -1.05, punchCurve); // sharp bent elbow blade!
+      lShZ = THREE.MathUtils.lerp(lShZ, -0.36, punchCurve); // pull inward (-Z for +X left!)
+      lForeY = THREE.MathUtils.lerp(lForeY, 0.85, punchCurve);
+      rShX = -1.44;
+      rElX = -1.82;
+      rShZ = 0.2;
+      rForeY = -0.18;
+    } else if (style === 2) {
+      // Shaolin: blazing straight spear-palm thrust
+      torsoY = THREE.MathUtils.lerp(torsoY, -0.74, punchCurve);
+      torsoX = 0.16 * punchCurve;
+      lShX = THREE.MathUtils.lerp(lShX, -1.64 + headLift, punchCurve);
+      lElX = THREE.MathUtils.lerp(lElX, -0.02, punchCurve);
+      lShZ = THREE.MathUtils.lerp(lShZ, -0.18, punchCurve);
+      lForeY = THREE.MathUtils.lerp(lForeY, 0.72, punchCurve);
+      rShX = 0.26;
+      rElX = -1.92;
+      rForeY = 0.78;
     } else if (style === 4) {
       // Karate Kizami-Zuki lunge punch + Hikite rear retraction
-      torsoY = -0.66 * punchCurve;
+      torsoY = THREE.MathUtils.lerp(torsoY, -0.78, punchCurve);
       torsoX = 0.18 * punchCurve;
-      lShX = THREE.MathUtils.lerp(lShX, -1.64 + headLift, punchCurve);
-      lElX = THREE.MathUtils.lerp(lElX, -0.04, punchCurve);
+      lShX = THREE.MathUtils.lerp(lShX, -1.66 + headLift, punchCurve);
+      lElX = THREE.MathUtils.lerp(lElX, -0.02, punchCurve);
+      lShZ = THREE.MathUtils.lerp(lShZ, -0.16, punchCurve);
+      lForeY = THREE.MathUtils.lerp(lForeY, 0.85, punchCurve); // crisp Karate punch corkscrew!
       rShX = 0.38;
-      rElX = -1.9;
+      rElX = -1.94;
+      rShZ = -0.16;
+      rForeY = 0.88;
     } else {
-      torsoY = -0.58 * punchCurve;
-      torsoX = 0.14 * punchCurve;
-      lShX = THREE.MathUtils.lerp(lShX, -1.6 + headLift, punchCurve);
-      lElX = THREE.MathUtils.lerp(lElX, -0.06, punchCurve);
-      lShZ = THREE.MathUtils.lerp(lShZ, 0.15, punchCurve);
+      // Capoeira: hooking Ginga slap
+      torsoY = THREE.MathUtils.lerp(torsoY, -0.72, punchCurve);
+      torsoX = 0.2 * punchCurve;
+      lShX = THREE.MathUtils.lerp(lShX, -1.58 + headLift, punchCurve);
+      lElX = THREE.MathUtils.lerp(lElX, -0.45, punchCurve);
+      lShZ = THREE.MathUtils.lerp(lShZ, -0.38, punchCurve);
+      lForeY = THREE.MathUtils.lerp(lForeY, 0.65, punchCurve);
       rShX = -1.1;
-      rElX = -1.65;
+      rElX = -1.55;
     }
   } else if (state === 'attack_right') {
     const headLift = aimHead ? -0.36 : 0.04;
     if (style === 1) {
-      // Muay Thai horizontal cross-elbow
-      torsoY = 0.78 * punchCurve;
+      // Muay Thai Sok Tat: heavy horizontal cross-elbow slash
+      torsoY = THREE.MathUtils.lerp(torsoY, 0.78, punchCurve);
       torsoX = 0.2 * punchCurve;
-      rShX = THREE.MathUtils.lerp(rShX, -1.64 + headLift, punchCurve);
-      rElX = THREE.MathUtils.lerp(rElX, -0.68, punchCurve);
-      rShZ = THREE.MathUtils.lerp(rShZ, -0.45, punchCurve);
-      lShX = -1.38;
-      lElX = -1.75;
-    } else if (style === 4) {
-      // Karate Gyaku-Zuki full hip-snap reverse punch + sharp left Hikite pull
-      torsoY = 0.82 * punchCurve;
-      torsoX = 0.22 * punchCurve;
-      rShX = THREE.MathUtils.lerp(rShX, -1.68 + headLift, punchCurve);
-      rElX = THREE.MathUtils.lerp(rElX, -0.03, punchCurve);
-      lShX = 0.36 * punchCurve;
-      lElX = -1.9;
-    } else {
-      torsoY = 0.65 * punchCurve;
+      rShX = THREE.MathUtils.lerp(rShX, -1.66 + headLift, punchCurve);
+      rElX = THREE.MathUtils.lerp(rElX, -0.88, punchCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, 0.42, punchCurve); // pull inward (+Z for -X right!)
+      rForeY = THREE.MathUtils.lerp(rForeY, -0.88, punchCurve);
+      lShX = -1.44;
+      lElX = -1.82;
+      lShZ = -0.2;
+      lForeY = 0.18;
+    } else if (style === 2) {
+      // Shaolin: rapid snapping chain-palm / chopping backfist
+      torsoY = THREE.MathUtils.lerp(torsoY, 0.76, punchCurve);
       torsoX = 0.18 * punchCurve;
-      rShX = THREE.MathUtils.lerp(rShX, -1.65 + headLift, punchCurve);
-      rElX = THREE.MathUtils.lerp(rElX, -0.05, punchCurve);
-      rShZ = THREE.MathUtils.lerp(rShZ, -0.15, punchCurve);
+      rShX = THREE.MathUtils.lerp(rShX, -1.66 + headLift, punchCurve);
+      rElX = THREE.MathUtils.lerp(rElX, -0.03, punchCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, 0.2, punchCurve);
+      rForeY = THREE.MathUtils.lerp(rForeY, -0.72, punchCurve);
       lShX = -1.1;
       lElX = -1.65;
+    } else if (style === 4) {
+      // Karate Gyaku-Zuki full hip-snap reverse punch + sharp left Hikite hip pull!
+      torsoY = THREE.MathUtils.lerp(torsoY, 0.86, punchCurve);
+      torsoX = 0.22 * punchCurve;
+      rShX = THREE.MathUtils.lerp(rShX, -1.68 + headLift, punchCurve);
+      rElX = THREE.MathUtils.lerp(rElX, -0.02, punchCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, 0.18, punchCurve);
+      rForeY = THREE.MathUtils.lerp(rForeY, -0.85, punchCurve); // corkscrew punch palm down!
+      lShX = THREE.MathUtils.lerp(lShX, 0.36, punchCurve); // Left fist snaps to hip Hikite!
+      lElX = THREE.MathUtils.lerp(lElX, -1.94, punchCurve);
+      lShZ = 0.16;
+      lForeY = THREE.MathUtils.lerp(lForeY, -0.82, punchCurve); // left Hikite palm-up!
+    } else {
+      // Capoeira: rising corkscrew Galopante slap
+      torsoY = THREE.MathUtils.lerp(torsoY, 0.74, punchCurve);
+      torsoX = 0.16 * punchCurve;
+      rShX = THREE.MathUtils.lerp(rShX, -1.68 + headLift, punchCurve);
+      rElX = THREE.MathUtils.lerp(rElX, -0.22, punchCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, 0.34, punchCurve);
+      rForeY = THREE.MathUtils.lerp(rForeY, -0.65, punchCurve);
+      lShX = -1.1;
+      lElX = -1.55;
     }
   } else if (state === 'attack_kick') {
     const kickCurve = Math.sin(t * Math.PI);
-    const highAngle = aimHead ? -1.92 : -1.32;
+    const highAngle = aimHead ? -1.92 : -1.34;
 
     if (style === 1) {
-      // Muay Thai Full-Hip Shin Roundhouse (torso leans away, rear arm whips down for counter-torque!)
-      torsoX = -0.22 * kickCurve;
-      torsoZ = -0.46 * kickCurve;
-      torsoY = -0.82 * kickCurve;
+      // Muay Thai Tei Tad: Full-Hip Shin Roundhouse (leans away + right arm whips DOWN-BACK for counter-torque!)
+      const sweepArc = THREE.MathUtils.lerp(-0.66, 0.34, t);
+      torsoX = -0.24 * kickCurve;
+      torsoZ = -0.44 * kickCurve;
+      torsoY = 0.72 * kickCurve;
       rHipX = THREE.MathUtils.lerp(0.1, highAngle, kickCurve);
-      rHipZ = 0.62 * kickCurve;
+      rHipZ = sweepArc * kickCurve;
       rKneeX = THREE.MathUtils.lerp(0.75, 0.08, kickCurve);
-      rShX = 0.65 * kickCurve; // Muay Thai counter-swing arm!
+      rShX = THREE.MathUtils.lerp(-1.2, 0.72, kickCurve); // Muay Thai downward-back counter-arm whip!
+      rShZ = -0.35 * kickCurve;
       rElX = -0.25;
-      lShX = -1.42;
-      lElX = -1.75;
+      rForeY = 0;
+      lShX = -1.46;
+      lElX = -1.8;
+      lShZ = -0.18;
+      lForeY = 0.2;
     } else if (style === 2) {
-      // Shaolin High Outside Crescent Kick (upright core, high sweeping leg)
-      torsoX = -0.18 * kickCurve;
-      torsoY = -0.55 * kickCurve;
-      rHipX = THREE.MathUtils.lerp(0.1, highAngle - 0.15, kickCurve);
-      rHipZ = Math.sin(t * Math.PI * 2) * 0.45;
-      rKneeX = 0.08;
-      lShX = -1.45;
-      rShX = -1.1;
-    } else if (style === 3) {
-      // Capoeira Meia Lua de Compasso: torso dips low toward floor while whipping spinning heel 360°!
-      rig.bodyPivot.position.y -= 0.36 * kickCurve;
-      torsoX = 0.92 * kickCurve;
-      rig.bodyPivot.rotation.y = t * Math.PI * 2;
-      rHipX = THREE.MathUtils.lerp(0.1, -1.75, kickCurve);
-      rHipZ = 0.5 * kickCurve;
+      // Shaolin Bai Lian Tui: upright core, wide sweeping Outside Crescent Kick, crane wing balance arms
+      const crescentArc = THREE.MathUtils.lerp(0.42, -0.68, t);
+      torsoX = -0.14 * kickCurve;
+      torsoY = 0.38 * kickCurve;
+      rHipX = THREE.MathUtils.lerp(0.1, highAngle - 0.14, kickCurve);
+      rHipZ = crescentArc * kickCurve;
       rKneeX = 0.06;
-      lShX = -1.65; // bracing hands near ground
-      rShX = -1.45;
-      lElX = -0.25;
-      rElX = -0.25;
+      lShX = -1.12;
+      lShZ = 0.65 * kickCurve; // crane-wing left balance arm
+      lElX = -0.35;
+      lForeY = 0.4;
+      rShX = -1.12;
+      rShZ = -0.65 * kickCurve; // crane-wing right balance arm
+      rElX = -0.35;
+      rForeY = -0.4;
+    } else if (style === 3) {
+      // Capoeira Meia Lua de Compasso: torso dips cleanly while whipping spinning heel 360°
+      rig.bodyPivot.position.y -= 0.14 * kickCurve;
+      torsoX = 0.88 * kickCurve;
+      torsoY = 0;
+      rig.bodyPivot.rotation.y = t * Math.PI * 2;
+      rHipX = THREE.MathUtils.lerp(0.1, -1.72, kickCurve);
+      rHipZ = -0.32 * kickCurve;
+      rKneeX = 0.06;
+      lShX = -1.72; // bracing hands toward floor
+      rShX = -1.55;
+      lShZ = -0.15;
+      rShZ = 0.15;
+      lElX = -0.18;
+      rElX = -0.18;
+      lForeY = 0.72 * kickCurve;
+      rForeY = -0.72 * kickCurve;
     } else {
-      // Karate Chambered Mawashi-Geri: fast knee chamber -> sharp whip snap -> recoil!
-      const snap = t < 0.3 ? 0 : t < 0.72 ? Math.sin(((t - 0.3) / 0.42) * Math.PI) : 0;
-      torsoZ = -0.34 * kickCurve;
-      torsoY = -0.62 * kickCurve;
-      rHipX = THREE.MathUtils.lerp(0.1, highAngle, kickCurve);
-      rHipZ = 0.44 * kickCurve;
-      rKneeX = THREE.MathUtils.lerp(1.45, 0.04, snap);
-      lShX = -1.25;
-      rShX = -1.15;
+      // Karate 3-Beat Chambered Mawashi-Geri: fast knee chamber -> sharp whip snap -> recoil!
+      const chamber = t < 0.28 ? t / 0.28 : t < 0.68 ? 1 : (1 - t) / 0.32;
+      const snap = t < 0.28 ? 0 : t < 0.68 ? Math.sin(((t - 0.28) / 0.4) * Math.PI) : 0;
+      torsoZ = -0.36 * chamber;
+      torsoY = 0.66 * chamber;
+      torsoX = -0.16 * chamber;
+      rHipX = THREE.MathUtils.lerp(0.1, highAngle, chamber);
+      rHipZ = -0.46 * chamber;
+      rKneeX = THREE.MathUtils.lerp(1.85, 0.04, snap);
+      lShX = -1.28;
+      rShX = -1.18;
+      lShZ = -0.16;
+      rShZ = 0.16;
+      lForeY = 0.24;
+      rForeY = -0.24;
     }
-    lHipX = 0.12;
-    lKneeX = 0.16;
+    lHipX = 0.1;
+    lHipZ = 0.06;
+    lKneeX = 0.14;
   } else if (state === 'block') {
     torsoX = 0.16;
     torsoY = 0;
     lShX = -1.55;
-    lShZ = 0.34;
+    lShZ = -0.34; // inward shield across face/chest
     lElX = -1.85;
+    lForeY = 0.22;
     rShX = -1.55;
-    rShZ = -0.34;
+    rShZ = 0.34;
     rElX = -1.85;
-    lHipX = -0.3;
-    rHipX = -0.15;
-    lKneeX = 0.45;
-    rKneeX = 0.35;
-    rig.bodyPivot.position.y -= 0.08;
+    rForeY = -0.22;
+    lHipX = -0.32;
+    rHipX = -0.16;
+    lKneeX = 0.46;
+    rKneeX = 0.36;
+    rig.bodyPivot.position.y -= 0.04;
   } else if (state === 'jump_attack') {
     if (style === 1) {
-      // Flying Thai Knee
+      // Muay Thai Khao Loi: Flying Thai Knee + double clinch pull
       torsoX = 0.35;
-      lShX = -1.4;
-      rShX = -1.4;
-      lElX = -1.5;
-      rElX = -1.5;
-      rHipX = -1.65;
-      rKneeX = 1.9;
+      torsoY = 0;
+      lShX = -1.55;
+      rShX = -1.55;
+      lShZ = -0.22;
+      rShZ = 0.22;
+      lElX = -1.65;
+      rElX = -1.65;
+      lForeY = 0.2;
+      rForeY = -0.2;
+      rHipX = -1.72;
+      rKneeX = 2.05;
       lHipX = -0.35;
-      lKneeX = 0.6;
+      lKneeX = 0.65;
+    } else if (style === 2) {
+      // Shaolin Dragon Flying Kick
+      torsoX = 0.38;
+      torsoY = 0;
+      lShX = 0.55;
+      rShX = 0.55;
+      lShZ = 0.55;
+      rShZ = -0.55;
+      lElX = -0.4;
+      rElX = -0.4;
+      lForeY = 0.35;
+      rForeY = -0.35;
+      lHipX = -1.52;
+      lKneeX = 0.16;
+      rHipX = -0.42;
+      rKneeX = 1.45;
     } else if (style === 3) {
       // Capoeira Armada Pulada spinning aerial kick
       rig.bodyPivot.rotation.y = t * Math.PI * 2;
       torsoX = 0.25;
-      rHipX = -1.45;
-      rKneeX = 0.1;
+      torsoY = 0;
+      rHipX = -1.58;
+      rHipZ = -0.28;
+      rKneeX = 0.08;
       lHipX = -0.85;
-      lKneeX = 1.1;
-    } else {
-      // Dragon/Tobi-Geri flying jump stomp
-      torsoX = 0.42;
-      lShX = -1.8;
-      rShX = -1.8;
-      lElX = -0.6;
-      rElX = -0.6;
-      lHipX = -1.15;
       lKneeX = 1.25;
+    } else {
+      // Karate Tobi-Geri flying dive kick
+      torsoX = 0.42;
+      torsoY = 0;
+      lShX = -1.5;
+      rShX = -1.3;
+      lShZ = -0.2;
+      rShZ = 0.2;
+      lElX = -1.55;
+      rElX = -1.55;
+      lHipX = -1.25;
+      lKneeX = 0.2;
       rHipX = -0.55;
-      rKneeX = 0.3;
+      rKneeX = 1.45;
     }
   } else if (state === 'jump_back') {
     torsoX = -0.35;
+    torsoY = 0;
     rig.bodyPivot.rotation.x = -t * Math.PI * 2;
     lHipX = -0.7;
     rHipX = -0.7;
@@ -1533,17 +1753,19 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
     rKneeX = 1.2;
   } else if (state === 'capturing') {
     torsoX = 0.24;
-    torsoY = 0.15;
+    torsoY = -0.15;
     lShX = -1.35;
-    lShZ = 0.22;
+    lShZ = -0.24;
     lElX = -0.85;
+    lForeY = 0.35;
     rShX = -1.35;
-    rShZ = -0.22;
+    rShZ = 0.24;
     rElX = -0.85;
+    rForeY = -0.35;
   } else if (state === 'breaking') {
     const snap = Math.sin(t * Math.PI);
     torsoX = 0.32;
-    torsoY = -0.85 * snap;
+    torsoY = 0.85 * snap;
     lShX = -1.5;
     rShX = -1.2;
     lElX = -0.4;
@@ -1567,6 +1789,7 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
     }
   } else if (state === 'stunned') {
     torsoX = -0.32 * Math.sin(t * Math.PI);
+    torsoY = 0;
     rig.headGroup.rotation.x = -0.35 * Math.sin(t * Math.PI);
     lShX = -0.5;
     rShX = -0.5;
@@ -1577,11 +1800,13 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
     torsoY = 0;
     torsoZ = 0;
     lShX = -0.35;
-    lShZ = -0.55;
+    lShZ = 0.55; // sprawl outward on +X
     lElX = -0.35;
+    lForeY = 0;
     rShX = -0.35;
-    rShZ = 0.55;
+    rShZ = -0.55; // sprawl outward on -X
     rElX = -0.35;
+    rForeY = 0;
     lHipX = -0.05;
     rHipX = 0.08;
     lKneeX = 0.22;
@@ -1590,64 +1815,144 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
     const rise = Math.min(1, t);
     rig.bodyPivot.position.y = THREE.MathUtils.lerp(0.16, 0, rise);
     rig.bodyPivot.rotation.x = THREE.MathUtils.lerp(-Math.PI / 2, 0, rise);
+    torsoX = 0;
+    torsoY = 0;
+    torsoZ = 0;
     lHipX = -0.5 * (1 - rise);
     rHipX = -0.5 * (1 - rise);
   }
 
-  rig.torsoGroup.rotation.set(torsoX, torsoY, torsoZ);
-  rig.leftShoulder.rotation.set(lShX, 0, lShZ);
-  rig.leftElbow.rotation.set(lElX, 0, 0);
-  rig.rightShoulder.rotation.set(rShX, 0, rShZ);
-  rig.rightElbow.rotation.set(rElX, 0, 0);
-  rig.leftHip.rotation.set(lHipX, 0, lHipZ);
-  rig.leftKnee.rotation.set(lKneeX, 0, 0);
-  rig.rightHip.rotation.set(rHipX, 0, rHipZ);
-  rig.rightKnee.rotation.set(rKneeX, 0, 0);
+  rig.torsoGroup.rotation.set(torsoX, torsoY, torsoZ, 'YXZ');
+  rig.leftShoulder.rotation.set(lShX, 0, lShZ, 'XYZ');
+  rig.leftElbow.rotation.set(lElX, lForeY, 0, 'XYZ');
+  rig.rightShoulder.rotation.set(rShX, 0, rShZ, 'XYZ');
+  rig.rightElbow.rotation.set(rElX, rForeY, 0, 'XYZ');
+  rig.leftHip.rotation.set(lHipX, 0, lHipZ, 'XYZ');
+  rig.leftKnee.rotation.set(lKneeX, 0, 0, 'XYZ');
+  rig.rightHip.rotation.set(rHipX, 0, rHipZ, 'XYZ');
+  rig.rightKnee.rotation.set(rKneeX, 0, 0, 'XYZ');
 
   if (moveSpeed > 0.1 && state !== 'downed' && state !== 'ko') {
     rig.headGroup.rotation.y = Math.sin(time * 4) * 0.04;
   }
+  // Keep fighter's gaze focused forward toward opponent during bladed stances
+  rig.headGroup.rotation.y -= torsoY * 0.45;
 
-  // Retarget real-life martial arts kinematics directly onto uploaded Meshy .glb model!
+  // Retarget real-life martial arts kinematics onto uploaded .glb character in character space!
   if (rig.glbInstance) {
     const glb = rig.glbInstance;
-    if (glb.hasSkeleton) {
-      const applyBoneOffset = (
-        bone: THREE.Bone | undefined,
-        rx: number,
-        ry: number,
-        rz: number,
-      ) => {
-        if (!bone) return;
-        const rest = glb.restQuats.get(bone);
-        if (!rest) return;
-        _glbEuler.set(rx, ry, rz, 'XYZ');
-        _glbDeltaQuat.setFromEuler(_glbEuler);
-        bone.quaternion.copy(rest).multiply(_glbDeltaQuat);
-      };
 
-      applyBoneOffset(glb.bones.spine, torsoX * 0.55, torsoY * 0.55, torsoZ * 0.55);
-      applyBoneOffset(glb.bones.chest, torsoX * 0.45, torsoY * 0.45, torsoZ * 0.45);
-      applyBoneOffset(glb.bones.head, rig.headGroup.rotation.x, rig.headGroup.rotation.y, 0);
-      applyBoneOffset(glb.bones.leftArm, lShX * 0.65, 0, lShZ * 0.65);
-      applyBoneOffset(glb.bones.leftForeArm, lElX * 0.65, 0, 0);
-      applyBoneOffset(glb.bones.rightArm, rShX * 0.65, 0, rShZ * 0.65);
-      applyBoneOffset(glb.bones.rightForeArm, rElX * 0.65, 0, 0);
-      applyBoneOffset(glb.bones.leftUpLeg, lHipX * 0.7, 0, lHipZ * 0.6);
-      applyBoneOffset(glb.bones.leftLeg, lKneeX * 0.75, 0, 0);
-      applyBoneOffset(glb.bones.rightUpLeg, rHipX * 0.7, 0, rHipZ * 0.6);
-      applyBoneOffset(glb.bones.rightLeg, rKneeX * 0.75, 0, 0);
+    // Hit flash on cloned GLB materials
+    if (hitFlash > 0) {
+      for (let i = 0; i < glb.hitFlashMaterials.length; i++) {
+        const rec = glb.hitFlashMaterials[i];
+        rec.mat.emissive.setHex(0xff3b2f);
+        rec.mat.emissiveIntensity = Math.max(rec.baseIntensity, hitFlash * 0.65);
+      }
     } else {
-      // Unrigged Meshy static sculpt: dynamic whole-body combat lean, lunge, weave & strike rotation
+      for (let i = 0; i < glb.hitFlashMaterials.length; i++) {
+        const rec = glb.hitFlashMaterials[i];
+        rec.mat.emissive.setHex(rec.baseEmissive);
+        rec.mat.emissiveIntensity = rec.baseIntensity;
+      }
+    }
+
+    if (glb.hasSkeleton) {
+      // 1. Pose spine/core top-down in character space (hips -> spine -> chest -> neck -> head)
+      rotateGlbBoneCharSpace(glb, glb.bones.hips, torsoX * 0.1, torsoY * 0.25, torsoZ * 0.12);
+
+      if (glb.bones.spine && glb.bones.chest) {
+        rotateGlbBoneCharSpace(glb, glb.bones.spine, torsoX * 0.5, torsoY * 0.65, torsoZ * 0.55);
+        rotateGlbBoneCharSpace(glb, glb.bones.chest, torsoX, torsoY, torsoZ);
+      } else if (glb.bones.spine) {
+        rotateGlbBoneCharSpace(glb, glb.bones.spine, torsoX, torsoY, torsoZ);
+      } else if (glb.bones.chest) {
+        rotateGlbBoneCharSpace(glb, glb.bones.chest, torsoX, torsoY, torsoZ);
+      }
+
+      const headCharX = rig.headGroup.rotation.x + torsoX * 0.22;
+      const headCharY = rig.headGroup.rotation.y + torsoY * 0.45;
+      rotateGlbBoneCharSpace(glb, glb.bones.neck, headCharX * 0.45, headCharY * 0.55, torsoZ * 0.3);
+      rotateGlbBoneCharSpace(glb, glb.bones.head, headCharX, headCharY, torsoZ * 0.15);
+
+      // Keep clavicles/hands/feet anchored cleanly to their anatomical parents
+      resetGlbBoneToRest(glb, glb.bones.leftClavicle);
+      resetGlbBoneToRest(glb, glb.bones.rightClavicle);
+
+      // 2. Retarget limb chains cleanly from neutral downward frame (zero twist / zero flip)
+      _glbEuler.set(torsoX, torsoY, torsoZ, 'YXZ');
+      _glbTorsoQuat.setFromEuler(_glbEuler);
+
+      // Left arm (+X)
+      _glbUpperEuler.set(lShX, 0, lShZ, 'XYZ');
+      _glbUpperQuat.setFromEuler(_glbUpperEuler);
+      _glbPoseQuat.copy(_glbTorsoQuat).multiply(_glbUpperQuat);
+      poseGlbLimbFromDown(glb, glb.bones.leftArm, _glbPoseQuat);
+
+      _glbElbowEuler.set(lElX, lForeY, 0, 'XYZ');
+      _glbJointQuat.setFromEuler(_glbElbowEuler);
+      _glbPoseQuat.multiply(_glbJointQuat);
+      poseGlbLimbFromDown(glb, glb.bones.leftForeArm, _glbPoseQuat);
+      resetGlbBoneToRest(glb, glb.bones.leftHand);
+
+      // Right arm (-X)
+      _glbUpperEuler.set(rShX, 0, rShZ, 'XYZ');
+      _glbUpperQuat.setFromEuler(_glbUpperEuler);
+      _glbPoseQuat.copy(_glbTorsoQuat).multiply(_glbUpperQuat);
+      poseGlbLimbFromDown(glb, glb.bones.rightArm, _glbPoseQuat);
+
+      _glbElbowEuler.set(rElX, rForeY, 0, 'XYZ');
+      _glbJointQuat.setFromEuler(_glbElbowEuler);
+      _glbPoseQuat.multiply(_glbJointQuat);
+      poseGlbLimbFromDown(glb, glb.bones.rightForeArm, _glbPoseQuat);
+      resetGlbBoneToRest(glb, glb.bones.rightHand);
+
+      // Left leg (+X)
+      _glbUpperEuler.set(lHipX, 0, lHipZ, 'XYZ');
+      _glbPoseQuat.setFromEuler(_glbUpperEuler);
+      poseGlbLimbFromDown(glb, glb.bones.leftUpLeg, _glbPoseQuat);
+
+      _glbElbowEuler.set(lKneeX, 0, 0, 'XYZ');
+      _glbJointQuat.setFromEuler(_glbElbowEuler);
+      _glbPoseQuat.multiply(_glbJointQuat);
+      poseGlbLimbFromDown(glb, glb.bones.leftLeg, _glbPoseQuat);
+      resetGlbBoneToRest(glb, glb.bones.leftFoot);
+
+      // Right leg (-X)
+      _glbUpperEuler.set(rHipX, 0, rHipZ, 'XYZ');
+      _glbPoseQuat.setFromEuler(_glbUpperEuler);
+      poseGlbLimbFromDown(glb, glb.bones.rightUpLeg, _glbPoseQuat);
+
+      _glbElbowEuler.set(rKneeX, 0, 0, 'XYZ');
+      _glbJointQuat.setFromEuler(_glbElbowEuler);
+      _glbPoseQuat.multiply(_glbJointQuat);
+      poseGlbLimbFromDown(glb, glb.bones.rightLeg, _glbPoseQuat);
+      resetGlbBoneToRest(glb, glb.bones.rightFoot);
+    } else {
+      // Unrigged static sculpt: dynamic whole-body combat lean, lunge, weave & strike rotation
       const lungeZ =
         state === 'attack_left' || state === 'attack_right' || state === 'attack_kick'
           ? Math.sin(Math.min(1, t * 1.25) * Math.PI) * 0.28
           : 0;
       glb.group.position.set(0, 0, lungeZ);
-      glb.group.rotation.set(torsoX * 0.75, torsoY * 0.8, torsoZ * 0.75);
+      glb.group.rotation.set(torsoX * 0.75, torsoY * 0.8, torsoZ * 0.75, 'YXZ');
     }
   }
 }
 
-const _glbEuler = new THREE.Euler();
-const _glbDeltaQuat = new THREE.Quaternion();
+export function swapFighterGlb(rig: FighterRig, charId: CharacterId): void {
+  if (rig.glbInstance) {
+    rig.bodyPivot.remove(rig.glbInstance.group);
+    rig.glbInstance.hitFlashMaterials.forEach((rec) => rec.mat.dispose());
+    rig.glbInstance = null;
+  }
+  const newGlb = instantiateCharacterGlb(charId);
+  rig.glbInstance = newGlb;
+  if (newGlb) {
+    rig.proceduralGroup.visible = false;
+    rig.bodyPivot.add(newGlb.group);
+  } else {
+    rig.proceduralGroup.visible = true;
+  }
+}
+

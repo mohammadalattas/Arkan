@@ -20,6 +20,7 @@ import {
   AD_DISPLAY_MS,
   AdminEmailEntry,
   calculatePlatformFeeUsd,
+  CharacterId,
   ContentReport,
   DEFAULT_PAYPAL_SETTINGS,
   getCountryOption,
@@ -325,6 +326,10 @@ export async function fetchActiveAds(): Promise<SponsoredAd[]> {
       .map((d) => normalizeAd(d.id, d.data() as Partial<SponsoredAd>))
       .filter((ad) => !isAdExpired(ad, nowMs) && !frozenUids.has(ad.targetPlayerId));
   } catch (err) {
+    const msg = String(err);
+    if (msg.includes('Quota') || msg.includes('quota') || msg.includes('resource-exhausted')) {
+      return [];
+    }
     handleFirestoreError(err, OperationType.LIST, 'sponsoredAds');
   }
 }
@@ -344,6 +349,10 @@ export async function fetchUserAds(
       outgoing: outSnap.docs.map((d) => normalizeAd(d.id, d.data() as Partial<SponsoredAd>)),
     };
   } catch (err) {
+    const msg = String(err);
+    if (msg.includes('Quota') || msg.includes('quota') || msg.includes('resource-exhausted')) {
+      return { incoming: [], outgoing: [] };
+    }
     handleFirestoreError(err, OperationType.LIST, 'sponsoredAds');
   }
 }
@@ -859,3 +868,212 @@ export async function savePayPalSettings(params: {
     handleFirestoreError(err, OperationType.WRITE, 'platformSettings/paypal');
   }
 }
+
+// --- Shared Admin-Uploaded 3D Character Models (.GLB) in Firestore ---
+
+export const GLB_CHUNK_BYTES = 524288; // 512 KiB binary -> ~699 KB base64 (< 1 MiB doc limit)
+export const MAX_GLB_CLOUD_BYTES = 25 * 1024 * 1024; // 25 MB max (<= 50 chunks)
+
+export interface CloudCharacterModelMeta {
+  characterId: CharacterId;
+  fileName: string;
+  sizeBytes: number;
+  chunkCount: number;
+  version: number;
+  hasSkeleton: boolean;
+  boneCount: number;
+  updatedByUid: string;
+  updatedByName: string;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const sliceLen = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += sliceLen) {
+    const sub = bytes.subarray(i, Math.min(i + sliceLen, bytes.length));
+    parts.push(String.fromCharCode(...sub));
+  }
+  return btoa(parts.join(''));
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const len = bin.length;
+  const out = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    out[i] = bin.charCodeAt(i);
+  }
+  return out;
+}
+
+export async function fetchCloudCharacterModelsMeta(): Promise<CloudCharacterModelMeta[]> {
+  try {
+    const q = query(collection(db, 'characterModels'), limit(10));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const raw = d.data() as Partial<CloudCharacterModelMeta>;
+      return {
+        characterId: (raw.characterId || d.id) as CharacterId,
+        fileName: raw.fileName || `${d.id}.glb`,
+        sizeBytes: Number(raw.sizeBytes || 0),
+        chunkCount: Number(raw.chunkCount || 0),
+        version: Number(raw.version || 0),
+        hasSkeleton: Boolean(raw.hasSkeleton),
+        boneCount: Number(raw.boneCount || 0),
+        updatedByUid: raw.updatedByUid || '',
+        updatedByName: raw.updatedByName || 'Admin',
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'characterModels');
+  }
+}
+
+export async function fetchCloudCharacterModelBuffer(
+  meta: CloudCharacterModelMeta,
+): Promise<ArrayBuffer> {
+  const path = `characterModels/${meta.characterId}/chunks`;
+  try {
+    const q = query(
+      collection(db, 'characterModels', meta.characterId, 'chunks'),
+      where('version', '==', meta.version),
+      limit(60),
+    );
+    const snap = await getDocs(q);
+    const chunks = snap.docs
+      .map((d) => d.data() as { index: number; data: string; version: number })
+      .sort((a, b) => a.index - b.index);
+
+    if (chunks.length < meta.chunkCount) {
+      throw new Error(
+        `Incomplete 3D model chunks for ${meta.characterId}: expected ${meta.chunkCount}, got ${chunks.length}.`,
+      );
+    }
+
+    const decodedChunks = chunks.slice(0, meta.chunkCount).map((c) => base64ToUint8(c.data));
+    const totalBytes = decodedChunks.reduce((sum, arr) => sum + arr.byteLength, 0);
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const arr of decodedChunks) {
+      combined.set(arr, offset);
+      offset += arr.byteLength;
+    }
+    return combined.buffer;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function saveCloudCharacterModel(params: {
+  characterId: CharacterId;
+  fileName: string;
+  buffer: ArrayBuffer;
+  hasSkeleton: boolean;
+  boneCount: number;
+  updatedByUid: string;
+  updatedByName: string;
+  onProgress?: (pct: number) => void;
+}): Promise<CloudCharacterModelMeta> {
+  const { characterId, buffer, hasSkeleton, boneCount, updatedByUid, onProgress } = params;
+  if (buffer.byteLength <= 0 || buffer.byteLength > MAX_GLB_CLOUD_BYTES) {
+    throw new Error('GLB file must be under 25 MB to store in the shared database.');
+  }
+
+  const safeFileName = (params.fileName.trim() || `${characterId}.glb`).slice(0, 140);
+  const safeUpdaterName = (params.updatedByName.trim() || 'Admin').slice(0, 60);
+  const bytes = new Uint8Array(buffer);
+  const chunkCount = Math.ceil(bytes.byteLength / GLB_CHUNK_BYTES);
+  const version = Date.now();
+
+  let oldChunkCount = 0;
+  try {
+    const existingMetaSnap = await getDoc(doc(db, 'characterModels', characterId));
+    if (existingMetaSnap.exists()) {
+      oldChunkCount = Number((existingMetaSnap.data() as { chunkCount?: number }).chunkCount || 0);
+    }
+  } catch {
+    // Non-blocking lookup
+  }
+
+  // Upload chunks in batches of 3 so large GLBs upload fast without hitting memory limits
+  const batchConcurrency = 3;
+  let completed = 0;
+  onProgress?.(5);
+
+  for (let start = 0; start < chunkCount; start += batchConcurrency) {
+    const end = Math.min(chunkCount, start + batchConcurrency);
+    const promises: Promise<void>[] = [];
+    for (let idx = start; idx < end; idx++) {
+      const byteStart = idx * GLB_CHUNK_BYTES;
+      const byteEnd = Math.min(bytes.byteLength, byteStart + GLB_CHUNK_BYTES);
+      const b64 = uint8ToBase64(bytes.subarray(byteStart, byteEnd));
+      const chunkPath = `characterModels/${characterId}/chunks/${idx}`;
+      promises.push(
+        setDoc(doc(db, 'characterModels', characterId, 'chunks', String(idx)), {
+          index: idx,
+          version,
+          data: b64,
+          updatedByUid,
+          updatedAt: serverTimestamp(),
+        })
+          .then(() => {
+            completed += 1;
+            onProgress?.(Math.min(94, Math.round((completed / (chunkCount + 1)) * 100)));
+          })
+          .catch((err) => handleFirestoreError(err, OperationType.WRITE, chunkPath)),
+      );
+    }
+    await Promise.all(promises);
+  }
+
+  // Commit metadata last so players never read half-uploaded chunks
+  const metaPath = `characterModels/${characterId}`;
+  try {
+    await setDoc(doc(db, 'characterModels', characterId), {
+      characterId,
+      fileName: safeFileName,
+      sizeBytes: bytes.byteLength,
+      chunkCount,
+      version,
+      hasSkeleton,
+      boneCount,
+      updatedByUid,
+      updatedByName: safeUpdaterName,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, metaPath);
+  }
+
+  // Best-effort cleanup of any trailing chunks if the previous model had more chunks
+  for (let staleIdx = chunkCount; staleIdx < oldChunkCount; staleIdx++) {
+    deleteDoc(doc(db, 'characterModels', characterId, 'chunks', String(staleIdx))).catch(() => {});
+  }
+
+  onProgress?.(100);
+  return {
+    characterId,
+    fileName: safeFileName,
+    sizeBytes: bytes.byteLength,
+    chunkCount,
+    version,
+    hasSkeleton,
+    boneCount,
+    updatedByUid,
+    updatedByName: safeUpdaterName,
+  };
+}
+
+export async function deleteCloudCharacterModel(characterId: CharacterId): Promise<void> {
+  const path = `characterModels/${characterId}`;
+  try {
+    const chunksSnap = await getDocs(
+      query(collection(db, 'characterModels', characterId, 'chunks'), limit(60)),
+    );
+    await Promise.all(chunksSnap.docs.map((d) => deleteDoc(d.ref).catch(() => {})));
+    await deleteDoc(doc(db, 'characterModels', characterId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+

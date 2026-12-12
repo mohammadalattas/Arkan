@@ -14,6 +14,9 @@
 5. **Moderation Integrity**: Only Admins can modify `flagStatus` or `songStatus` on another player's profile, or resolve `/reports/{reportId}` (`open -> removed | kept`).
 6. **URL Scheme Guard**: `imageUrl`, `linkUrl`, `flagImageUrl`, and `entranceSongUrl` must be empty (where optional) or start with `https://`.
 7. **Temporal & Schema Integrity**: `createdAt == request.time` on create (immutable thereafter), `updatedAt == request.time` on update, strict `hasAll` / `hasOnly` key allowlists, and `.size()` caps on every string and array.
+8. **Shared 3D Character Models (`/characterModels/{characterId}` + `/chunks/{chunkId}`)**:
+   - Publicly readable so every player and guest renders the uploaded 3D fighters across all environments and devices.
+   - Strictly Admin-only for create, update, and delete; non-admin write attempts or invalid character IDs / oversized chunk payloads (> 750,000 chars) return `PERMISSION_DENIED`.
 
 ## Dirty Dozen Payloads (Must Return PERMISSION_DENIED)
 1. **Shadow Field Injection on Player Create**: Creating `/players/uid1` with extra `{ isAdmin: true }`.
@@ -27,4 +30,5 @@
 9. **Non-Admin Report Resolution**: Regular player updating `/reports/rep1` to `status: 'kept'`.
 10. **Terminal State Tampering**: Updating a `removed` or `declined` SponsoredAd as a non-admin.
 11. **Oversized Replay Array Poisoning**: Creating `/recordedMatches/m1` with `replayFrames.size() > 260` or `participants.size() > 4`.
-12. **Client Timestamp Forgery**: Creating `/reports/rep1` with a past `createdAt` instead of `request.time`.
+12. **Client Timestamp Forgery / Non-Admin 3D Model Overwrite**: Creating `/reports/rep1` with a past `createdAt` or writing `/characterModels/asian` as a non-admin.
+

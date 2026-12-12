@@ -9,6 +9,7 @@ import {
   createFirstPersonRig,
   FighterRig,
   FirstPersonRig,
+  swapFighterGlb,
 } from './fighterMesh';
 import { createContactShadowTexture } from './textures';
 import {
@@ -740,6 +741,11 @@ export class ArkanEngine {
   }
 
   public refreshModels(): void {
+    for (const f of this.fighters) {
+      if (f.rig && f.characterId) {
+        swapFighterGlb(f.rig, f.characterId);
+      }
+    }
     if (this.phase === 'title') {
       this.setupSoloScene(this.config, true);
     }
@@ -2410,17 +2416,40 @@ export class ArkanEngine {
     aimHead: boolean,
   ): void {
     const styleCfg = getFightStyleConfig(f.style);
-    const baseDur = kind === 'attack_kick' ? 0.46 : 0.32;
+    const isKick = kind === 'attack_kick';
+    const baseDur = isKick
+      ? f.style === 3
+        ? 0.5
+        : f.style === 4
+          ? 0.44
+          : 0.46
+      : f.style === 2
+        ? 0.28
+        : f.style === 1
+          ? 0.34
+          : 0.31;
     f.state = kind;
     f.stateTime = 0;
     f.stateDuration = baseDur / styleCfg.speedMult;
     f.attackHitApplied = false;
     f.attackAimHead = aimHead;
-    f.attackLimb = kind === 'attack_kick' ? 'leg' : 'arm';
+    f.attackLimb = isKick ? 'leg' : 'arm';
 
-    f.vx = Math.sin(f.rotY) * (kind === 'attack_kick' ? 3.2 : 2.2);
-    f.vz = Math.cos(f.rotY) * (kind === 'attack_kick' ? 3.2 : 2.2);
-    soundEngine.playWhoosh(kind === 'attack_kick' ? 0.85 : 1.15);
+    const lunge = isKick ? (f.style === 3 ? 3.5 : 3.2) : f.style === 4 ? 2.55 : 2.2;
+    f.vx = Math.sin(f.rotY) * lunge;
+    f.vz = Math.cos(f.rotY) * lunge;
+    const whooshPitch = isKick
+      ? f.style === 1
+        ? 0.78
+        : f.style === 3
+          ? 0.92
+          : 0.88
+      : f.style === 2
+        ? 1.32
+        : f.style === 4
+          ? 1.24
+          : 1.02;
+    soundEngine.playWhoosh(whooshPitch);
     this.forcePvpSyncNow(f);
   }
 
@@ -2845,6 +2874,7 @@ export class ArkanEngine {
       attacker.highestStreakDamage = streakDmg;
     }
 
+    const attackerStyleCfg = getFightStyleConfig(attacker.style);
     let isHeadshotKnockdown = false;
     let totalDamage = streakDmg;
 
@@ -2858,6 +2888,7 @@ export class ArkanEngine {
         victim.headshotCount = 0;
         totalDamage = Math.max(25, streakDmg);
       }
+      totalDamage = Math.max(1, Math.round(totalDamage * attackerStyleCfg.headshotBonus));
     }
 
     victim.hp = Math.max(0, victim.hp - totalDamage);
@@ -2873,14 +2904,16 @@ export class ArkanEngine {
       aimHead ? 0xf59e0b : 0xef4444,
     );
 
+    const knockbackMult = attacker.style === 1 ? 1.25 : 1.0;
+
     if (victim.hp <= 0) {
       this.applyKO(attacker, victim, aimHead ? 'HEADSHOT KO!' : 'KNOCKOUT!');
     } else if (isHeadshotKnockdown) {
       victim.state = 'downed';
       victim.stateTime = 0;
       victim.downedTimer = 0;
-      victim.vx = fwdX * 5.2;
-      victim.vz = fwdZ * 5.2;
+      victim.vx = fwdX * 5.2 * knockbackMult;
+      victim.vz = fwdZ * 5.2 * knockbackMult;
       this.hitstopTimer = 0.075;
       this.shakeIntensity = 0.28;
       this.crowdHype = Math.min(1, this.crowdHype + 0.55);
@@ -2898,18 +2931,21 @@ export class ArkanEngine {
     } else {
       victim.state = 'stunned';
       victim.stateTime = 0;
-      victim.stateDuration = 0.22;
-      victim.vx = fwdX * (isKick ? 4.4 : 2.5);
-      victim.vz = fwdZ * (isKick ? 4.4 : 2.5);
+      victim.stateDuration = attacker.style === 1 ? 0.27 : 0.22;
+      const basePush = isKick ? 4.4 : 2.5;
+      victim.vx = fwdX * basePush * knockbackMult;
+      victim.vz = fwdZ * basePush * knockbackMult;
       this.hitstopTimer = streakDmg >= 8 ? 0.055 : 0.03;
       this.shakeIntensity = Math.min(0.24, 0.06 + victim.consecutiveHitsTaken * 0.035);
       this.crowdHype = Math.min(1, this.crowdHype + 0.14);
-      soundEngine.playHit(0.8 + victim.consecutiveHitsTaken * 0.22, aimHead);
+      soundEngine.playHit((0.8 + victim.consecutiveHitsTaken * 0.22) * (attacker.style === 1 ? 1.15 : 1), aimHead);
       if (streakDmg >= 8) {
         soundEngine.triggerCrowdCheer(0.5);
       }
       const sub = aimHead
-        ? 'HEADSHOT (1/2)'
+        ? attacker.style === 4
+          ? 'KARATE PRECISION (1/2)'
+          : 'HEADSHOT (1/2)'
         : victim.consecutiveHitsTaken > 1
           ? `${victim.consecutiveHitsTaken}x STREAK (2x DMG)`
           : undefined;
@@ -2926,7 +2962,9 @@ export class ArkanEngine {
 
   private evaluateMeleeStrike(attacker: FighterActor): void {
     const styleCfg = getFightStyleConfig(attacker.style);
-    const reach = (attacker.state === 'attack_kick' ? 2.45 : 2.05) * styleCfg.reachMult;
+    const isKick = attacker.state === 'attack_kick';
+    const reach = (isKick ? 2.45 : 2.05) * styleCfg.reachMult;
+    const minDot = attacker.style === 3 && isKick ? 0.08 : 0.35;
     const fwdX = Math.sin(attacker.rotY);
     const fwdZ = Math.cos(attacker.rotY);
 
@@ -2940,9 +2978,8 @@ export class ArkanEngine {
       if (dist > reach) continue;
 
       const dot = (dx * fwdX + dz * fwdZ) / Math.max(dist, 0.001);
-      if (dot < 0.35) continue;
+      if (dot < minDot) continue;
 
-      const isKick = attacker.state === 'attack_kick';
       if (this.playMode === 'pvp' && victim.isRemoteHuman) {
         multiplayerClient.sendCombatEvent({
           type: 'hit',
@@ -2954,7 +2991,9 @@ export class ArkanEngine {
       }
 
       this.applyIncomingDamageOnVictim(attacker, victim, attacker.attackAimHead, isKick, false, false);
-      break;
+      if (!(attacker.style === 3 && isKick)) {
+        break;
+      }
     }
   }
 

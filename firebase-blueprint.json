@@ -476,6 +476,91 @@
         "updatedByEmail",
         "updatedAt"
       ]
+    },
+    "CharacterModel": {
+      "title": "CharacterModel",
+      "description": "Admin-uploaded 3D GLB fighter model metadata stored in Firestore so every player sees the same 3D characters across all devices and sites.",
+      "type": "object",
+      "properties": {
+        "characterId": {
+          "type": "string",
+          "enum": ["asian", "african", "western", "middle_eastern"]
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "chunkCount": {
+          "type": "number"
+        },
+        "version": {
+          "type": "number"
+        },
+        "hasSkeleton": {
+          "type": "boolean"
+        },
+        "boneCount": {
+          "type": "number"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "characterId",
+        "fileName",
+        "sizeBytes",
+        "chunkCount",
+        "version",
+        "hasSkeleton",
+        "boneCount",
+        "updatedByUid",
+        "updatedByName",
+        "updatedAt"
+      ]
+    },
+    "CharacterModelChunk": {
+      "title": "CharacterModelChunk",
+      "description": "Base64-encoded 512 KiB slice of a character GLB binary stored under /characterModels/{characterId}/chunks.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "number"
+        },
+        "version": {
+          "type": "number"
+        },
+        "data": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 750000
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["index", "version", "data", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -506,6 +591,14 @@
     "/platformSettings/{settingId}": {
       "schema": { "$ref": "#/entities/PayPalSettings" },
       "description": "Admin-managed platform settings including public PayPal checkout configuration."
+    },
+    "/characterModels/{characterId}": {
+      "schema": { "$ref": "#/entities/CharacterModel" },
+      "description": "Shared 3D fighter GLB model metadata managed by admins and loaded by all players."
+    },
+    "/characterModels/{characterId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/CharacterModelChunk" },
+      "description": "Binary GLB chunks for shared 3D fighter models."
     }
   }
 }

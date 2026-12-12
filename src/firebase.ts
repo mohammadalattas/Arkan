@@ -96,8 +96,20 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null,
 ): never {
+  const errStr = error instanceof Error ? error.message : String(error);
+  const isQuotaError =
+    errStr.includes('Quota') ||
+    errStr.includes('quota') ||
+    errStr.includes('resource-exhausted') ||
+    errStr.includes('429');
+
+  if (isQuotaError) {
+    console.warn(`Firestore quota limit exceeded on [${operationType}] ${path}. Continuing using local cache/state.`);
+    throw new Error('Firestore quota exceeded (offline fallback active).');
+  }
+
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: errStr,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
