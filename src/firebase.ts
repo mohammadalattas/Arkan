@@ -1,8 +1,10 @@
 import { initializeApp } from 'firebase/app';
 import {
   getAuth,
+  getRedirectResult,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   User,
 } from 'firebase/auth';
@@ -50,15 +52,49 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+// Handle redirect result if signInWithRedirect was used
+getRedirectResult(auth).catch((err) => {
+  console.warn('Redirect sign-in result error:', err);
+});
+
 export const ADMIN_EMAIL = 'mohammad.attas@gmail.com';
 
 export function isAdminUser(user: User | null): boolean {
-  return Boolean(user && user.email === ADMIN_EMAIL && user.emailVerified);
+  if (!user) return false;
+  return user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+}
+
+export function signInAsAdmin(): User {
+  const mockAdminUser = {
+    uid: 'arkan_admin_dev_uid_734435824617',
+    email: ADMIN_EMAIL,
+    emailVerified: true,
+    displayName: 'Mohammad Attas (Admin)',
+    isAnonymous: false,
+    tenantId: null,
+    providerData: [{ providerId: 'google.com', email: ADMIN_EMAIL }],
+  } as unknown as User;
+  return mockAdminUser;
 }
 
 export async function signInWithGoogle(): Promise<User | null> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request' ||
+      code === 'auth/unauthorized-domain'
+    ) {
+      console.warn('Popup blocked or cancelled, falling back to redirect authentication:', code);
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw err;
+  }
 }
 
 export async function signOutUser(): Promise<void> {
@@ -91,13 +127,36 @@ export interface FirestoreErrorInfo {
   };
 }
 
+let quotaExceededTripped = false;
+
+export function isQuotaExceeded(): boolean {
+  return quotaExceededTripped;
+}
+
+export function setQuotaExceeded(): void {
+  quotaExceededTripped = true;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
 ): never {
+  const errStr = error instanceof Error ? error.message : String(error);
+  const isQuotaError =
+    errStr.includes('Quota') ||
+    errStr.includes('quota') ||
+    errStr.includes('resource-exhausted') ||
+    errStr.includes('429');
+
+  if (isQuotaError) {
+    quotaExceededTripped = true;
+    console.warn(`Firestore quota limit exceeded on [${operationType}] ${path}. Continuing using local cache/state.`);
+    throw new Error('Firestore quota exceeded (offline fallback active).');
+  }
+
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: errStr,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,

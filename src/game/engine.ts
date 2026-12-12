@@ -9,6 +9,7 @@ import {
   createFirstPersonRig,
   FighterRig,
   FirstPersonRig,
+  swapFighterGlb,
 } from './fighterMesh';
 import { createContactShadowTexture } from './textures';
 import {
@@ -740,6 +741,11 @@ export class ArkanEngine {
   }
 
   public refreshModels(): void {
+    for (const f of this.fighters) {
+      if (f.rig && f.characterId) {
+        swapFighterGlb(f.rig, f.characterId);
+      }
+    }
     if (this.phase === 'title') {
       this.setupSoloScene(this.config, true);
     }

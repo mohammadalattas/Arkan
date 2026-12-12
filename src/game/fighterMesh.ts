@@ -8,7 +8,7 @@ import {
   createTorsoShadingMap,
   PBRMapSet,
 } from './textures';
-import { CharacterConfig, FighterStateKind, FightStyleId } from './types';
+import { CharacterConfig, CharacterId, FighterStateKind, FightStyleId } from './types';
 
 export interface FighterRig {
   root: THREE.Group;
@@ -1937,6 +1937,22 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
       glb.group.position.set(0, 0, lungeZ);
       glb.group.rotation.set(torsoX * 0.75, torsoY * 0.8, torsoZ * 0.75, 'YXZ');
     }
+  }
+}
+
+export function swapFighterGlb(rig: FighterRig, charId: CharacterId): void {
+  if (rig.glbInstance) {
+    rig.bodyPivot.remove(rig.glbInstance.group);
+    rig.glbInstance.hitFlashMaterials.forEach((rec) => rec.mat.dispose());
+    rig.glbInstance = null;
+  }
+  const newGlb = instantiateCharacterGlb(charId);
+  rig.glbInstance = newGlb;
+  if (newGlb) {
+    rig.proceduralGroup.visible = false;
+    rig.bodyPivot.add(newGlb.group);
+  } else {
+    rig.proceduralGroup.visible = true;
   }
 }
 

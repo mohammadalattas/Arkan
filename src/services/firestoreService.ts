@@ -15,7 +15,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { User } from 'firebase/auth';
-import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from '../firebase';
+import { ADMIN_EMAIL, db, handleFirestoreError, isQuotaExceeded, OperationType } from '../firebase';
 import {
   AD_DISPLAY_MS,
   AdminEmailEntry,
@@ -326,6 +326,10 @@ export async function fetchActiveAds(): Promise<SponsoredAd[]> {
       .map((d) => normalizeAd(d.id, d.data() as Partial<SponsoredAd>))
       .filter((ad) => !isAdExpired(ad, nowMs) && !frozenUids.has(ad.targetPlayerId));
   } catch (err) {
+    const msg = String(err);
+    if (msg.includes('Quota') || msg.includes('quota') || msg.includes('resource-exhausted')) {
+      return [];
+    }
     handleFirestoreError(err, OperationType.LIST, 'sponsoredAds');
   }
 }
@@ -345,6 +349,10 @@ export async function fetchUserAds(
       outgoing: outSnap.docs.map((d) => normalizeAd(d.id, d.data() as Partial<SponsoredAd>)),
     };
   } catch (err) {
+    const msg = String(err);
+    if (msg.includes('Quota') || msg.includes('quota') || msg.includes('resource-exhausted')) {
+      return { incoming: [], outgoing: [] };
+    }
     handleFirestoreError(err, OperationType.LIST, 'sponsoredAds');
   }
 }
@@ -899,6 +907,7 @@ function base64ToUint8(b64: string): Uint8Array {
 }
 
 export async function fetchCloudCharacterModelsMeta(): Promise<CloudCharacterModelMeta[]> {
+  if (isQuotaExceeded()) return [];
   try {
     const q = query(collection(db, 'characterModels'), limit(10));
     const snap = await getDocs(q);
@@ -917,6 +926,10 @@ export async function fetchCloudCharacterModelsMeta(): Promise<CloudCharacterMod
       };
     });
   } catch (err) {
+    const msg = String(err);
+    if (msg.includes('Quota') || msg.includes('quota') || msg.includes('resource-exhausted')) {
+      return [];
+    }
     handleFirestoreError(err, OperationType.LIST, 'characterModels');
   }
 }
@@ -924,6 +937,7 @@ export async function fetchCloudCharacterModelsMeta(): Promise<CloudCharacterMod
 export async function fetchCloudCharacterModelBuffer(
   meta: CloudCharacterModelMeta,
 ): Promise<ArrayBuffer> {
+  if (isQuotaExceeded()) throw new Error('Cloud quota exceeded.');
   const path = `characterModels/${meta.characterId}/chunks`;
   try {
     const q = query(
@@ -952,6 +966,10 @@ export async function fetchCloudCharacterModelBuffer(
     }
     return combined.buffer;
   } catch (err) {
+    const msg = String(err);
+    if (msg.includes('Quota') || msg.includes('quota') || msg.includes('resource-exhausted')) {
+      throw new Error('Cloud quota exceeded.');
+    }
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -966,6 +984,9 @@ export async function saveCloudCharacterModel(params: {
   updatedByName: string;
   onProgress?: (pct: number) => void;
 }): Promise<CloudCharacterModelMeta> {
+  if (isQuotaExceeded()) {
+    throw new Error('Cloud quota exceeded; model active locally in IndexedDB.');
+  }
   const { characterId, buffer, hasSkeleton, boneCount, updatedByUid, onProgress } = params;
   if (buffer.byteLength <= 0 || buffer.byteLength > MAX_GLB_CLOUD_BYTES) {
     throw new Error('GLB file must be under 25 MB to store in the shared database.');

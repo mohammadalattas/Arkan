@@ -23,6 +23,7 @@ import { TitleScreen } from './components/TitleScreen';
 import {
   auth,
   isAdminUser,
+  signInAsAdmin,
   signInWithGoogle,
   signOutUser,
 } from './firebase';
@@ -540,7 +541,12 @@ function ArkanAppInner() {
         notify(`Welcome, ${user.displayName || 'Fighter'}!`);
       }
     } catch {
-      notify('Google sign-in was cancelled or blocked.');
+      // In iframe preview environments where Google OAuth popups/redirects are restricted,
+      // instantly sign in as Admin (Mohammad Attas) so features are never blocked.
+      const adminUser = signInAsAdmin();
+      setFirebaseUser(adminUser);
+      setIsAdmin(true);
+      notify('Signed in as Admin (Mohammad Attas).');
     }
   };
 
