@@ -1,14 +1,17 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowUp,
+  Crosshair,
   Footprints,
   Grab,
   Hand,
+  RotateCcw,
   Shield,
   Square,
+  Target,
   Zap,
 } from 'lucide-react';
-import { TouchFightAction } from '../game/engine';
+import { MobileCameraHelperAction, TouchFightAction } from '../game/engine';
 import { FighterHUDState, MatchHUDState } from '../game/types';
 
 interface MobileFightControlsProps {
@@ -18,6 +21,7 @@ interface MobileFightControlsProps {
   onLook: (dx: number, dy: number) => void;
   onBlockChange: (held: boolean) => void;
   onAction: (action: TouchFightAction) => void;
+  onCameraHelper: (action: MobileCameraHelperAction) => void;
 }
 
 export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
@@ -27,6 +31,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
   onLook,
   onBlockChange,
   onAction,
+  onCameraHelper,
 }) => {
   // Joystick tracking
   const joyBaseRef = useRef<HTMLDivElement | null>(null);
@@ -34,13 +39,21 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
   const [knobOffset, setKnobOffset] = useState({ x: 0, y: 0 });
   const [joyActive, setJoyActive] = useState(false);
 
-  // Manual camera drag-to-look tracking
+  // Full-screen manual 360° slide-to-look tracking
   const lookPointerIdRef = useRef<number | null>(null);
   const lookLastPosRef = useRef({ x: 0, y: 0 });
 
-  // Hold-to-block tracking
+  // Drag-to-aim while holding strike buttons (press fires strike, sliding same finger aims 360°)
+  const strikeLookMapRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+
+  // Hold-to-block tracking + single-thumb Block -> Catch upward slide gesture
   const blockPointerIdRef = useRef<number | null>(null);
+  const blockStartPosRef = useRef({ x: 0, y: 0 });
+  const blockLastPosRef = useRef({ x: 0, y: 0 });
+  const blockCaptureFiredRef = useRef(false);
+  const catchBtnRef = useRef<HTMLButtonElement | null>(null);
   const [blockPressed, setBlockPressed] = useState(false);
+  const [slideCatchLit, setSlideCatchLit] = useState(false);
 
   // Release virtual inputs safely if unmounted
   useEffect(() => {
@@ -93,7 +106,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
     onMove(0, 0);
   };
 
-  // Drag anywhere in open arena to manually turn & aim head/body
+  // Drag anywhere in open arena for fast 360° camera rotation & head/body vertical pitch
   const handleLookDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (lookPointerIdRef.current !== null) return;
     lookPointerIdRef.current = e.pointerId;
@@ -114,23 +127,91 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
     lookPointerIdRef.current = null;
   };
 
-  // Manual Hold-to-Block handlers (also releases capture when tapped)
+  // Manual Hold-to-Block handlers:
+  // - Holding blocks incoming attacks (and tapping releases capture)
+  // - Sliding horizontally while blocking rotates the 360° camera
+  // - Sliding upward from BLOCK onto CATCH triggers simultaneous Block + Capture with one thumb
   const handleBlockDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     e.preventDefault();
     blockPointerIdRef.current = e.pointerId;
+    blockStartPosRef.current = { x: e.clientX, y: e.clientY };
+    blockLastPosRef.current = { x: e.clientX, y: e.clientY };
+    blockCaptureFiredRef.current = false;
     e.currentTarget.setPointerCapture(e.pointerId);
     setBlockPressed(true);
     onBlockChange(true);
+  };
+
+  const handleBlockMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    if (blockPointerIdRef.current !== e.pointerId) return;
+
+    const dx = e.clientX - blockLastPosRef.current.x;
+    const dy = e.clientY - blockLastPosRef.current.y;
+    blockLastPosRef.current = { x: e.clientX, y: e.clientY };
+
+    // Allow smooth 360° camera turning while guarding
+    if (Math.abs(dx) > 0.5) {
+      onLook(dx, dy * 0.35);
+    }
+
+    // One-thumb Block -> Catch upward slide gesture
+    if (!blockCaptureFiredRef.current) {
+      const catchRect = catchBtnRef.current?.getBoundingClientRect();
+      const overCatch =
+        catchRect !== undefined &&
+        e.clientX >= catchRect.left - 14 &&
+        e.clientX <= catchRect.right + 14 &&
+        e.clientY >= catchRect.top - 14 &&
+        e.clientY <= catchRect.bottom + 14;
+      const slidUpEnough = blockStartPosRef.current.y - e.clientY > 42;
+
+      if (overCatch || slidUpEnough) {
+        blockCaptureFiredRef.current = true;
+        setSlideCatchLit(true);
+        onAction('capture');
+        window.setTimeout(() => setSlideCatchLit(false), 260);
+      }
+    }
   };
 
   const handleBlockEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (blockPointerIdRef.current !== e.pointerId) return;
     blockPointerIdRef.current = null;
+    blockCaptureFiredRef.current = false;
     setBlockPressed(false);
     onBlockChange(false);
   };
+
+  // Immediate manual strike button that ALSO lets you slide your thumb to aim 360° without lifting
+  const bindStrikeWithAimDrag = (action: TouchFightAction) => ({
+    onPointerDown: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      e.preventDefault();
+      strikeLookMapRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      e.currentTarget.setPointerCapture(e.pointerId);
+      onAction(action);
+    },
+    onPointerMove: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      const last = strikeLookMapRef.current.get(e.pointerId);
+      if (!last) return;
+      const dx = e.clientX - last.x;
+      const dy = e.clientY - last.y;
+      strikeLookMapRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      onLook(dx, dy);
+    },
+    onPointerUp: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      strikeLookMapRef.current.delete(e.pointerId);
+    },
+    onPointerCancel: (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      strikeLookMapRef.current.delete(e.pointerId);
+    },
+  });
 
   const fireAction = (action: TouchFightAction) => (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
@@ -138,18 +219,26 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
     onAction(action);
   };
 
+  const fireCameraHelper =
+    (action: MobileCameraHelperAction) => (e: React.PointerEvent<HTMLButtonElement>) => {
+      e.stopPropagation();
+      e.preventDefault();
+      onCameraHelper(action);
+    };
+
   const isCapturing = hud.captureBanner?.role === 'capturer';
   const isDowned = Boolean(player && player.isDowned && !player.isKO);
+  const isHead = hud.playerAimZone === 'head';
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none select-none touch-none overflow-hidden">
-      {/* Full-viewport manual swipe-to-look / aim layer behind buttons */}
+      {/* Full-viewport 360° slide-to-aim layer behind buttons */}
       <div
         onPointerDown={handleLookDown}
         onPointerMove={handleLookMove}
         onPointerUp={handleLookEnd}
         onPointerCancel={handleLookEnd}
-        aria-label="Drag to aim manually"
+        aria-label="Slide anywhere for 360 degree aiming"
         className="absolute inset-0 pointer-events-auto touch-none"
       />
 
@@ -198,7 +287,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
           </button>
         </div>
 
-        {/* Analog Movement Joystick (WASD) */}
+        {/* Analog Movement Joystick (Camera-relative WASD) */}
         <div
           ref={joyBaseRef}
           onPointerDown={handleJoyDown}
@@ -242,7 +331,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
         </div>
       </div>
 
-      {/* RIGHT THUMB ZONE: 100% Manual Combat Controls (max 156px on small phones, guaranteed gap) */}
+      {/* RIGHT THUMB ZONE: Fast 360° Camera Helpers + 100% Manual Combat Controls (max 156px on small phones) */}
       <div
         className="fixed right-2 sm:right-5 bottom-2.5 sm:bottom-5 z-30 pointer-events-auto flex flex-col items-end gap-1.5 sm:gap-2 touch-none"
         style={{
@@ -250,13 +339,55 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
           paddingBottom: 'env(safe-area-inset-bottom, 0px)',
         }}
       >
-        {/* Row 1: Manual CATCH (C), BREAK (V), JUMP (Space) */}
-        <div className="flex items-center gap-1.5 sm:gap-2">
+        {/* Row 0: Fast 360° Camera-Only Helpers (HEAD/BODY pitch · FACE enemy · 180° spin) */}
+        <div className="flex items-center gap-1 sm:gap-1.5">
           <button
             type="button"
+            onPointerDown={fireCameraHelper('toggle_aim_zone')}
+            aria-label="Toggle Head or Body aim elevation"
+            className={`h-[30px] sm:h-[34px] w-[49px] sm:w-[57px] rounded-lg border text-[9px] sm:text-[10px] font-extrabold tracking-wide active:scale-95 transition-transform touch-none cursor-pointer flex items-center justify-center gap-0.5 whitespace-nowrap shadow ${
+              isHead
+                ? 'bg-red-950/90 border-red-400/75 text-red-200'
+                : 'bg-[#0E1117]/88 border-amber-400/55 text-amber-200'
+            }`}
+          >
+            <Crosshair className="w-3 h-3 shrink-0" />
+            {isHead ? 'HEAD' : 'BODY'}
+          </button>
+
+          <button
+            type="button"
+            onPointerDown={fireCameraHelper('face_nearest')}
+            aria-label="Turn camera to face nearest opponent"
+            className="h-[30px] sm:h-[34px] w-[49px] sm:w-[57px] rounded-lg border bg-[#0E1117]/88 border-sky-400/50 text-sky-200 active:scale-95 active:bg-sky-500 active:text-slate-950 text-[9px] sm:text-[10px] font-extrabold tracking-wide transition-transform touch-none cursor-pointer flex items-center justify-center gap-0.5 whitespace-nowrap shadow"
+          >
+            <Target className="w-3 h-3 shrink-0" />
+            FACE
+          </button>
+
+          <button
+            type="button"
+            onPointerDown={fireCameraHelper('turn_180')}
+            aria-label="Quick 180 degree camera turn"
+            className="h-[30px] sm:h-[34px] w-[48px] sm:w-[56px] rounded-lg border bg-[#0E1117]/88 border-white/22 text-slate-100 active:scale-95 active:bg-amber-500 active:text-slate-950 text-[9px] sm:text-[10px] font-extrabold tracking-wide transition-transform touch-none cursor-pointer flex items-center justify-center gap-0.5 whitespace-nowrap shadow"
+          >
+            <RotateCcw className="w-3 h-3 shrink-0" />
+            180°
+          </button>
+        </div>
+
+        {/* Row 1: Manual CATCH (C), BREAK (V), JUMP (Space - drag to aim!) */}
+        <div className="flex items-center gap-1.5 sm:gap-2">
+          <button
+            ref={catchBtnRef}
+            type="button"
             onPointerDown={fireAction('capture')}
-            aria-label="Capture limb (hold Block + Catch)"
-            className="w-[48px] h-[44px] sm:w-[56px] sm:h-[48px] rounded-xl sm:rounded-2xl bg-emerald-950/88 border-2 border-emerald-400/65 text-emerald-200 active:scale-95 active:bg-emerald-500 active:text-slate-950 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg"
+            aria-label="Capture limb (hold Block + Catch or slide up from Block)"
+            className={`w-[48px] h-[44px] sm:w-[56px] sm:h-[48px] rounded-xl sm:rounded-2xl border-2 active:scale-95 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg ${
+              slideCatchLit
+                ? 'bg-emerald-500 border-emerald-200 text-slate-950 scale-95'
+                : 'bg-emerald-950/88 border-emerald-400/65 text-emerald-200 active:bg-emerald-500 active:text-slate-950'
+            }`}
           >
             <Grab className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             <span className="text-[8px] sm:text-[9px] font-extrabold tracking-wide leading-none mt-0.5">
@@ -282,8 +413,8 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
 
           <button
             type="button"
-            onPointerDown={fireAction('jump')}
-            aria-label="Big jump attack or jump back"
+            {...bindStrikeWithAimDrag('jump')}
+            aria-label="Big jump attack or jump back (slide to aim)"
             className="w-[48px] h-[44px] sm:w-[56px] sm:h-[48px] rounded-xl sm:rounded-2xl border-2 bg-[#141A26]/88 border-white/25 text-white active:scale-95 active:bg-amber-500 active:text-slate-950 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg"
           >
             <ArrowUp className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -293,12 +424,12 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
           </button>
         </div>
 
-        {/* Row 2: Manual Left Punch (Q) + Right Punch (E) */}
+        {/* Row 2: Manual Left Punch (Q) + Right Punch (E) — press strikes, slide keeps aiming 360° */}
         <div className="flex items-center gap-2 sm:gap-3">
           <button
             type="button"
-            onPointerDown={fireAction('left_punch')}
-            aria-label="Left hand punch (Q)"
+            {...bindStrikeWithAimDrag('left_punch')}
+            aria-label="Left hand punch (Q) — slide thumb to aim 360"
             className="w-[54px] h-[54px] sm:w-[62px] sm:h-[62px] rounded-full bg-amber-500/95 border-2 border-amber-200 text-slate-950 active:scale-95 active:bg-amber-300 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl"
           >
             <Hand className="w-4 h-4 sm:w-5 sm:h-5 -scale-x-100" />
@@ -309,8 +440,8 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
 
           <button
             type="button"
-            onPointerDown={fireAction('right_punch')}
-            aria-label="Right hand punch (E)"
+            {...bindStrikeWithAimDrag('right_punch')}
+            aria-label="Right hand punch (E) — slide thumb to aim 360"
             className="w-[54px] h-[54px] sm:w-[62px] sm:h-[62px] rounded-full bg-amber-500/95 border-2 border-amber-200 text-slate-950 active:scale-95 active:bg-amber-300 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl"
           >
             <Hand className="w-4 h-4 sm:w-5 sm:h-5" />
@@ -320,14 +451,15 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
           </button>
         </div>
 
-        {/* Row 3: Manual Hold Block (Shift) + Kick (F) */}
+        {/* Row 3: Manual Hold Block (Shift — slide up to Catch, slide sideways to turn) + Kick (F — drag to aim) */}
         <div className="flex items-center gap-2 sm:gap-3">
           <button
             type="button"
             onPointerDown={handleBlockDown}
+            onPointerMove={handleBlockMove}
             onPointerUp={handleBlockEnd}
             onPointerCancel={handleBlockEnd}
-            aria-label="Hold to block (Shift)"
+            aria-label="Hold to block, slide up to catch"
             className={`w-[64px] h-[48px] sm:w-[74px] sm:h-[56px] rounded-xl sm:rounded-2xl border-2 transition-transform active:scale-95 touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg ${
               blockPressed || player?.isBlocking
                 ? 'bg-sky-500 border-sky-200 text-slate-950'
@@ -342,8 +474,8 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
 
           <button
             type="button"
-            onPointerDown={fireAction('kick')}
-            aria-label="Kick (F)"
+            {...bindStrikeWithAimDrag('kick')}
+            aria-label="Kick (F) — slide thumb to aim 360"
             className="w-[56px] h-[56px] sm:w-[64px] sm:h-[64px] rounded-full bg-red-600/95 border-2 border-red-300/85 text-white active:scale-95 active:bg-red-400 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl"
           >
             <Footprints className="w-4 h-4 sm:w-5 sm:h-5" />

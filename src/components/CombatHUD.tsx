@@ -13,7 +13,7 @@ import {
   Home,
   Gamepad2,
 } from 'lucide-react';
-import { TouchFightAction } from '../game/engine';
+import { MobileCameraHelperAction, TouchFightAction } from '../game/engine';
 import {
   FIGHT_STYLES,
   FighterHUDState,
@@ -30,11 +30,14 @@ interface CombatHUDProps {
   mode: MatchModeId;
   muted: boolean;
   touchControlsEnabled: boolean;
+  touchLookSensitivity: number;
+  onCycleLookSensitivity: () => void;
   onToggleTouchControls: () => void;
   onTouchMove: (x: number, y: number) => void;
   onTouchLook: (dx: number, dy: number) => void;
   onTouchBlock: (held: boolean) => void;
   onTouchAction: (action: TouchFightAction) => void;
+  onCameraHelper: (action: MobileCameraHelperAction) => void;
   onSelectStyle: (style: FightStyleId) => void;
   onToggleCamera: () => void;
   onToggleMute: () => void;
@@ -168,11 +171,14 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
   mode,
   muted,
   touchControlsEnabled,
+  touchLookSensitivity,
+  onCycleLookSensitivity,
   onToggleTouchControls,
   onTouchMove,
   onTouchLook,
   onTouchBlock,
   onTouchAction,
+  onCameraHelper,
   onSelectStyle,
   onToggleCamera,
   onToggleMute,
@@ -206,6 +212,7 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
         : hud.fighters.slice(2);
 
   const isHead = hud.playerAimZone === 'head';
+  const useCenterReticle = hud.cameraMode === 'fps' || touchControlsEnabled;
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none select-none overflow-hidden">
@@ -218,6 +225,7 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
           onLook={onTouchLook}
           onBlockChange={onTouchBlock}
           onAction={onTouchAction}
+          onCameraHelper={onCameraHelper}
         />
       )}
 
@@ -289,10 +297,19 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
               type="button"
               onClick={onToggleCamera}
               aria-label="Toggle camera perspective"
-              className="min-h-[32px] sm:min-h-[34px] px-1.5 sm:px-2 rounded-lg bg-[#181d27] text-[10px] sm:text-[11px] font-semibold text-slate-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              className="min-h-[32px] sm:min-h-[34px] px-1.5 sm:px-2 rounded-lg bg-[#181d27] text-[10px] sm:text-[11px] font-semibold text-slate-200 flex items-center gap-0.5 sm:gap-1 cursor-pointer whitespace-nowrap"
             >
-              <Eye className="w-3.5 h-3.5 text-amber-400" />
+              <Eye className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-400" />
               {hud.cameraMode === 'fps' ? '1P' : '3P'}
+            </button>
+            <button
+              type="button"
+              onClick={onCycleLookSensitivity}
+              aria-label="Cycle 360 aim swipe speed"
+              title="360° Aim Swipe Speed"
+              className="min-h-[32px] sm:min-h-[34px] px-1.5 sm:px-2 rounded-lg bg-[#181d27] text-[10px] sm:text-[11px] font-mono-nums font-bold text-sky-300 flex items-center cursor-pointer whitespace-nowrap"
+            >
+              {touchLookSensitivity}x
             </button>
             <button
               type="button"
@@ -301,7 +318,7 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
               className="min-h-[32px] sm:min-h-[34px] px-1.5 sm:px-2 rounded-lg bg-amber-500 text-slate-950 text-[10px] sm:text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
             >
               <Gamepad2 className="w-3.5 h-3.5" />
-              <span className="hidden min-[390px]:inline">ON</span>
+              <span className="hidden min-[420px]:inline">ON</span>
             </button>
             <button
               type="button"
@@ -409,60 +426,80 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
         </div>
       ))}
 
-      {/* Reticle (Active Fighter Only) */}
+      {/* Reticle (Active Fighter Only — centered in 1P and Mobile 360° 3P) */}
       {!isViewerOnly &&
-        (hud.cameraMode === 'fps' ? (
+        (useCenterReticle ? (
           <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none flex flex-col items-center">
-            <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-              <line
-                x1="18"
-                y1="3"
-                x2="18"
-                y2="11"
-                stroke={isHead ? '#EF4444' : '#F59E0B'}
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-              <line
-                x1="18"
-                y1="25"
-                x2="18"
-                y2="33"
-                stroke={isHead ? '#EF4444' : '#F59E0B'}
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-              <line
-                x1="3"
-                y1="18"
-                x2="11"
-                y2="18"
-                stroke={isHead ? '#EF4444' : '#F59E0B'}
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-              <line
-                x1="25"
-                y1="18"
-                x2="33"
-                y2="18"
-                stroke={isHead ? '#EF4444' : '#F59E0B'}
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-              <circle cx="18" cy="18" r="2.2" fill={isHead ? '#EF4444' : '#F8FAFC'} />
-            </svg>
+            <div className="relative flex items-center justify-center">
+              {hud.offscreenThreatDir === 'left' && (
+                <div className="absolute right-full mr-3 px-1.5 py-0.5 rounded bg-red-600/85 border border-red-300/60 text-[10px] font-mono-nums font-extrabold text-white whitespace-nowrap shadow">
+                  ◀ ENEMY
+                </div>
+              )}
+              {hud.offscreenThreatDir === 'right' && (
+                <div className="absolute left-full ml-3 px-1.5 py-0.5 rounded bg-red-600/85 border border-red-300/60 text-[10px] font-mono-nums font-extrabold text-white whitespace-nowrap shadow">
+                  ENEMY ▶
+                </div>
+              )}
+
+              <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+                <line
+                  x1="18"
+                  y1="3"
+                  x2="18"
+                  y2="11"
+                  stroke={isHead ? '#EF4444' : '#F59E0B'}
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+                <line
+                  x1="18"
+                  y1="25"
+                  x2="18"
+                  y2="33"
+                  stroke={isHead ? '#EF4444' : '#F59E0B'}
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+                <line
+                  x1="3"
+                  y1="18"
+                  x2="11"
+                  y2="18"
+                  stroke={isHead ? '#EF4444' : '#F59E0B'}
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+                <line
+                  x1="25"
+                  y1="18"
+                  x2="33"
+                  y2="18"
+                  stroke={isHead ? '#EF4444' : '#F59E0B'}
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+                <circle cx="18" cy="18" r="2.2" fill={isHead ? '#EF4444' : '#F8FAFC'} />
+              </svg>
+            </div>
             <span
               className={`mt-1 text-[10px] font-mono-nums font-bold px-1.5 py-0.5 rounded bg-black/70 whitespace-nowrap ${
                 isHead ? 'text-red-400' : 'text-amber-300'
               }`}
             >
               {hud.lockedTargetDowned && isHead
-                ? 'FACE STOMP [SPACE]'
+                ? touchControlsEnabled
+                  ? 'FACE STOMP · JUMP'
+                  : 'FACE STOMP [SPACE]'
                 : isHead
                   ? 'HEADSHOT AIM'
                   : 'BODY AIM'}
             </span>
+            {hud.offscreenThreatDir === 'behind' && (
+              <span className="mt-1 px-1.5 py-0.5 rounded bg-red-600/85 border border-red-300/60 text-[10px] font-mono-nums font-extrabold text-white whitespace-nowrap shadow">
+                ▼ ENEMY BEHIND
+              </span>
+            )}
           </div>
         ) : (
           hud.aimScreenX > 0 &&

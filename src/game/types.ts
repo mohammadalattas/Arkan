@@ -402,6 +402,8 @@ export interface MatchHUDState {
   aimScreenY: number;
   lockedTargetName: string | null;
   lockedTargetDowned: boolean;
+  offscreenThreatDir?: 'left' | 'right' | 'behind' | null;
+  offscreenThreatDist?: number;
   matchTime: number;
   crowdHype: number;
   captureBanner: {
