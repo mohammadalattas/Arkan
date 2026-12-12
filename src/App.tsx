@@ -1,0 +1,915 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { CombatHUD } from './components/CombatHUD';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { GlbModelsModal } from './components/GlbModelsModal';
+import {
+  ControlsModal,
+  GameOverModal,
+  PauseModal,
+  ScoreboardModal,
+} from './components/Modals';
+import {
+  AdminModerationModal,
+  ReportDraft,
+  ReportModal,
+} from './components/ModerationModals';
+import { MultiplayerLobby } from './components/MultiplayerLobby';
+import { ProfileModal } from './components/ProfileModal';
+import { RankingsModal } from './components/RankingsModal';
+import { ReplaysModal } from './components/ReplaysModal';
+import { SponsorsModal } from './components/SponsorsModal';
+import { TitleScreen } from './components/TitleScreen';
+import {
+  auth,
+  isAdminUser,
+  signInWithGoogle,
+  signOutUser,
+} from './firebase';
+import { soundEngine } from './game/audio';
+import { ArkanEngine, MatchEndSummary, TouchFightAction } from './game/engine';
+import {
+  getAllGlbMeta,
+  GlbSlotMeta,
+  hydrateStoredGlbs,
+  subscribeGlbChanges,
+} from './game/glbLoader';
+import {
+  ArenaId,
+  CareerStats,
+  CharacterId,
+  DEFAULT_CAREER_STATS,
+  FightStyleId,
+  GamePhase,
+  getCharacterConfig,
+  isPlayerAccountFrozen,
+  MatchHUDState,
+  MatchModeId,
+  PlayerProfile,
+  RecordedMatch,
+  RoomState,
+  RoomSummary,
+  SponsoredAd,
+} from './game/types';
+import {
+  ensurePlayerProfile,
+  fetchActiveAds,
+  recordPlayerMatchStats,
+  saveRecordedMatch,
+} from './services/firestoreService';
+import { multiplayerClient } from './services/multiplayerClient';
+
+const STORAGE_KEY = 'arkan_career_stats_v1';
+
+function loadCareerStats(): CareerStats {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return DEFAULT_CAREER_STATS;
+    return { ...DEFAULT_CAREER_STATS, ...JSON.parse(raw) };
+  } catch {
+    return DEFAULT_CAREER_STATS;
+  }
+}
+
+function saveCareerStats(stats: CareerStats): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(stats));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+const EMPTY_HUD: MatchHUDState = {
+  playMode: 'solo',
+  fighters: [],
+  cameraMode: 'fps',
+  pointerLocked: false,
+  playerAimZone: 'body',
+  aimScreenX: 0,
+  aimScreenY: 0,
+  lockedTargetName: null,
+  lockedTargetDowned: false,
+  matchTime: 0,
+  crowdHype: 0.2,
+  captureBanner: null,
+  callouts: [],
+  winnerText: null,
+  winnerReason: null,
+  playerWon: null,
+};
+
+function ArkanAppInner() {
+  const canvasHostRef = useRef<HTMLDivElement | null>(null);
+  const engineRef = useRef<ArkanEngine | null>(null);
+
+  // Auth & Cloud Profile
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [profile, setProfile] = useState<PlayerProfile | null>(null);
+  const profileRef = useRef<PlayerProfile | null>(null);
+  profileRef.current = profile;
+
+  // Sponsored Ads
+  const [activeAds, setActiveAds] = useState<SponsoredAd[]>([]);
+
+  // Multiplayer WebSocket state
+  const [wsConnected, setWsConnected] = useState(false);
+  const [wsClientId, setWsClientId] = useState<string | null>(null);
+  const [rooms, setRooms] = useState<RoomSummary[]>([]);
+  const [currentRoom, setCurrentRoom] = useState<RoomState | null>(null);
+  const [localSeatIndex, setLocalSeatIndex] = useState(-1);
+  const [isSpectator, setIsSpectator] = useState(false);
+
+  const localSeatRef = useRef(localSeatIndex);
+  localSeatRef.current = localSeatIndex;
+  const isSpectatorRef = useRef(isSpectator);
+  isSpectatorRef.current = isSpectator;
+  const wsClientIdRef = useRef(wsClientId);
+  wsClientIdRef.current = wsClientId;
+
+  // Game & Match Setup state
+  const [phase, setPhase] = useState<GamePhase>('title');
+  const [selectedCharacter, setSelectedCharacter] = useState<CharacterId>('middle_eastern');
+  const [selectedStyle, setSelectedStyle] = useState<FightStyleId>(1);
+  const [selectedArena, setSelectedArena] = useState<ArenaId>('ring');
+  const [selectedMode, setSelectedMode] = useState<MatchModeId>('1v1');
+  const [muted, setMuted] = useState(false);
+  const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const uaMobile = /Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(
+      navigator.userAgent || '',
+    );
+    const coarsePointer = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const narrowMobile = window.innerWidth < 768;
+    return uaMobile || coarsePointer || narrowMobile;
+  });
+
+  // Modals
+  const [showControls, setShowControls] = useState(false);
+  const [showScoreboard, setShowScoreboard] = useState(false);
+  const [showMultiplayer, setShowMultiplayer] = useState(false);
+  const [showRankings, setShowRankings] = useState(false);
+  const [showReplays, setShowReplays] = useState(false);
+  const [showSponsors, setShowSponsors] = useState(false);
+  const [sponsorsInitialTab, setSponsorsInitialTab] = useState<
+    'live' | 'create' | 'deals' | 'billing'
+  >('live');
+  const [sponsorTarget, setSponsorTarget] = useState<PlayerProfile | null>(null);
+  const [showGlbModels, setShowGlbModels] = useState(false);
+  const [glbMeta, setGlbMeta] = useState<Partial<Record<CharacterId, GlbSlotMeta>>>(() =>
+    getAllGlbMeta(),
+  );
+  const [showProfile, setShowProfile] = useState(false);
+  const [showAdmin, setShowAdmin] = useState(false);
+  const [reportDraft, setReportDraft] = useState<ReportDraft | null>(null);
+
+  // Inline Toast Banner (replaces window.alert)
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 4200);
+  }, []);
+
+  const [hud, setHud] = useState<MatchHUDState>(EMPTY_HUD);
+  const [career, setCareer] = useState<CareerStats>(() => loadCareerStats());
+  const [matchResult, setMatchResult] = useState<{
+    playerWon: boolean;
+    winnerText: string;
+    winnerReason: string;
+    winnerCountryCode?: string;
+    winnerFlagUrl?: string;
+    winnerSongTitle?: string;
+    recordedSaved?: boolean;
+    isPvpOrSpectate?: boolean;
+  } | null>(null);
+
+  const phaseRef = useRef<GamePhase>(phase);
+  phaseRef.current = phase;
+
+  const refreshActiveAds = useCallback(async () => {
+    try {
+      const ads = await fetchActiveAds();
+      setActiveAds(ads);
+      engineRef.current?.setSponsoredAds(ads);
+    } catch {
+      // Non-blocking if offline
+    }
+  }, []);
+
+  const refreshCurrentProfile = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) return;
+    try {
+      const updated = await ensurePlayerProfile(user);
+      setProfile(updated);
+    } catch {
+      // Non-blocking
+    }
+  }, []);
+
+  // Hydrate any locally saved Meshy .glb models from IndexedDB & live-swap into 3D scene
+  useEffect(() => {
+    const unsub = subscribeGlbChanges(() => {
+      setGlbMeta(getAllGlbMeta());
+      engineRef.current?.refreshModels();
+    });
+    hydrateStoredGlbs()
+      .then(() => {
+        setGlbMeta(getAllGlbMeta());
+        engineRef.current?.refreshModels();
+      })
+      .catch(() => {
+        // Non-blocking if IndexedDB unavailable
+      });
+    return () => unsub();
+  }, []);
+
+  // Firebase Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      if (user) {
+        try {
+          const p = await ensurePlayerProfile(user);
+          setProfile(p);
+        } catch {
+          notify('Signed in, but could not load fighter profile.');
+        }
+      } else {
+        setProfile(null);
+      }
+    });
+    return () => unsub();
+  }, [notify]);
+
+  // Initial load of active 3D arena sponsor billboards
+  useEffect(() => {
+    refreshActiveAds();
+  }, [refreshActiveAds]);
+
+  // Connect WebSocket PvP & Live Spectator client
+  useEffect(() => {
+    multiplayerClient.setCallbacks({
+      onConnected: (cid) => {
+        setWsConnected(true);
+        setWsClientId(cid);
+      },
+      onDisconnected: () => {
+        setWsConnected(false);
+      },
+      onRoomsList: (list) => {
+        setRooms(list);
+      },
+      onRoomJoined: (seatIndex, spectating, room) => {
+        setLocalSeatIndex(seatIndex);
+        setIsSpectator(spectating);
+        setCurrentRoom(room);
+        if (room.status === 'playing' && spectating) {
+          setShowMultiplayer(false);
+          setSelectedArena(room.arena);
+          setSelectedMode(room.mode);
+          setPhase('playing');
+          engineRef.current?.startPvpMatch(room, -1, true, false);
+        }
+      },
+      onRoomState: (room) => {
+        setCurrentRoom(room);
+      },
+      onRoomClosed: (reason) => {
+        setCurrentRoom(null);
+        setLocalSeatIndex(-1);
+        setIsSpectator(false);
+        notify(reason);
+        if (phaseRef.current !== 'title') {
+          setPhase('title');
+          engineRef.current?.setPhase('title');
+        }
+      },
+      onMatchStart: (room) => {
+        setCurrentRoom(room);
+        setShowMultiplayer(false);
+        setShowControls(false);
+        setShowScoreboard(false);
+        setMatchResult(null);
+        setSelectedArena(room.arena);
+        setSelectedMode(room.mode);
+        setPhase('playing');
+        const isHost = room.hostClientId === wsClientIdRef.current;
+        engineRef.current?.startPvpMatch(
+          room,
+          localSeatRef.current,
+          isSpectatorRef.current,
+          isHost,
+        );
+      },
+      onPvpSnapshot: (fighters) => {
+        engineRef.current?.applyPvpSnapshot(fighters);
+      },
+      onPvpEvent: (ev) => {
+        engineRef.current?.applyPvpEvent(ev);
+      },
+      onMatchEnded: (winnerText, winnerReason) => {
+        if (isSpectatorRef.current) {
+          setMatchResult({
+            playerWon: true,
+            winnerText,
+            winnerReason,
+            isPvpOrSpectate: true,
+          });
+          setPhase('gameover');
+        }
+      },
+      onError: (msg) => {
+        notify(msg);
+      },
+    });
+    multiplayerClient.connect();
+    return () => {
+      multiplayerClient.disconnect();
+    };
+  }, [notify]);
+
+  const handleTogglePause = useCallback(() => {
+    setShowControls(false);
+    setShowScoreboard(false);
+    setPhase((prev) => {
+      if (prev === 'playing') {
+        engineRef.current?.setPhase('paused');
+        return 'paused';
+      }
+      if (prev === 'paused') {
+        engineRef.current?.setPhase('playing');
+        return 'playing';
+      }
+      return prev;
+    });
+  }, []);
+
+  const handleMatchEnd = useCallback(
+    async (summary: MatchEndSummary) => {
+      const winnerParticipant = summary.participants.find(
+        (p) => p.name === summary.winnerName,
+      );
+      setMatchResult({
+        playerWon: summary.playerWon,
+        winnerText: summary.winnerText,
+        winnerReason: summary.winnerReason,
+        winnerCountryCode: summary.winnerCountry,
+        winnerFlagUrl: summary.winnerFlagUrl,
+        winnerSongTitle: winnerParticipant?.entranceSongTitle,
+        recordedSaved: false,
+        isPvpOrSpectate: summary.playMode !== 'solo',
+      });
+      setPhase('gameover');
+
+      if (summary.playMode === 'solo' || summary.playMode === 'pvp') {
+        setCareer((prev) => {
+          const updated: CareerStats = {
+            matchesPlayed: prev.matchesPlayed + 1,
+            wins: prev.wins + (summary.playerWon ? 1 : 0),
+            losses: prev.losses + (summary.playerWon ? 0 : 1),
+            totalKOs: prev.totalKOs + summary.playerStats.kos,
+            headshotKnockdowns: prev.headshotKnockdowns + summary.playerStats.headshotsLanded,
+            limbBreaks: prev.limbBreaks + summary.playerStats.limbsBroken,
+            faceStompFinishers: prev.faceStompFinishers + summary.playerStats.faceStompFinishers,
+            highestStreakDamage: Math.max(
+              prev.highestStreakDamage,
+              summary.playerStats.highestStreakDamage,
+            ),
+          };
+          saveCareerStats(updated);
+          return updated;
+        });
+
+        const activeProfile = profileRef.current;
+        if (activeProfile) {
+          // Record cloud champion ranking points + save recorded spectator match
+          try {
+            const updatedProfile = await recordPlayerMatchStats(activeProfile.uid, {
+              won: summary.playerWon,
+              kos: summary.playerStats.kos,
+              limbsBroken: summary.playerStats.limbsBroken,
+              headshotsLanded: summary.playerStats.headshotsLanded,
+              isPvp: summary.playMode === 'pvp',
+            });
+            if (updatedProfile) setProfile(updatedProfile);
+          } catch {
+            // Non-blocking
+          }
+
+          if (summary.replayFrames.length > 0) {
+            try {
+              await saveRecordedMatch({
+                createdByUid: activeProfile.uid,
+                arena: summary.arena,
+                mode: summary.mode,
+                isPvp: summary.playMode === 'pvp',
+                winnerName: summary.winnerName,
+                winnerCountry: summary.winnerCountry,
+                winnerCharacter: summary.winnerCharacter,
+                winnerFlagUrl: summary.winnerFlagUrl,
+                durationSec: summary.durationSec,
+                participants: summary.participants,
+                replayFrames: summary.replayFrames,
+              });
+              setMatchResult((prev) => (prev ? { ...prev, recordedSaved: true } : prev));
+            } catch {
+              // Non-blocking
+            }
+          }
+        }
+      }
+    },
+    [],
+  );
+
+  // Mount isolated Three.js engine once
+  useEffect(() => {
+    if (!canvasHostRef.current) return;
+
+    const engine = new ArkanEngine(canvasHostRef.current, {
+      onHudUpdate: (nextHud) => setHud(nextHud),
+      onMatchEnd: handleMatchEnd,
+      onToggleControls: () => {
+        setShowScoreboard(false);
+        setShowControls((v) => !v);
+      },
+      onToggleScoreboard: () => {
+        setShowControls(false);
+        setShowScoreboard((v) => !v);
+      },
+      onTogglePause: handleTogglePause,
+    });
+
+    engineRef.current = engine;
+    if (activeAds.length > 0) {
+      engine.setSponsoredAds(activeAds);
+    }
+
+    return () => {
+      engine.dispose();
+      engineRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [handleTogglePause, handleMatchEnd]);
+
+  // Keep 3D title preview synced when user picks character, style, arena, or mode
+  useEffect(() => {
+    if (phase === 'title') {
+      engineRef.current?.previewConfig({
+        playerCharacter: selectedCharacter,
+        playerStyle: selectedStyle,
+        arena: selectedArena,
+        mode: selectedMode,
+      });
+    }
+  }, [phase, selectedCharacter, selectedStyle, selectedArena, selectedMode]);
+
+  const anyModalOpen =
+    showControls ||
+    showScoreboard ||
+    showMultiplayer ||
+    showRankings ||
+    showReplays ||
+    showSponsors ||
+    showGlbModels ||
+    showProfile ||
+    showAdmin ||
+    Boolean(reportDraft);
+
+  const openBillingModal = useCallback(() => {
+    setSponsorTarget(null);
+    setSponsorsInitialTab('billing');
+    setShowSponsors(true);
+  }, []);
+
+  const handleStartMatch = useCallback(() => {
+    if (isPlayerAccountFrozen(profileRef.current)) {
+      notify('Account frozen: pay your 20% monthly platform subscription to unlock matches.');
+      openBillingModal();
+      return;
+    }
+    setShowControls(false);
+    setShowScoreboard(false);
+    setMatchResult(null);
+    setPhase('playing');
+    engineRef.current?.startMatch(
+      {
+        playerCharacter: selectedCharacter,
+        playerStyle: selectedStyle,
+        arena: selectedArena,
+        mode: selectedMode,
+      },
+      profileRef.current,
+    );
+  }, [selectedCharacter, selectedStyle, selectedArena, selectedMode, notify, openBillingModal]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (phaseRef.current === 'title' && e.code === 'Enter' && !anyModalOpen) {
+        e.preventDefault();
+        handleStartMatch();
+      } else if (e.code === 'Escape' && anyModalOpen) {
+        setShowControls(false);
+        setShowScoreboard(false);
+        setShowRankings(false);
+        setShowReplays(false);
+        setShowSponsors(false);
+        setShowGlbModels(false);
+        setShowProfile(false);
+        setShowAdmin(false);
+        setReportDraft(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [handleStartMatch, anyModalOpen]);
+
+  const handleGoogleSignIn = async () => {
+    try {
+      const user = await signInWithGoogle();
+      if (user) {
+        notify(`Welcome, ${user.displayName || 'Fighter'}!`);
+      }
+    } catch {
+      notify('Google sign-in was cancelled or blocked.');
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await signOutUser();
+      if (currentRoom) {
+        multiplayerClient.leaveRoom();
+        setCurrentRoom(null);
+      }
+      notify('Signed out — browsing as Spectator.');
+    } catch {
+      notify('Could not sign out.');
+    }
+  };
+
+  const handleSelectCharacter = (id: CharacterId) => {
+    setSelectedCharacter(id);
+    const charCfg = getCharacterConfig(id);
+    setSelectedStyle(charCfg.defaultStyle);
+  };
+
+  const handleReturnToTitle = () => {
+    if (currentRoom) {
+      multiplayerClient.leaveRoom();
+      setCurrentRoom(null);
+      setLocalSeatIndex(-1);
+      setIsSpectator(false);
+    }
+    soundEngine.stopEntranceMusic();
+    setShowControls(false);
+    setShowScoreboard(false);
+    setMatchResult(null);
+    setPhase('title');
+    engineRef.current?.setPhase('title');
+  };
+
+  const handleWatchReplay = (match: RecordedMatch) => {
+    setShowReplays(false);
+    setMatchResult(null);
+    setSelectedArena(match.arena);
+    setSelectedMode(match.mode);
+    setPhase('playing');
+    engineRef.current?.startReplay(match);
+  };
+
+  const handleToggleMute = () => {
+    const next = soundEngine.toggleMute();
+    setMuted(next);
+  };
+
+  const handleLiveStyleChange = (style: FightStyleId) => {
+    setSelectedStyle(style);
+    engineRef.current?.setPlayerStyle(style);
+  };
+
+  const handleToggleCamera = () => {
+    engineRef.current?.toggleCameraMode();
+  };
+
+  const handleToggleTouchControls = useCallback(() => {
+    setTouchControlsEnabled((v) => !v);
+  }, []);
+
+  const handleTouchMove = useCallback((x: number, y: number) => {
+    engineRef.current?.setTouchMove(x, y);
+  }, []);
+
+  const handleTouchLook = useCallback((dx: number, dy: number) => {
+    engineRef.current?.applyTouchLook(dx, dy);
+  }, []);
+
+  const handleTouchBlock = useCallback((held: boolean) => {
+    engineRef.current?.setTouchBlock(held);
+  }, []);
+
+  const handleTouchAction = useCallback((action: TouchFightAction) => {
+    engineRef.current?.triggerTouchAction(action);
+  }, []);
+
+  const isAdmin = isAdminUser(firebaseUser);
+  const isAccountFrozen = isPlayerAccountFrozen(profile);
+  const subscriptionDueUsd = profile?.subscriptionDueUsd ?? 0;
+  const glbCount = Object.keys(glbMeta).length;
+
+  return (
+    <div
+      data-mobile-mode={touchControlsEnabled ? 'true' : 'false'}
+      className="relative w-screen h-screen overflow-hidden bg-[#0B0D11]"
+    >
+      {/* Isolated WebGL Canvas Container */}
+      <div
+        ref={canvasHostRef}
+        className={`absolute inset-0 w-full h-full ${
+          phase === 'playing' && (hud.playMode === 'solo' || hud.playMode === 'pvp')
+            ? 'cursor-crosshair'
+            : ''
+        }`}
+      />
+
+      {/* Non-blocking Toast Banner */}
+      {toast && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] max-w-md rounded-lg border border-amber-400/50 bg-[#121722] px-4 py-2.5 text-center text-xs font-semibold text-white shadow-2xl">
+          {toast}
+        </div>
+      )}
+
+      {/* Title Screen & Live 3D Arena Match Setup */}
+      {phase === 'title' && (
+        <TitleScreen
+          selectedCharacter={selectedCharacter}
+          selectedStyle={selectedStyle}
+          selectedArena={selectedArena}
+          selectedMode={selectedMode}
+          muted={muted}
+          isSignedIn={Boolean(firebaseUser)}
+          isAdmin={isAdmin}
+          profile={profile}
+          liveRoomCount={rooms.length}
+          activeAdsCount={activeAds.length}
+          glbCount={glbCount}
+          isFrozen={isAccountFrozen}
+          subscriptionDueUsd={subscriptionDueUsd}
+          onSelectCharacter={handleSelectCharacter}
+          onSelectStyle={setSelectedStyle}
+          onSelectArena={setSelectedArena}
+          onSelectMode={setSelectedMode}
+          onStartMatch={handleStartMatch}
+          onOpenMultiplayer={() => {
+            multiplayerClient.requestRooms();
+            setShowMultiplayer(true);
+          }}
+          onOpenRankings={() => setShowRankings(true)}
+          onOpenReplays={() => setShowReplays(true)}
+          onOpenSponsors={() => {
+            setSponsorTarget(null);
+            setSponsorsInitialTab('live');
+            setShowSponsors(true);
+          }}
+          onOpenBilling={openBillingModal}
+          onOpenGlbModels={() => setShowGlbModels(true)}
+          onOpenProfile={() => setShowProfile(true)}
+          onOpenAdmin={() => setShowAdmin(true)}
+          onSignIn={handleGoogleSignIn}
+          onSignOut={handleSignOut}
+          onToggleMute={handleToggleMute}
+          onOpenControls={() => setShowControls(true)}
+          touchControlsEnabled={touchControlsEnabled}
+          onToggleTouchControls={handleToggleTouchControls}
+        />
+      )}
+
+      {/* Active Gameplay / Live Spectator / Replay HUD */}
+      {(phase === 'playing' || phase === 'paused' || phase === 'gameover') && (
+        <CombatHUD
+          hud={hud}
+          mode={selectedMode}
+          muted={muted}
+          touchControlsEnabled={touchControlsEnabled}
+          onToggleTouchControls={handleToggleTouchControls}
+          onTouchMove={handleTouchMove}
+          onTouchLook={handleTouchLook}
+          onTouchBlock={handleTouchBlock}
+          onTouchAction={handleTouchAction}
+          onSelectStyle={handleLiveStyleChange}
+          onToggleCamera={handleToggleCamera}
+          onToggleMute={handleToggleMute}
+          onOpenControls={() => setShowControls((v) => !v)}
+          onOpenScoreboard={() => setShowScoreboard((v) => !v)}
+          onOpenSponsors={() => {
+            setSponsorTarget(null);
+            setSponsorsInitialTab('live');
+            setShowSponsors(true);
+          }}
+          onTogglePause={handleTogglePause}
+          onExitSpectateOrReplay={handleReturnToTitle}
+          onReplayTogglePause={() => engineRef.current?.toggleReplayPause()}
+          onReplaySeek={(sec) => engineRef.current?.seekReplay(sec)}
+          onReplaySpeed={(spd) => engineRef.current?.setReplaySpeed(spd)}
+        />
+      )}
+
+      {/* Pause Modal */}
+      {phase === 'paused' && !anyModalOpen && (
+        <PauseModal
+          onResume={handleTogglePause}
+          onRestart={handleStartMatch}
+          onOpenControls={() => setShowControls(true)}
+          onReturnTitle={handleReturnToTitle}
+        />
+      )}
+
+      {/* Match End / Victory / KO Modal */}
+      {phase === 'gameover' && matchResult && !anyModalOpen && (
+        <GameOverModal
+          playerWon={matchResult.playerWon}
+          winnerText={matchResult.winnerText}
+          winnerReason={matchResult.winnerReason}
+          winnerCountryCode={matchResult.winnerCountryCode}
+          winnerFlagUrl={matchResult.winnerFlagUrl}
+          winnerSongTitle={matchResult.winnerSongTitle}
+          recordedSaved={matchResult.recordedSaved}
+          isPvpOrSpectate={matchResult.isPvpOrSpectate}
+          fighters={hud.fighters}
+          onRematch={handleStartMatch}
+          onReturnTitle={handleReturnToTitle}
+        />
+      )}
+
+      {/* Multiplayer PvP Lobby & Waiting Room Selector */}
+      {showMultiplayer && (
+        <MultiplayerLobby
+          connected={wsConnected}
+          clientId={wsClientId}
+          profile={profile}
+          isSignedIn={Boolean(firebaseUser && profile)}
+          rooms={rooms}
+          currentRoom={currentRoom}
+          localSeatIndex={localSeatIndex}
+          isSpectator={isSpectator}
+          onSignIn={handleGoogleSignIn}
+          onRefreshRooms={() => multiplayerClient.requestRooms()}
+          onCreateRoom={(roomName, arena, mode) => {
+            if (!profile) return;
+            if (isPlayerAccountFrozen(profile)) {
+              notify('Account frozen: pay your 20% monthly platform subscription to host PvP rooms.');
+              setShowMultiplayer(false);
+              openBillingModal();
+              return;
+            }
+            multiplayerClient.createRoom({ roomName, arena, mode, profile });
+          }}
+          onJoinRoom={(roomId) => {
+            if (!profile) return;
+            if (isPlayerAccountFrozen(profile)) {
+              notify('Account frozen: pay your 20% monthly platform subscription to join PvP matches.');
+              setShowMultiplayer(false);
+              openBillingModal();
+              return;
+            }
+            multiplayerClient.joinRoom(roomId, profile);
+          }}
+          onSpectateRoom={(roomId) => multiplayerClient.spectateRoom(roomId)}
+          onSelectSeatLoadout={(characterId, styleId) =>
+            multiplayerClient.selectCharacterAndStyle(characterId, styleId)
+          }
+          onFillAI={() => multiplayerClient.fillEmptySeatsWithAI()}
+          onLeaveRoom={() => {
+            multiplayerClient.leaveRoom();
+            setCurrentRoom(null);
+            setLocalSeatIndex(-1);
+            setIsSpectator(false);
+          }}
+          onClose={() => setShowMultiplayer(false)}
+        />
+      )}
+
+      {/* Global Champion Ranking Board */}
+      {showRankings && (
+        <RankingsModal
+          currentUid={profile?.uid ?? null}
+          onSponsorPlayer={(target) => {
+            setShowRankings(false);
+            setSponsorTarget(target);
+            setSponsorsInitialTab('create');
+            setShowSponsors(true);
+          }}
+          onReportTarget={(draft) => {
+            setReportDraft(draft);
+          }}
+          onClose={() => setShowRankings(false)}
+        />
+      )}
+
+      {/* Recorded Spectator Games */}
+      {showReplays && (
+        <ReplaysModal
+          onWatchReplay={handleWatchReplay}
+          onClose={() => setShowReplays(false)}
+        />
+      )}
+
+      {/* Sponsored 3D Arena Billboards, 30-Day Lifecycle & 20% Monthly Subscription Billing */}
+      {showSponsors && (
+        <SponsorsModal
+          currentProfile={profile}
+          initialTargetPlayer={sponsorTarget}
+          initialTab={sponsorsInitialTab}
+          onSignIn={handleGoogleSignIn}
+          onProfileUpdated={(updated) => setProfile(updated)}
+          onAdsChanged={refreshActiveAds}
+          onReportAd={(ad) =>
+            setReportDraft({
+              targetType: 'ad',
+              targetId: ad.id,
+              targetOwnerName: `${ad.brandName} (${ad.sponsorName})`,
+              previewUrl: ad.imageUrl,
+            })
+          }
+          onNotify={notify}
+          onClose={() => setShowSponsors(false)}
+        />
+      )}
+
+      {/* Meshy 3D Models (.GLB) Loader */}
+      {showGlbModels && (
+        <GlbModelsModal
+          glbMeta={glbMeta}
+          onModelsChanged={() => {
+            setGlbMeta(getAllGlbMeta());
+            engineRef.current?.refreshModels();
+          }}
+          onNotify={notify}
+          onClose={() => setShowGlbModels(false)}
+        />
+      )}
+
+      {/* Player Profile: Country, Ad Price, Custom Flag & Entrance Audio */}
+      {showProfile && profile && (
+        <ProfileModal
+          profile={profile}
+          onProfileUpdated={(updated) => setProfile(updated)}
+          onNotify={notify}
+          onClose={() => setShowProfile(false)}
+        />
+      )}
+
+      {/* Admin Moderation & Monthly Subscription Desk */}
+      {showAdmin && isAdmin && (
+        <AdminModerationModal
+          onModerationChanged={() => {
+            refreshActiveAds();
+            refreshCurrentProfile();
+          }}
+          onNotify={notify}
+          onClose={() => setShowAdmin(false)}
+        />
+      )}
+
+      {/* Content Report Modal (Ads, Flags, Entrance Audio) */}
+      {reportDraft && (
+        <ReportModal
+          draft={reportDraft}
+          currentProfile={profile}
+          onSignIn={handleGoogleSignIn}
+          onReported={refreshActiveAds}
+          onNotify={notify}
+          onClose={() => setReportDraft(null)}
+        />
+      )}
+
+      {/* Controls Overlay (Tab) */}
+      {showControls && <ControlsModal onClose={() => setShowControls(false)} />}
+
+      {/* Scoreboard Overlay (P) */}
+      {showScoreboard && (
+        <ScoreboardModal
+          fighters={hud.fighters}
+          career={career}
+          onClose={() => setShowScoreboard(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <ArkanAppInner />
+    </ErrorBoundary>
+  );
+}

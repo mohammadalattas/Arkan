@@ -1,0 +1,644 @@
+import {
+  addDoc,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { User } from 'firebase/auth';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  AD_DISPLAY_MS,
+  calculatePlatformFeeUsd,
+  ContentReport,
+  getCountryOption,
+  isAdExpired,
+  isPlayerAccountFrozen,
+  PlayerProfile,
+  RecordedMatch,
+  ReportReason,
+  ReportTargetType,
+  SponsoredAd,
+  timestampToMillis,
+} from '../game/types';
+
+export function isSafeHttpsUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.length > 500) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function sanitizeOptionalHttpsUrl(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  return isSafeHttpsUrl(trimmed) ? trimmed : '';
+}
+
+function normalizeProfile(raw: Partial<PlayerProfile> & { uid: string }): PlayerProfile {
+  return {
+    uid: raw.uid,
+    displayName: raw.displayName || 'Arkan Fighter',
+    countryCode: raw.countryCode || 'US',
+    countryName: raw.countryName || 'United States',
+    points: raw.points ?? 0,
+    wins: raw.wins ?? 0,
+    losses: raw.losses ?? 0,
+    kos: raw.kos ?? 0,
+    limbsBroken: raw.limbsBroken ?? 0,
+    headshotsLanded: raw.headshotsLanded ?? 0,
+    adSlotPriceUsd: raw.adSlotPriceUsd ?? 50,
+    flagImageUrl: raw.flagImageUrl || '',
+    flagStatus: raw.flagStatus || 'active',
+    entranceSongUrl: raw.entranceSongUrl || '',
+    entranceSongTitle: raw.entranceSongTitle || 'Arkan Arena Walkout',
+    songStatus: raw.songStatus || 'active',
+    subscriptionDueUsd: raw.subscriptionDueUsd ?? 0,
+    subscriptionDueAt: raw.subscriptionDueAt ?? null,
+    subscriptionStatus: raw.subscriptionStatus || 'clear',
+    subscriptionPaymentNote: raw.subscriptionPaymentNote || '',
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+  };
+}
+
+function normalizeAd(id: string, raw: Partial<SponsoredAd>): SponsoredAd {
+  const priceUsd = Number(raw.priceUsd || 50);
+  return {
+    id,
+    sponsorId: raw.sponsorId || '',
+    sponsorName: raw.sponsorName || 'Sponsor',
+    targetPlayerId: raw.targetPlayerId || '',
+    targetPlayerName: raw.targetPlayerName || 'Fighter',
+    brandName: raw.brandName || 'Brand',
+    tagline: raw.tagline || '',
+    imageUrl: raw.imageUrl || '',
+    linkUrl: raw.linkUrl || '',
+    priceUsd,
+    platformFeeUsd:
+      typeof raw.platformFeeUsd === 'number'
+        ? raw.platformFeeUsd
+        : calculatePlatformFeeUsd(priceUsd),
+    paymentNote: raw.paymentNote || '',
+    status: raw.status || 'pending_player_approval',
+    confirmedAt: raw.confirmedAt ?? null,
+    expiresAt: raw.expiresAt ?? null,
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+  };
+}
+
+export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
+  const publicRef = doc(db, 'players', user.uid);
+  const privateRef = doc(db, 'playersPrivate', user.uid);
+
+  try {
+    const snap = await getDoc(publicRef);
+    if (snap.exists()) {
+      const rawData = snap.data() as Partial<PlayerProfile> & { uid: string };
+      // Backfill subscription fields on legacy docs if missing
+      if (!('subscriptionStatus' in rawData)) {
+        await updateDoc(publicRef, {
+          subscriptionDueUsd: 0,
+          subscriptionDueAt: null,
+          subscriptionStatus: 'clear',
+          subscriptionPaymentNote: '',
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
+      const profile = normalizeProfile(rawData);
+
+      // Auto-freeze overdue unpaid monthly 20% subscription
+      const dueMs = timestampToMillis(profile.subscriptionDueAt);
+      if (
+        profile.subscriptionStatus === 'due' &&
+        profile.subscriptionDueUsd > 0 &&
+        dueMs !== null &&
+        dueMs < Date.now()
+      ) {
+        await updateDoc(publicRef, {
+          subscriptionStatus: 'frozen',
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        profile.subscriptionStatus = 'frozen';
+      }
+
+      // Keep private doc synced if missing
+      const privSnap = await getDoc(privateRef).catch(() => null);
+      if (!privSnap || !privSnap.exists()) {
+        await setDoc(privateRef, {
+          uid: user.uid,
+          email: (user.email || 'user@arkan.local').slice(0, 160),
+          photoURL: sanitizeOptionalHttpsUrl(user.photoURL || ''),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return profile;
+    }
+
+    const defaultName =
+      (user.displayName || 'Arkan Fighter').trim().slice(0, 40) || 'Arkan Fighter';
+    const newProfile: PlayerProfile = {
+      uid: user.uid,
+      displayName: defaultName,
+      countryCode: 'US',
+      countryName: 'United States',
+      points: 0,
+      wins: 0,
+      losses: 0,
+      kos: 0,
+      limbsBroken: 0,
+      headshotsLanded: 0,
+      adSlotPriceUsd: 50,
+      flagImageUrl: '',
+      flagStatus: 'active',
+      entranceSongUrl: '',
+      entranceSongTitle: 'Arkan Arena Walkout',
+      songStatus: 'active',
+      subscriptionDueUsd: 0,
+      subscriptionDueAt: null,
+      subscriptionStatus: 'clear',
+      subscriptionPaymentNote: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(publicRef, newProfile);
+    await setDoc(privateRef, {
+      uid: user.uid,
+      email: (user.email || 'user@arkan.local').slice(0, 160),
+      photoURL: sanitizeOptionalHttpsUrl(user.photoURL || ''),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return newProfile;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `players/${user.uid}`);
+  }
+}
+
+export async function updatePlayerProfile(
+  uid: string,
+  updates: {
+    displayName: string;
+    countryCode: string;
+    adSlotPriceUsd: number;
+    flagImageUrl: string;
+    entranceSongUrl: string;
+    entranceSongTitle: string;
+  },
+): Promise<PlayerProfile> {
+  const ref = doc(db, 'players', uid);
+  const country = getCountryOption(updates.countryCode);
+  const safeFlag = sanitizeOptionalHttpsUrl(updates.flagImageUrl);
+  const safeSong = sanitizeOptionalHttpsUrl(updates.entranceSongUrl);
+  const safePrice = Math.min(100000, Math.max(1, Math.round(Number(updates.adSlotPriceUsd) || 50)));
+  const safeName = updates.displayName.trim().slice(0, 40) || 'Arkan Fighter';
+  const safeTitle = updates.entranceSongTitle.trim().slice(0, 60) || 'Arkan Arena Walkout';
+
+  try {
+    await updateDoc(ref, {
+      displayName: safeName,
+      countryCode: country.code,
+      countryName: country.name,
+      adSlotPriceUsd: safePrice,
+      flagImageUrl: safeFlag,
+      entranceSongUrl: safeSong,
+      entranceSongTitle: safeTitle,
+      updatedAt: serverTimestamp(),
+    });
+    const updated = await getDoc(ref);
+    return normalizeProfile(updated.data() as PlayerProfile);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
+  }
+}
+
+export async function recordPlayerMatchStats(
+  uid: string,
+  delta: {
+    won: boolean;
+    kos: number;
+    limbsBroken: number;
+    headshotsLanded: number;
+    isPvp: boolean;
+  },
+): Promise<PlayerProfile | null> {
+  const ref = doc(db, 'players', uid);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return null;
+    const cur = normalizeProfile(snap.data() as PlayerProfile);
+    if (isPlayerAccountFrozen(cur)) return cur;
+
+    const addWins = delta.won ? 1 : 0;
+    const addLosses = delta.won ? 0 : 1;
+    const addKos = Math.min(5, Math.max(0, Math.round(delta.kos)));
+    const addLimbs = Math.min(5, Math.max(0, Math.round(delta.limbsBroken)));
+    const addHeadshots = Math.min(20, Math.max(0, Math.round(delta.headshotsLanded)));
+    const ptsEarned = Math.min(
+      500,
+      (delta.won ? (delta.isPvp ? 120 : 60) : 15) +
+        addKos * 25 +
+        addLimbs * 40 +
+        addHeadshots * 5,
+    );
+
+    await updateDoc(ref, {
+      points: Math.min(1000000, (cur.points || 0) + ptsEarned),
+      wins: Math.min(100000, (cur.wins || 0) + addWins),
+      losses: Math.min(100000, (cur.losses || 0) + addLosses),
+      kos: Math.min(500000, (cur.kos || 0) + addKos),
+      limbsBroken: Math.min(500000, (cur.limbsBroken || 0) + addLimbs),
+      headshotsLanded: Math.min(500000, (cur.headshotsLanded || 0) + addHeadshots),
+      updatedAt: serverTimestamp(),
+    });
+    const refreshed = await getDoc(ref);
+    return normalizeProfile(refreshed.data() as PlayerProfile);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
+  }
+}
+
+export async function fetchChampionRankings(): Promise<PlayerProfile[]> {
+  try {
+    const q = query(collection(db, 'players'), orderBy('points', 'desc'), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => normalizeProfile(d.data() as PlayerProfile));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'players');
+  }
+}
+
+// --- Sponsored Arena Ads (1-Month Display + 20% Monthly Platform Subscription) ---
+
+export async function fetchActiveAds(): Promise<SponsoredAd[]> {
+  try {
+    const [adsSnap, playersSnap] = await Promise.all([
+      getDocs(query(collection(db, 'sponsoredAds'), where('status', '==', 'active'), limit(35))),
+      getDocs(query(collection(db, 'players'), limit(100))),
+    ]);
+
+    const frozenUids = new Set<string>();
+    for (const d of playersSnap.docs) {
+      const p = normalizeProfile(d.data() as PlayerProfile);
+      if (isPlayerAccountFrozen(p)) {
+        frozenUids.add(p.uid);
+      }
+    }
+
+    const nowMs = Date.now();
+    return adsSnap.docs
+      .map((d) => normalizeAd(d.id, d.data() as Partial<SponsoredAd>))
+      .filter((ad) => !isAdExpired(ad, nowMs) && !frozenUids.has(ad.targetPlayerId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'sponsoredAds');
+  }
+}
+
+export async function fetchUserAds(
+  uid: string,
+): Promise<{ incoming: SponsoredAd[]; outgoing: SponsoredAd[] }> {
+  try {
+    const [inSnap, outSnap] = await Promise.all([
+      getDocs(
+        query(collection(db, 'sponsoredAds'), where('targetPlayerId', '==', uid), limit(30)),
+      ),
+      getDocs(query(collection(db, 'sponsoredAds'), where('sponsorId', '==', uid), limit(30))),
+    ]);
+    return {
+      incoming: inSnap.docs.map((d) => normalizeAd(d.id, d.data() as Partial<SponsoredAd>)),
+      outgoing: outSnap.docs.map((d) => normalizeAd(d.id, d.data() as Partial<SponsoredAd>)),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'sponsoredAds');
+  }
+}
+
+export async function createAdProposal(params: {
+  sponsorId: string;
+  sponsorName: string;
+  targetPlayer: PlayerProfile;
+  brandName: string;
+  tagline: string;
+  imageUrl: string;
+  linkUrl: string;
+}): Promise<string> {
+  if (!isSafeHttpsUrl(params.imageUrl)) {
+    throw new Error('Ad picture URL must be a valid https:// link.');
+  }
+  if (!isSafeHttpsUrl(params.linkUrl)) {
+    throw new Error('Ad destination link must be a valid https:// URL.');
+  }
+  if (isPlayerAccountFrozen(params.targetPlayer)) {
+    throw new Error('This fighter account is currently frozen pending monthly subscription payment.');
+  }
+  const priceUsd = params.targetPlayer.adSlotPriceUsd;
+  const platformFeeUsd = calculatePlatformFeeUsd(priceUsd);
+
+  try {
+    const ref = await addDoc(collection(db, 'sponsoredAds'), {
+      sponsorId: params.sponsorId,
+      sponsorName: params.sponsorName.trim().slice(0, 48) || 'Sponsor',
+      targetPlayerId: params.targetPlayer.uid,
+      targetPlayerName: params.targetPlayer.displayName.trim().slice(0, 48) || 'Fighter',
+      brandName: params.brandName.trim().slice(0, 40) || 'Brand',
+      tagline: params.tagline.trim().slice(0, 80),
+      imageUrl: params.imageUrl.trim().slice(0, 500),
+      linkUrl: params.linkUrl.trim().slice(0, 500),
+      priceUsd,
+      platformFeeUsd,
+      paymentNote: '',
+      status: 'pending_player_approval',
+      confirmedAt: null,
+      expiresAt: null,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'sponsoredAds');
+  }
+}
+
+export async function playerRespondToAd(ad: SponsoredAd, agree: boolean): Promise<void> {
+  const fee = calculatePlatformFeeUsd(ad.priceUsd);
+  try {
+    await updateDoc(doc(db, 'sponsoredAds', ad.id), {
+      status: agree ? 'awaiting_payment' : 'declined',
+      platformFeeUsd: fee,
+      confirmedAt: null,
+      expiresAt: null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `sponsoredAds/${ad.id}`);
+  }
+}
+
+export async function sponsorMarkAdPaid(ad: SponsoredAd, paymentNote: string): Promise<void> {
+  const fee = calculatePlatformFeeUsd(ad.priceUsd);
+  try {
+    await updateDoc(doc(db, 'sponsoredAds', ad.id), {
+      status: 'payment_sent',
+      paymentNote: paymentNote.trim().slice(0, 120) || 'Payment sent to fighter account',
+      platformFeeUsd: fee,
+      confirmedAt: null,
+      expiresAt: null,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `sponsoredAds/${ad.id}`);
+  }
+}
+
+/**
+ * Step 4: Target fighter confirms sponsor payment received:
+ *  - Ad goes LIVE for exactly 1 month (30 days from confirmation)
+ *  - Platform automatically adds 20% of the confirmed ad price to the player's monthly subscription due
+ */
+export async function playerConfirmAdPayment(
+  ad: SponsoredAd,
+  playerUid: string,
+): Promise<PlayerProfile> {
+  const feeUsd = calculatePlatformFeeUsd(ad.priceUsd);
+  const nowMs = Date.now();
+  const expiresAt = Timestamp.fromMillis(nowMs + AD_DISPLAY_MS);
+
+  try {
+    await updateDoc(doc(db, 'sponsoredAds', ad.id), {
+      status: 'active',
+      platformFeeUsd: feeUsd,
+      confirmedAt: serverTimestamp(),
+      expiresAt,
+      updatedAt: serverTimestamp(),
+    });
+
+    const playerRef = doc(db, 'players', playerUid);
+    const snap = await getDoc(playerRef);
+    const cur = normalizeProfile(snap.data() as PlayerProfile);
+
+    const nextDueUsd = Math.round(((cur.subscriptionDueUsd || 0) + feeUsd) * 100) / 100;
+    const existingDueMs = timestampToMillis(cur.subscriptionDueAt);
+    const nextDueAt =
+      existingDueMs !== null && existingDueMs > nowMs
+        ? Timestamp.fromMillis(existingDueMs)
+        : Timestamp.fromMillis(nowMs + AD_DISPLAY_MS);
+
+    await updateDoc(playerRef, {
+      subscriptionDueUsd: nextDueUsd,
+      subscriptionDueAt: nextDueAt,
+      subscriptionStatus: 'due',
+      updatedAt: serverTimestamp(),
+    });
+
+    const refreshed = await getDoc(playerRef);
+    return normalizeProfile(refreshed.data() as PlayerProfile);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `sponsoredAds/${ad.id}`);
+  }
+}
+
+export async function submitMonthlySubscriptionPayment(
+  uid: string,
+  paymentNote: string,
+): Promise<PlayerProfile> {
+  const ref = doc(db, 'players', uid);
+  try {
+    await updateDoc(ref, {
+      subscriptionStatus: 'payment_sent',
+      subscriptionPaymentNote:
+        paymentNote.trim().slice(0, 120) || 'Monthly 20% platform subscription paid',
+      updatedAt: serverTimestamp(),
+    });
+    const refreshed = await getDoc(ref);
+    return normalizeProfile(refreshed.data() as PlayerProfile);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
+  }
+}
+
+export async function adminConfirmSubscriptionPaid(uid: string): Promise<void> {
+  const ref = doc(db, 'players', uid);
+  try {
+    await updateDoc(ref, {
+      subscriptionDueUsd: 0,
+      subscriptionDueAt: null,
+      subscriptionStatus: 'clear',
+      subscriptionPaymentNote: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
+  }
+}
+
+export async function adminSetAccountFreeze(uid: string, frozen: boolean): Promise<void> {
+  const ref = doc(db, 'players', uid);
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const cur = normalizeProfile(snap.data() as PlayerProfile);
+    await updateDoc(ref, {
+      subscriptionStatus: frozen ? 'frozen' : cur.subscriptionDueUsd > 0 ? 'due' : 'clear',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
+  }
+}
+
+export async function fetchBillingAccounts(): Promise<PlayerProfile[]> {
+  try {
+    const q = query(collection(db, 'players'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => normalizeProfile(d.data() as PlayerProfile))
+      .filter((p) => p.subscriptionDueUsd > 0 || p.subscriptionStatus !== 'clear');
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'players');
+  }
+}
+
+// --- Recorded Spectator Matches ---
+
+export async function saveRecordedMatch(
+  match: Omit<RecordedMatch, 'id' | 'createdAt'>,
+): Promise<string> {
+  try {
+    const trimmedFrames = match.replayFrames.slice(0, 250);
+    const ref = await addDoc(collection(db, 'recordedMatches'), {
+      createdByUid: match.createdByUid,
+      arena: match.arena,
+      mode: match.mode,
+      isPvp: match.isPvp,
+      winnerName: match.winnerName.trim().slice(0, 48) || 'Champion',
+      winnerCountry: match.winnerCountry.slice(0, 2).toUpperCase() || 'US',
+      winnerCharacter: match.winnerCharacter,
+      winnerFlagUrl: sanitizeOptionalHttpsUrl(match.winnerFlagUrl),
+      durationSec: Math.min(3600, Math.max(0, Math.round(match.durationSec))),
+      participants: match.participants.slice(0, 4),
+      replayFrames: trimmedFrames.length > 0 ? trimmedFrames : [{ t: 0, f: [] }],
+      createdAt: serverTimestamp(),
+    });
+    return ref.id;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, 'recordedMatches');
+  }
+}
+
+export async function fetchRecordedMatches(): Promise<RecordedMatch[]> {
+  try {
+    const q = query(collection(db, 'recordedMatches'), orderBy('createdAt', 'desc'), limit(30));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<RecordedMatch, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'recordedMatches');
+  }
+}
+
+// --- Reporting & Admin Content Moderation (No Nudity / Bad Language) ---
+
+export async function submitContentReport(params: {
+  targetType: ReportTargetType;
+  targetId: string;
+  targetOwnerName: string;
+  previewUrl: string;
+  reason: ReportReason;
+  details: string;
+  reporterUid: string;
+  reporterName: string;
+}): Promise<void> {
+  try {
+    await addDoc(collection(db, 'reports'), {
+      targetType: params.targetType,
+      targetId: params.targetId,
+      targetOwnerName: params.targetOwnerName.trim().slice(0, 60) || 'Fighter',
+      previewUrl: sanitizeOptionalHttpsUrl(params.previewUrl),
+      reason: params.reason,
+      details: params.details.trim().slice(0, 300),
+      reporterUid: params.reporterUid,
+      reporterName: params.reporterName.trim().slice(0, 48) || 'User',
+      status: 'open',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    // Immediately quarantine reported ad or flag/song pending Admin inspection
+    if (params.targetType === 'ad') {
+      await updateDoc(doc(db, 'sponsoredAds', params.targetId), {
+        status: 'reported',
+        updatedAt: serverTimestamp(),
+      });
+    } else if (params.targetType === 'flag') {
+      await updateDoc(doc(db, 'players', params.targetId), {
+        flagStatus: 'flagged',
+        updatedAt: serverTimestamp(),
+      });
+    } else if (params.targetType === 'song') {
+      await updateDoc(doc(db, 'players', params.targetId), {
+        songStatus: 'flagged',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'reports');
+  }
+}
+
+export async function fetchAdminReports(): Promise<ContentReport[]> {
+  try {
+    const q = query(collection(db, 'reports'), orderBy('createdAt', 'desc'), limit(60));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ContentReport, 'id'>) }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'reports');
+  }
+}
+
+export async function adminResolveReport(
+  report: ContentReport,
+  decision: 'kept' | 'removed',
+): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'reports', report.id), {
+      status: decision,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (report.targetType === 'ad') {
+      await updateDoc(doc(db, 'sponsoredAds', report.targetId), {
+        status: decision === 'kept' ? 'active' : 'removed',
+        updatedAt: serverTimestamp(),
+      });
+    } else if (report.targetType === 'flag') {
+      await updateDoc(doc(db, 'players', report.targetId), {
+        flagStatus: decision === 'kept' ? 'active' : 'removed',
+        updatedAt: serverTimestamp(),
+      });
+    } else if (report.targetType === 'song') {
+      await updateDoc(doc(db, 'players', report.targetId), {
+        songStatus: decision === 'kept' ? 'active' : 'removed',
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `reports/${report.id}`);
+  }
+}

@@ -1,0 +1,3121 @@
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { ArenaBuildResult, buildArena } from './arenas';
+import { soundEngine } from './audio';
+import {
+  animateFighterRig,
+  animateFirstPersonRig,
+  createFighterRig,
+  createFirstPersonRig,
+  FighterRig,
+  FirstPersonRig,
+} from './fighterMesh';
+import { createContactShadowTexture } from './textures';
+import {
+  AimZone,
+  ArenaId,
+  CameraMode,
+  CHARACTERS,
+  CharacterId,
+  CombatCallout,
+  EnginePlayMode,
+  FighterHUDState,
+  FighterStateKind,
+  FightStyleId,
+  GamePhase,
+  getArenaConfig,
+  getCharacterConfig,
+  getFightStyleConfig,
+  MatchHUDState,
+  MatchModeId,
+  PlayerProfile,
+  PvpCombatEvent,
+  PvpFighterSyncState,
+  RecordedMatch,
+  RecordedParticipant,
+  ReplayFrame,
+  RoomState,
+  SponsoredAd,
+} from './types';
+import { multiplayerClient } from '../services/multiplayerClient';
+
+interface FighterActor {
+  id: string;
+  uid: string;
+  seatIndex: number;
+  characterId: CharacterId;
+  name: string;
+  origin: string;
+  countryCode: string;
+  flagImageUrl: string;
+  entranceSongUrl: string;
+  entranceSongTitle: string;
+  portraitUrl: string;
+  isPlayer: boolean;
+  isRemoteHuman: boolean;
+  team: number;
+  rig: FighterRig;
+  x: number;
+  z: number;
+  vx: number;
+  vz: number;
+  jumpY: number;
+  vy: number;
+  rotY: number;
+  remoteTargetX: number;
+  remoteTargetZ: number;
+  remoteTargetY: number;
+  remoteTargetRotY: number;
+  hp: number;
+  maxHp: number;
+  style: FightStyleId;
+  state: FighterStateKind;
+  stateTime: number;
+  stateDuration: number;
+  attackHitApplied: boolean;
+  attackAimHead: boolean;
+  attackLimb: 'arm' | 'leg';
+  consecutiveHitsTaken: number;
+  hitStreakResetTimer: number;
+  headshotCount: number;
+  headshotResetTimer: number;
+  hitFlash: number;
+  isRunning: boolean;
+  isBlocking: boolean;
+  capturePartnerId: string | null;
+  capturedPart: 'arm' | 'leg' | null;
+  captureTimer: number;
+  downedTimer: number;
+  jumpTargetX: number;
+  jumpTargetZ: number;
+  jumpAimHead: boolean;
+  jumpHitApplied: boolean;
+  aiDecisionTimer: number;
+  aiStrafeDir: number;
+  aiEscapeTimer: number;
+  kos: number;
+  damageDealt: number;
+  headshotsLanded: number;
+  limbsBroken: number;
+  faceStompFinishers: number;
+  highestStreakDamage: number;
+}
+
+interface ImpactParticle {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  life: number;
+  maxLife: number;
+  scale: number;
+  colorHex: number;
+}
+
+export interface MatchEndSummary {
+  playMode: EnginePlayMode;
+  playerWon: boolean;
+  winnerText: string;
+  winnerReason: string;
+  winnerName: string;
+  winnerCountry: string;
+  winnerCharacter: CharacterId;
+  winnerFlagUrl: string;
+  arena: ArenaId;
+  mode: MatchModeId;
+  durationSec: number;
+  participants: RecordedParticipant[];
+  replayFrames: ReplayFrame[];
+  playerStats: {
+    kos: number;
+    damageDealt: number;
+    headshotsLanded: number;
+    limbsBroken: number;
+    faceStompFinishers: number;
+    highestStreakDamage: number;
+  };
+}
+
+export interface EngineCallbacks {
+  onHudUpdate: (hud: MatchHUDState) => void;
+  onMatchEnd: (summary: MatchEndSummary) => void;
+  onToggleScoreboard: () => void;
+  onToggleControls: () => void;
+  onTogglePause: () => void;
+}
+
+export interface MatchConfig {
+  playerCharacter: CharacterId;
+  playerStyle: FightStyleId;
+  arena: ArenaId;
+  mode: MatchModeId;
+}
+
+export type TouchFightAction =
+  | 'left_punch'
+  | 'right_punch'
+  | 'kick'
+  | 'jump'
+  | 'capture'
+  | 'break'
+  | 'stand'
+  | 'run_toggle'
+  | 'stop';
+
+const MAX_PARTICLES = 90;
+const _vec3 = new THREE.Vector3();
+const _vec3B = new THREE.Vector3();
+const _rayOrigin = new THREE.Vector3();
+const _rayDir = new THREE.Vector3();
+const _projVec = new THREE.Vector3();
+const _dummy = new THREE.Object3D();
+const _color = new THREE.Color();
+const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+
+function detectSoftwareWebGL(): boolean {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param));
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+  } catch {
+    return true;
+  }
+}
+
+export class ArkanEngine {
+  private container: HTMLElement;
+  private callbacks: EngineCallbacks;
+  private isSoftwareGl: boolean;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private camera: THREE.PerspectiveCamera;
+  private keyLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private rimLight: THREE.DirectionalLight;
+  private envTexture: THREE.Texture;
+  private shadowTexture: THREE.CanvasTexture;
+
+  private arenaBuild: ArenaBuildResult | null = null;
+  private activeAds: SponsoredAd[] = [];
+  private fighters: FighterActor[] = [];
+  private fpRig: FirstPersonRig | null = null;
+  private particleMesh: THREE.InstancedMesh;
+  private particles: ImpactParticle[] = [];
+  private aimRingMesh: THREE.Mesh;
+
+  private config: MatchConfig = {
+    playerCharacter: 'middle_eastern',
+    playerStyle: 1,
+    arena: 'ring',
+    mode: '1v1',
+  };
+
+  private playMode: EnginePlayMode = 'solo';
+  private pvpIsHost = false;
+  private pvpSyncAccum = 0;
+
+  // Replay recording & playback
+  private recordedFrames: ReplayFrame[] = [];
+  private recordSampleAccum = 0;
+  private activeReplay: RecordedMatch | null = null;
+  private replayTime = 0;
+  private replayPaused = false;
+  private replaySpeed = 1;
+
+  private cameraMode: CameraMode = 'fps';
+  private pointerLocked = false;
+  private fpsPitch = -0.05;
+  private fpsEyeY = 1.62;
+  private fpsRoll = 0;
+
+  private phase: GamePhase = 'title';
+  private frameId = 0;
+  private disposed = false;
+  private lastTimestamp = 0;
+  private elapsedTime = 0;
+  private matchTime = 0;
+  private hitstopTimer = 0;
+  private shakeIntensity = 0;
+  private crowdHype = 0.2;
+  private hudEmitAccum = 0;
+
+  private camPos = new THREE.Vector3(0, 8.5, 14.5);
+  private camLookAt = new THREE.Vector3(0, 1.2, 0);
+
+  private heldKeys = new Set<string>();
+  private justPressedKeys = new Set<string>();
+  private rightMouseJustPressed = false;
+  private mouseNdc = new THREE.Vector2(0, 0);
+  private mouseScreen = { x: 0, y: 0 };
+  private raycaster = new THREE.Raycaster();
+  private mouseWorldPoint = new THREE.Vector3(0, 0, 0);
+  private playerAimZone: AimZone = 'body';
+  private shiftPressTimestamp = -10;
+  private capturePressTimestamp = -10;
+
+  // Virtual mobile touch controls state
+  private touchMove = { x: 0, y: 0 };
+  private touchBlockHeld = false;
+  private touchBlockJustPressed = false;
+  private lastTouchActivityAt = -10;
+
+  private callouts: CombatCallout[] = [];
+  private nextCalloutId = 1;
+  private matchEnded = false;
+  private winnerText: string | null = null;
+  private winnerReason: string | null = null;
+  private winnerFlagUrl = '';
+  private winnerCountryCode = 'US';
+  private winnerUid = '';
+  private winnerEntranceSongTitle = '';
+  private playerWon: boolean | null = null;
+
+  constructor(container: HTMLElement, callbacks: EngineCallbacks) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.isSoftwareGl = detectSoftwareWebGL();
+
+    this.renderer = new THREE.WebGLRenderer({
+      antialias: !this.isSoftwareGl,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.setSize(
+      container.clientWidth || window.innerWidth,
+      container.clientHeight || window.innerHeight,
+    );
+
+    container.appendChild(this.renderer.domElement);
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(
+      68,
+      (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
+      0.08,
+      260,
+    );
+    this.camera.rotation.order = 'YXZ';
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(this.camLookAt);
+    this.scene.add(this.camera);
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environment = this.envTexture;
+    pmrem.dispose();
+
+    this.hemiLight = new THREE.HemisphereLight(0x7da2d4, 0x262220, 0.92);
+    this.scene.add(this.hemiLight);
+
+    this.keyLight = new THREE.DirectionalLight(0xffe4c4, 2.25);
+    this.keyLight.position.set(12, 22, 14);
+    this.keyLight.castShadow = true;
+    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.camera.near = 2;
+    this.keyLight.shadow.camera.far = 55;
+    this.keyLight.shadow.camera.left = -16;
+    this.keyLight.shadow.camera.right = 16;
+    this.keyLight.shadow.camera.top = 16;
+    this.keyLight.shadow.camera.bottom = -16;
+    this.keyLight.shadow.bias = -0.0005;
+    this.keyLight.shadow.normalBias = 0.02;
+    this.scene.add(this.keyLight);
+
+    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 0.95);
+    this.rimLight.position.set(-14, 11, -15);
+    this.scene.add(this.rimLight);
+
+    this.shadowTexture = createContactShadowTexture();
+
+    const partGeo = new THREE.OctahedronGeometry(0.11, 0);
+    const partMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.particleMesh = new THREE.InstancedMesh(partGeo, partMat, MAX_PARTICLES);
+    this.particleMesh.frustumCulled = false;
+    this.scene.add(this.particleMesh);
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: -50,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        life: 0,
+        maxLife: 0.4,
+        scale: 1,
+        colorHex: 0xf59e0b,
+      });
+      _dummy.position.set(0, -50, 0);
+      _dummy.scale.set(0, 0, 0);
+      _dummy.updateMatrix();
+      this.particleMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    this.particleMesh.instanceMatrix.needsUpdate = true;
+
+    const aimRingGeo = new THREE.RingGeometry(0.28, 0.39, 28);
+    const aimRingMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.72,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.aimRingMesh = new THREE.Mesh(aimRingGeo, aimRingMat);
+    this.aimRingMesh.rotation.x = -Math.PI / 2;
+    this.aimRingMesh.position.y = 0.03;
+    this.aimRingMesh.visible = false;
+    this.scene.add(this.aimRingMesh);
+
+    this.setupSoloScene(this.config, true);
+
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+
+    this.bindEvents();
+    this.lastTimestamp = performance.now();
+    this.scheduleNextFrame();
+  }
+
+  public setSponsoredAds(ads: SponsoredAd[]): void {
+    this.activeAds = ads;
+    this.arenaBuild?.setSponsoredAds(ads);
+  }
+
+  private bindEvents(): void {
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.handleKeyDown);
+    window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleWindowBlur);
+    document.addEventListener('pointerlockchange', this.handlePointerLockChange);
+    this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
+    this.renderer.domElement.addEventListener('mousedown', this.handleMouseDown);
+    this.renderer.domElement.addEventListener('contextmenu', this.handleContextMenu);
+    this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost);
+  }
+
+  private unbindEvents(): void {
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.handleKeyDown);
+    window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
+    document.removeEventListener('pointerlockchange', this.handlePointerLockChange);
+    this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
+    this.renderer.domElement.removeEventListener('mousedown', this.handleMouseDown);
+    this.renderer.domElement.removeEventListener('contextmenu', this.handleContextMenu);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.handleContextLost);
+  }
+
+  private handleContextLost = (e: Event): void => {
+    e.preventDefault();
+  };
+
+  private handleContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private handlePointerLockChange = (): void => {
+    this.pointerLocked = document.pointerLockElement === this.renderer.domElement;
+    this.emitHud();
+  };
+
+  private handleResize = (): void => {
+    if (this.disposed) return;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  };
+
+  private handleWindowBlur = (): void => {
+    this.heldKeys.clear();
+    this.justPressedKeys.clear();
+    this.touchMove.x = 0;
+    this.touchMove.y = 0;
+    this.touchBlockHeld = false;
+    this.touchBlockJustPressed = false;
+  };
+
+  public setTouchMove(x: number, y: number): void {
+    this.lastTouchActivityAt = this.elapsedTime;
+    this.touchMove.x = THREE.MathUtils.clamp(x, -1, 1);
+    this.touchMove.y = THREE.MathUtils.clamp(y, -1, 1);
+  }
+
+  public applyTouchLook(dx: number, dy: number): void {
+    if (this.phase !== 'playing') return;
+    if (this.playMode !== 'solo' && this.playMode !== 'pvp') return;
+    this.lastTouchActivityAt = this.elapsedTime;
+
+    const player = this.fighters.find((f) => f.isPlayer);
+    if (!player || player.state === 'ko') return;
+
+    if (this.cameraMode === 'fps') {
+      const yawSens = 0.0068;
+      const pitchSens = 0.0052;
+      player.rotY -= dx * yawSens;
+      this.fpsPitch = THREE.MathUtils.clamp(this.fpsPitch - dy * pitchSens, -0.78, 0.72);
+    } else {
+      const rect = this.renderer.domElement.getBoundingClientRect();
+      const w = Math.max(1, rect.width);
+      const h = Math.max(1, rect.height);
+      this.mouseNdc.x = THREE.MathUtils.clamp(this.mouseNdc.x + (dx / w) * 2.2, -0.95, 0.95);
+      this.mouseNdc.y = THREE.MathUtils.clamp(this.mouseNdc.y - (dy / h) * 2.2, -0.95, 0.95);
+      this.mouseScreen.x = ((this.mouseNdc.x + 1) * 0.5) * w;
+      this.mouseScreen.y = ((1 - this.mouseNdc.y) * 0.5) * h;
+    }
+  }
+
+  public setTouchBlock(held: boolean): void {
+    this.lastTouchActivityAt = this.elapsedTime;
+    if (held && !this.touchBlockHeld) {
+      this.touchBlockJustPressed = true;
+      this.shiftPressTimestamp = this.elapsedTime;
+    }
+    this.touchBlockHeld = held;
+  }
+
+  public triggerTouchAction(action: TouchFightAction): void {
+    if (this.phase !== 'playing') return;
+    if (this.playMode !== 'solo' && this.playMode !== 'pvp') return;
+    this.lastTouchActivityAt = this.elapsedTime;
+
+    switch (action) {
+      case 'left_punch':
+        this.justPressedKeys.add('KeyQ');
+        break;
+      case 'right_punch':
+        this.justPressedKeys.add('KeyE');
+        break;
+      case 'kick':
+        this.justPressedKeys.add('KeyF');
+        break;
+      case 'jump':
+        this.justPressedKeys.add('Space');
+        break;
+      case 'capture':
+        this.justPressedKeys.add('KeyC');
+        this.capturePressTimestamp = this.elapsedTime;
+        break;
+      case 'break':
+        this.justPressedKeys.add('KeyV');
+        break;
+      case 'stand':
+        this.justPressedKeys.add('KeyR');
+        break;
+      case 'run_toggle':
+        this.justPressedKeys.add('KeyB');
+        break;
+      case 'stop':
+        this.justPressedKeys.add('KeyS');
+        this.touchMove.x = 0;
+        this.touchMove.y = 0;
+        break;
+    }
+  }
+
+  private handlePointerMove = (e: PointerEvent): void => {
+    if (e.pointerType === 'touch') return;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.mouseScreen.x = e.clientX - rect.left;
+    this.mouseScreen.y = e.clientY - rect.top;
+    this.mouseNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    this.mouseNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+
+    if (
+      this.phase === 'playing' &&
+      this.cameraMode === 'fps' &&
+      (this.playMode === 'solo' || this.playMode === 'pvp')
+    ) {
+      const player = this.fighters.find((f) => f.isPlayer);
+      if (player && player.state !== 'ko') {
+        if (this.pointerLocked) {
+          const sens = 0.0028;
+          player.rotY -= e.movementX * sens;
+          this.fpsPitch = THREE.MathUtils.clamp(this.fpsPitch - e.movementY * sens, -0.78, 0.72);
+        } else {
+          const unlockedSens = 0.0042;
+          player.rotY -= e.movementX * unlockedSens;
+          this.fpsPitch = THREE.MathUtils.clamp(this.mouseNdc.y * 0.52, -0.68, 0.62);
+        }
+      }
+    }
+  };
+
+  private handleMouseDown = (e: MouseEvent): void => {
+    if (this.phase !== 'playing') return;
+    if (this.playMode === 'spectate_live' || this.playMode === 'replay') return;
+    if (this.elapsedTime - this.lastTouchActivityAt < 0.8) return;
+    if (e.button === 2) {
+      e.preventDefault();
+      this.rightMouseJustPressed = true;
+    } else if (e.button === 0 && this.cameraMode === 'fps' && !this.pointerLocked) {
+      try {
+        const res = this.renderer.domElement.requestPointerLock?.() as unknown as Promise<void> | undefined;
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
+      } catch {
+        // Fallback unlocked FPS look still works seamlessly
+      }
+    }
+  };
+
+  private handleKeyDown = (e: KeyboardEvent): void => {
+    // Ignore typing in text inputs/textareas/selects
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+    const code = e.code;
+
+    if (code === 'Tab') {
+      e.preventDefault();
+      if (!e.repeat && this.phase !== 'title') {
+        this.exitPointerLockSafe();
+        this.callbacks.onToggleControls();
+      }
+      return;
+    }
+
+    if (code === 'KeyP' && !e.repeat && this.phase !== 'title') {
+      e.preventDefault();
+      this.exitPointerLockSafe();
+      this.callbacks.onToggleScoreboard();
+      return;
+    }
+
+    if (code === 'Escape' && !e.repeat && (this.phase === 'playing' || this.phase === 'paused')) {
+      e.preventDefault();
+      this.exitPointerLockSafe();
+      this.callbacks.onTogglePause();
+      return;
+    }
+
+    if (
+      this.phase === 'playing' &&
+      (code === 'Space' || code === 'ArrowUp' || code === 'ArrowDown')
+    ) {
+      e.preventDefault();
+    }
+
+    if (!this.heldKeys.has(code)) {
+      this.justPressedKeys.add(code);
+      if (code === 'ShiftLeft' || code === 'ShiftRight') {
+        this.shiftPressTimestamp = this.elapsedTime;
+      }
+      if (code === 'KeyC') {
+        this.capturePressTimestamp = this.elapsedTime;
+      }
+    }
+    this.heldKeys.add(code);
+  };
+
+  private handleKeyUp = (e: KeyboardEvent): void => {
+    this.heldKeys.delete(e.code);
+  };
+
+  private exitPointerLockSafe(): void {
+    try {
+      if (document.pointerLockElement === this.renderer.domElement) {
+        document.exitPointerLock?.();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  public setCameraMode(mode: CameraMode): void {
+    this.cameraMode = mode;
+    if (mode === 'third') {
+      this.exitPointerLockSafe();
+      this.camera.fov = 48;
+    } else {
+      this.camera.fov = 68;
+    }
+    this.camera.updateProjectionMatrix();
+    this.syncFirstPersonVisibility();
+    this.emitHud();
+  }
+
+  public toggleCameraMode(): CameraMode {
+    const next: CameraMode = this.cameraMode === 'fps' ? 'third' : 'fps';
+    this.setCameraMode(next);
+    return next;
+  }
+
+  private syncFirstPersonVisibility(): void {
+    const canFps =
+      this.phase === 'playing' &&
+      this.cameraMode === 'fps' &&
+      (this.playMode === 'solo' || this.playMode === 'pvp');
+    const player = this.fighters.find((f) => f.isPlayer);
+    if (player) {
+      player.rig.bodyPivot.visible = !canFps;
+      player.rig.teamRing.visible = !canFps;
+    }
+    if (this.fpRig) {
+      this.fpRig.root.visible = canFps;
+    }
+    this.aimRingMesh.visible =
+      this.phase === 'playing' &&
+      this.cameraMode === 'third' &&
+      (this.playMode === 'solo' || this.playMode === 'pvp');
+  }
+
+  public previewConfig(cfg: MatchConfig): void {
+    const arenaChanged = cfg.arena !== this.config.arena;
+    const rosterChanged =
+      cfg.playerCharacter !== this.config.playerCharacter ||
+      cfg.mode !== this.config.mode ||
+      cfg.playerStyle !== this.config.playerStyle;
+    this.config = { ...cfg };
+    if (this.phase === 'title' && (arenaChanged || rosterChanged)) {
+      this.setupSoloScene(this.config, true);
+    }
+  }
+
+  public refreshModels(): void {
+    if (this.phase === 'title') {
+      this.setupSoloScene(this.config, true);
+    }
+  }
+
+  private resetMatchCounters(): void {
+    this.matchEnded = false;
+    this.winnerText = null;
+    this.winnerReason = null;
+    this.winnerFlagUrl = '';
+    this.winnerCountryCode = 'US';
+    this.winnerUid = '';
+    this.winnerEntranceSongTitle = '';
+    this.playerWon = null;
+    this.matchTime = 0;
+    this.callouts = [];
+    this.crowdHype = 0.5;
+    this.fpsPitch = -0.04;
+    this.fpsEyeY = 1.62;
+    this.fpsRoll = 0;
+    this.heldKeys.clear();
+    this.justPressedKeys.clear();
+    this.rightMouseJustPressed = false;
+    this.touchMove.x = 0;
+    this.touchMove.y = 0;
+    this.touchBlockHeld = false;
+    this.touchBlockJustPressed = false;
+    this.recordedFrames = [];
+    this.recordSampleAccum = 0;
+    this.activeReplay = null;
+    this.replayTime = 0;
+    this.replayPaused = false;
+    this.replaySpeed = 1;
+  }
+
+  public startMatch(cfg: MatchConfig, profile?: PlayerProfile | null): void {
+    this.playMode = 'solo';
+    this.pvpIsHost = false;
+    this.config = { ...cfg };
+    this.phase = 'playing';
+    this.resetMatchCounters();
+    this.setupSoloScene(this.config, false, profile);
+
+    this.camera.fov = this.cameraMode === 'fps' ? 68 : 48;
+    this.camera.updateProjectionMatrix();
+    this.syncFirstPersonVisibility();
+
+    soundEngine.startCrowdAmbience();
+    soundEngine.playBell();
+    soundEngine.triggerCrowdCheer(0.65);
+
+    const p = this.fighters.find((f) => f.isPlayer);
+    if (p) {
+      soundEngine.playEntranceMusic(p.entranceSongUrl, p.entranceSongTitle, 6500);
+    }
+    this.emitHud();
+  }
+
+  public startPvpMatch(
+    room: RoomState,
+    localSeatIndex: number,
+    isSpectator: boolean,
+    isHost: boolean,
+  ): void {
+    this.playMode = isSpectator ? 'spectate_live' : 'pvp';
+    this.pvpIsHost = isHost;
+    this.config = {
+      playerCharacter: room.seats[Math.max(0, localSeatIndex)]?.characterId ?? 'middle_eastern',
+      playerStyle: room.seats[Math.max(0, localSeatIndex)]?.styleId ?? 1,
+      arena: room.arena,
+      mode: room.mode,
+    };
+    this.phase = 'playing';
+    this.resetMatchCounters();
+    this.setupPvpScene(room, localSeatIndex, isSpectator);
+
+    if (isSpectator) {
+      this.cameraMode = 'third';
+      this.camera.fov = 50;
+    } else {
+      this.camera.fov = this.cameraMode === 'fps' ? 68 : 48;
+    }
+    this.camera.updateProjectionMatrix();
+    this.syncFirstPersonVisibility();
+
+    soundEngine.startCrowdAmbience();
+    soundEngine.playBell();
+    soundEngine.triggerCrowdCheer(0.8);
+
+    const introFighter = this.fighters.find((f) => f.isPlayer) ?? this.fighters[0];
+    if (introFighter) {
+      soundEngine.playEntranceMusic(
+        introFighter.entranceSongUrl,
+        introFighter.entranceSongTitle,
+        6500,
+      );
+    }
+    this.emitHud();
+  }
+
+  public startReplay(match: RecordedMatch): void {
+    this.playMode = 'replay';
+    this.pvpIsHost = false;
+    this.config = {
+      playerCharacter: match.participants[0]?.characterId ?? 'middle_eastern',
+      playerStyle: match.participants[0]?.styleId ?? 1,
+      arena: match.arena,
+      mode: match.mode,
+    };
+    this.phase = 'playing';
+    this.resetMatchCounters();
+    this.activeReplay = match;
+    this.cameraMode = 'third';
+    this.camera.fov = 50;
+    this.camera.updateProjectionMatrix();
+    this.setupReplayScene(match);
+    this.syncFirstPersonVisibility();
+
+    soundEngine.startCrowdAmbience();
+    soundEngine.playBell();
+    this.emitHud();
+  }
+
+  public toggleReplayPause(): void {
+    if (this.playMode !== 'replay') return;
+    this.replayPaused = !this.replayPaused;
+    this.emitHud();
+  }
+
+  public seekReplay(sec: number): void {
+    if (this.playMode !== 'replay' || !this.activeReplay) return;
+    const maxT = this.activeReplay.replayFrames[this.activeReplay.replayFrames.length - 1]?.t ?? 0;
+    this.replayTime = THREE.MathUtils.clamp(sec, 0, maxT);
+    this.applyReplayAtTime(this.replayTime);
+    this.emitHud();
+  }
+
+  public setReplaySpeed(speed: number): void {
+    this.replaySpeed = speed;
+    this.emitHud();
+  }
+
+  public applyPvpSnapshot(states: PvpFighterSyncState[]): void {
+    if (this.playMode !== 'pvp' && this.playMode !== 'spectate_live') return;
+    for (const s of states) {
+      const f = this.fighters.find((actor) => actor.seatIndex === s.seatIndex);
+      if (!f) continue;
+      // Do not overwrite our own locally-controlled player or host-controlled AI
+      if (this.playMode === 'pvp' && (f.isPlayer || (!f.isRemoteHuman && this.pvpIsHost))) {
+        continue;
+      }
+      f.remoteTargetX = s.x;
+      f.remoteTargetZ = s.z;
+      f.remoteTargetY = s.y;
+      f.remoteTargetRotY = s.yaw;
+      f.hp = s.hp;
+      f.maxHp = s.maxHp;
+      f.style = s.style;
+      f.state = s.state;
+      f.stateTime = s.stateTimer;
+      f.stateDuration = s.stateDuration;
+      f.isBlocking = s.isBlocking;
+      f.isRunning = s.isRunning;
+      f.consecutiveHitsTaken = s.consecutiveHitsTaken;
+      f.headshotCount = s.headshotCount;
+      f.capturedPart = s.capturedPart;
+      f.captureTimer = s.captureTimer;
+      f.kos = s.kos;
+      f.damageDealt = s.damageDealt;
+      f.headshotsLanded = s.headshotsLanded;
+      f.limbsBroken = s.limbsBroken;
+    }
+  }
+
+  public applyPvpEvent(ev: PvpCombatEvent): void {
+    if (this.playMode !== 'pvp' && this.playMode !== 'spectate_live') return;
+    const attacker = this.fighters.find((f) => f.seatIndex === ev.attackerSeat);
+    const victim = this.fighters.find((f) => f.seatIndex === ev.targetSeat);
+    if (!attacker || !victim) return;
+
+    if (ev.type === 'hit' && victim.isPlayer) {
+      // Apply incoming remote PvP strike directly on our local fighter using Arkan exact rules!
+      this.applyIncomingDamageOnVictim(
+        attacker,
+        victim,
+        ev.aimZone === 'head',
+        ev.attackKind === 'kick',
+        ev.attackKind === 'jump_body' || ev.attackKind === 'jump_face',
+        ev.attackKind === 'jump_face',
+      );
+    } else if (ev.type === 'capture' && victim.isPlayer) {
+      const limb = ev.limb ?? 'arm';
+      attacker.state = 'capturing';
+      attacker.capturePartnerId = victim.id;
+      attacker.capturedPart = limb;
+      attacker.captureTimer = 2.0;
+
+      victim.state = 'captured';
+      victim.stateTime = 0;
+      victim.stateDuration = 2.0;
+      victim.captureTimer = 2.0;
+      victim.capturePartnerId = attacker.id;
+      victim.capturedPart = limb;
+      soundEngine.playCaptureLock();
+      this.spawnCallout(victim.x, 1.9, victim.z, `${limb.toUpperCase()} CAPTURED!`, '#38BDF8', 'PRESS [SHIFT] TO ESCAPE!');
+    } else if (ev.type === 'break' && victim.isPlayer) {
+      victim.hp = 0;
+      victim.state = 'ko';
+      victim.capturePartnerId = null;
+      victim.capturedPart = null;
+      victim.hitFlash = 1.0;
+      soundEngine.playLimbBreak();
+      this.spawnBurst(victim.x, 1.1, victim.z, 26, 0xef4444);
+      this.spawnCallout(victim.x, 1.9, victim.z, 'LIMB BROKEN!', '#EF4444', 'INSTANT KO');
+    } else if (ev.type === 'release' && (victim.isPlayer || attacker.isPlayer)) {
+      this.releaseCapture(victim, true);
+    }
+  }
+
+  public setPhase(phase: GamePhase): void {
+    this.phase = phase;
+    if (phase !== 'playing') {
+      this.exitPointerLockSafe();
+      this.heldKeys.clear();
+      this.justPressedKeys.clear();
+    }
+    if (phase === 'title') {
+      soundEngine.stopEntranceMusic();
+      this.playMode = 'solo';
+      this.camera.fov = 46;
+      this.camera.updateProjectionMatrix();
+      this.setupSoloScene(this.config, true);
+    }
+    this.syncFirstPersonVisibility();
+  }
+
+  public setPlayerStyle(style: FightStyleId): void {
+    const player = this.fighters.find((f) => f.isPlayer);
+    if (player && player.state !== 'ko') {
+      this.switchStyle(player, style);
+    }
+  }
+
+  private disposeCurrentArenaAndFighters(): void {
+    if (this.arenaBuild) {
+      this.scene.remove(this.arenaBuild.group);
+      this.arenaBuild.dispose();
+      this.arenaBuild = null;
+    }
+    this.fighters.forEach((f) => {
+      this.scene.remove(f.rig.root);
+      f.rig.dispose();
+    });
+    this.fighters = [];
+
+    if (this.fpRig) {
+      this.camera.remove(this.fpRig.root);
+      this.fpRig.dispose();
+      this.fpRig = null;
+    }
+  }
+
+  private mountArena(arenaId: ArenaId): number {
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    this.arenaBuild = buildArena(arenaId, maxAniso);
+    this.scene.add(this.arenaBuild.group);
+    this.arenaBuild.setSponsoredAds(this.activeAds);
+
+    this.scene.background = new THREE.Color(this.arenaBuild.backgroundHex);
+    this.scene.fog = new THREE.Fog(
+      this.arenaBuild.fogColorHex,
+      this.arenaBuild.fogNear,
+      this.arenaBuild.fogFar,
+    );
+    this.keyLight.color.setHex(this.arenaBuild.keyLightColor);
+    this.keyLight.intensity = this.arenaBuild.keyLightIntensity;
+    this.hemiLight.color.setHex(this.arenaBuild.hemiSkyColor);
+    this.hemiLight.groundColor.setHex(this.arenaBuild.hemiGroundColor);
+    this.hemiLight.intensity = this.arenaBuild.hemiIntensity;
+    return maxAniso;
+  }
+
+  private createActor(params: {
+    id: string;
+    uid: string;
+    seatIndex: number;
+    charId: CharacterId;
+    name: string;
+    countryCode: string;
+    flagImageUrl: string;
+    entranceSongUrl: string;
+    entranceSongTitle: string;
+    isPlayer: boolean;
+    isRemoteHuman: boolean;
+    team: number;
+    x: number;
+    z: number;
+    rotY: number;
+    style?: FightStyleId;
+    mode: MatchModeId;
+    maxAniso: number;
+  }): FighterActor {
+    const charCfg = getCharacterConfig(params.charId);
+    const teamRingColor = params.isPlayer
+      ? 0xf59e0b
+      : params.mode === '2v2' && params.team === 0
+        ? 0x10b981
+        : params.mode === 'ffa'
+          ? [0xf59e0b, 0xef4444, 0x38bdf8, 0xa855f7][params.team % 4]
+          : 0xef4444;
+
+    const rig = createFighterRig(charCfg, teamRingColor, this.shadowTexture, params.maxAniso);
+    rig.root.position.set(params.x, 0, params.z);
+    rig.root.rotation.y = params.rotY;
+    this.scene.add(rig.root);
+
+    return {
+      id: params.id,
+      uid: params.uid,
+      seatIndex: params.seatIndex,
+      characterId: params.charId,
+      name: params.name,
+      origin: charCfg.origin,
+      countryCode: params.countryCode,
+      flagImageUrl: params.flagImageUrl,
+      entranceSongUrl: params.entranceSongUrl,
+      entranceSongTitle: params.entranceSongTitle,
+      portraitUrl: charCfg.portraitUrl,
+      isPlayer: params.isPlayer,
+      isRemoteHuman: params.isRemoteHuman,
+      team: params.team,
+      rig,
+      x: params.x,
+      z: params.z,
+      vx: 0,
+      vz: 0,
+      jumpY: 0,
+      vy: 0,
+      rotY: params.rotY,
+      remoteTargetX: params.x,
+      remoteTargetZ: params.z,
+      remoteTargetY: 0,
+      remoteTargetRotY: params.rotY,
+      hp: 100,
+      maxHp: 100,
+      style: params.style ?? charCfg.defaultStyle,
+      state: 'idle',
+      stateTime: 0,
+      stateDuration: 0,
+      attackHitApplied: false,
+      attackAimHead: false,
+      attackLimb: 'arm',
+      consecutiveHitsTaken: 0,
+      hitStreakResetTimer: 0,
+      headshotCount: 0,
+      headshotResetTimer: 0,
+      hitFlash: 0,
+      isRunning: false,
+      isBlocking: false,
+      capturePartnerId: null,
+      capturedPart: null,
+      captureTimer: 0,
+      downedTimer: 0,
+      jumpTargetX: params.x,
+      jumpTargetZ: params.z,
+      jumpAimHead: false,
+      jumpHitApplied: false,
+      aiDecisionTimer: 0.4 + Math.random() * 0.5,
+      aiStrafeDir: Math.random() > 0.5 ? 1 : -1,
+      aiEscapeTimer: 0,
+      kos: 0,
+      damageDealt: 0,
+      headshotsLanded: 0,
+      limbsBroken: 0,
+      faceStompFinishers: 0,
+      highestStreakDamage: 0,
+    };
+  }
+
+  private getSpawnTransforms(mode: MatchModeId): Array<[number, number, number]> {
+    if (mode === '1v1') {
+      return [
+        [-2.6, 0.2, Math.PI / 2],
+        [2.6, -0.2, -Math.PI / 2],
+      ];
+    }
+    if (mode === '2v2') {
+      return [
+        [-3.0, 1.6, Math.PI / 2],
+        [-3.0, -1.6, Math.PI / 2],
+        [3.0, 1.6, -Math.PI / 2],
+        [3.0, -1.6, -Math.PI / 2],
+      ];
+    }
+    return [
+      [-3.2, 2.8, Math.PI * 0.75],
+      [3.2, 2.8, -Math.PI * 0.75],
+      [-3.2, -2.8, Math.PI * 0.25],
+      [3.2, -2.8, -Math.PI * 0.25],
+    ];
+  }
+
+  private setupSoloScene(cfg: MatchConfig, isTitlePreview: boolean, profile?: PlayerProfile | null): void {
+    this.disposeCurrentArenaAndFighters();
+    const maxAniso = this.mountArena(cfg.arena);
+
+    const playerCharCfg = getCharacterConfig(cfg.playerCharacter);
+    this.fpRig = createFirstPersonRig(playerCharCfg, maxAniso);
+    this.fpRig.root.visible = !isTitlePreview && this.cameraMode === 'fps';
+    this.camera.add(this.fpRig.root);
+
+    const others = CHARACTERS.filter((c) => c.id !== cfg.playerCharacter);
+    const aiCountries: Record<CharacterId, string> = {
+      asian: 'JP',
+      african: 'GH',
+      western: 'DE',
+      middle_eastern: 'SA',
+    };
+    const spawns = this.getSpawnTransforms(cfg.mode);
+
+    const playerName = profile?.displayName || playerCharCfg.name;
+    const playerCC = profile?.countryCode || 'US';
+    const playerFlag = profile && profile.flagStatus === 'active' ? profile.flagImageUrl : '';
+    const playerSongUrl = profile && profile.songStatus === 'active' ? profile.entranceSongUrl : '';
+    const playerSongTitle =
+      profile && profile.songStatus === 'active' ? profile.entranceSongTitle : 'Arkan Arena Walkout';
+
+    this.fighters.push(
+      this.createActor({
+        id: 'p1',
+        uid: profile?.uid || 'local_player',
+        seatIndex: 0,
+        charId: cfg.playerCharacter,
+        name: playerName,
+        countryCode: playerCC,
+        flagImageUrl: playerFlag,
+        entranceSongUrl: playerSongUrl,
+        entranceSongTitle: playerSongTitle,
+        isPlayer: true,
+        isRemoteHuman: false,
+        team: 0,
+        x: spawns[0][0],
+        z: spawns[0][1],
+        rotY: spawns[0][2],
+        style: cfg.playerStyle,
+        mode: cfg.mode,
+        maxAniso,
+      }),
+    );
+
+    const totalCount = cfg.mode === '1v1' ? 2 : 4;
+    for (let i = 1; i < totalCount; i++) {
+      const ch = others[(i - 1) % others.length];
+      const team = cfg.mode === '2v2' ? (i < 2 ? 0 : 1) : i;
+      this.fighters.push(
+        this.createActor({
+          id: `ai_${i}`,
+          uid: `ai_${i}`,
+          seatIndex: i,
+          charId: ch.id,
+          name: ch.name,
+          countryCode: aiCountries[ch.id],
+          flagImageUrl: '',
+          entranceSongUrl: '',
+          entranceSongTitle: 'Arkan Arena Walkout',
+          isPlayer: false,
+          isRemoteHuman: false,
+          team,
+          x: spawns[i][0],
+          z: spawns[i][1],
+          rotY: spawns[i][2],
+          mode: cfg.mode,
+          maxAniso,
+        }),
+      );
+    }
+
+    this.arenaBuild?.setFighterFlags(
+      this.fighters.slice(0, 2).map((f) => ({
+        countryCode: f.countryCode,
+        fighterName: f.name,
+        flagImageUrl: f.flagImageUrl,
+      })),
+    );
+
+    if (isTitlePreview) {
+      this.camera.fov = 46;
+      this.camera.updateProjectionMatrix();
+      this.camPos.set(0, 5.2, 10.6);
+      this.camLookAt.set(0, 1.35, 0);
+    }
+    this.syncFirstPersonVisibility();
+  }
+
+  private setupPvpScene(room: RoomState, localSeatIndex: number, isSpectator: boolean): void {
+    this.disposeCurrentArenaAndFighters();
+    const maxAniso = this.mountArena(room.arena);
+    const spawns = this.getSpawnTransforms(room.mode);
+
+    if (!isSpectator) {
+      const mySeat = room.seats[localSeatIndex];
+      const myChar = getCharacterConfig(mySeat?.characterId ?? 'middle_eastern');
+      this.fpRig = createFirstPersonRig(myChar, maxAniso);
+      this.fpRig.root.visible = this.cameraMode === 'fps';
+      this.camera.add(this.fpRig.root);
+    }
+
+    room.seats.forEach((seat, idx) => {
+      const charId = seat.characterId ?? CHARACTERS[idx % 4].id;
+      const styleId = seat.styleId ?? getCharacterConfig(charId).defaultStyle;
+      const isLocal = !isSpectator && seat.seatIndex === localSeatIndex;
+      const isRemoteHuman = !seat.isAI && !isLocal;
+
+      this.fighters.push(
+        this.createActor({
+          id: `seat_${seat.seatIndex}`,
+          uid: seat.uid || `seat_${seat.seatIndex}`,
+          seatIndex: seat.seatIndex,
+          charId,
+          name: seat.displayName || getCharacterConfig(charId).name,
+          countryCode: seat.countryCode || 'US',
+          flagImageUrl: seat.flagImageUrl || '',
+          entranceSongUrl: seat.entranceSongUrl || '',
+          entranceSongTitle: seat.entranceSongTitle || 'Arkan Arena Walkout',
+          isPlayer: isLocal,
+          isRemoteHuman,
+          team: seat.team,
+          x: spawns[idx][0],
+          z: spawns[idx][1],
+          rotY: spawns[idx][2],
+          style: styleId,
+          mode: room.mode,
+          maxAniso,
+        }),
+      );
+    });
+
+    this.arenaBuild?.setFighterFlags(
+      this.fighters.slice(0, 2).map((f) => ({
+        countryCode: f.countryCode,
+        fighterName: f.name,
+        flagImageUrl: f.flagImageUrl,
+      })),
+    );
+  }
+
+  private setupReplayScene(match: RecordedMatch): void {
+    this.disposeCurrentArenaAndFighters();
+    const maxAniso = this.mountArena(match.arena);
+    const spawns = this.getSpawnTransforms(match.mode);
+
+    match.participants.forEach((p, idx) => {
+      const sp = spawns[idx % spawns.length];
+      this.fighters.push(
+        this.createActor({
+          id: p.id,
+          uid: p.uid,
+          seatIndex: idx,
+          charId: p.characterId,
+          name: p.name,
+          countryCode: p.countryCode,
+          flagImageUrl: p.flagImageUrl,
+          entranceSongUrl: '',
+          entranceSongTitle: p.entranceSongTitle,
+          isPlayer: false,
+          isRemoteHuman: true,
+          team: p.team,
+          x: sp[0],
+          z: sp[1],
+          rotY: sp[2],
+          style: p.styleId,
+          mode: match.mode,
+          maxAniso,
+        }),
+      );
+    });
+
+    this.arenaBuild?.setFighterFlags(
+      this.fighters.slice(0, 2).map((f) => ({
+        countryCode: f.countryCode,
+        fighterName: f.name,
+        flagImageUrl: f.flagImageUrl,
+      })),
+    );
+
+    this.applyReplayAtTime(0);
+  }
+
+  private scheduleNextFrame(): void {
+    if (this.disposed) return;
+    if (this.isSoftwareGl) {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (this.disposed) {
+          if (sync) gl.deleteSync(sync);
+          return;
+        }
+        const status = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (status === gl.UNSIGNALED) {
+          this.frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          this.frameId = window.setTimeout(this.tick, 80);
+        }
+      };
+      this.frameId = window.setTimeout(poll, 5);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  }
+
+  private tick = (): void => {
+    if (this.disposed) return;
+    const now = performance.now();
+    const rawDt = (now - this.lastTimestamp) / 1000;
+    this.lastTimestamp = now;
+    const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    this.elapsedTime += dt;
+
+    if (this.phase === 'title') {
+      this.updateTitleShowcase(dt);
+    } else if (this.phase === 'playing') {
+      if (this.playMode === 'replay') {
+        this.updateReplayPlayback(dt);
+      } else if (this.hitstopTimer > 0) {
+        this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      } else {
+        this.updateSimulation(dt);
+      }
+      this.updateCamera(dt);
+    } else if (this.phase === 'gameover') {
+      this.updateParticles(dt);
+      this.crowdHype = THREE.MathUtils.damp(this.crowdHype, 0.78, 2, dt);
+      this.arenaBuild?.update(this.elapsedTime, dt, this.crowdHype);
+      this.updateCamera(dt);
+    }
+
+    this.renderer.render(this.scene, this.camera);
+    this.scheduleNextFrame();
+  };
+
+  private updateTitleShowcase(dt: number): void {
+    const angle = this.elapsedTime * 0.24;
+    const dist = 9.2;
+    this.camPos.x = THREE.MathUtils.damp(this.camPos.x, Math.sin(angle) * dist, 3, dt);
+    this.camPos.y = THREE.MathUtils.damp(this.camPos.y, 3.6, 3, dt);
+    this.camPos.z = THREE.MathUtils.damp(this.camPos.z, Math.cos(angle) * dist, 3, dt);
+    this.camLookAt.set(0, 1.32, 0);
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(this.camLookAt);
+
+    this.fighters.forEach((f, idx) => {
+      animateFighterRig(f.rig, {
+        state: 'idle',
+        style: f.style,
+        stateTime: 0,
+        stateDuration: 0,
+        time: this.elapsedTime + idx * 0.9,
+        moveSpeed: 0,
+        aimHead: false,
+        hitFlash: 0,
+        capturedPart: null,
+        jumpY: 0,
+      });
+    });
+
+    this.arenaBuild?.update(this.elapsedTime, dt, 0.25);
+  }
+
+  private updateReplayPlayback(dt: number): void {
+    if (!this.activeReplay) return;
+    const frames = this.activeReplay.replayFrames;
+    const maxT = frames[frames.length - 1]?.t ?? 0;
+
+    if (!this.replayPaused) {
+      this.replayTime += dt * this.replaySpeed;
+      if (this.replayTime >= maxT) {
+        this.replayTime = maxT;
+        this.replayPaused = true;
+      }
+    }
+
+    this.matchTime = this.replayTime;
+    this.applyReplayAtTime(this.replayTime);
+    this.arenaBuild?.update(this.elapsedTime, dt, 0.45);
+
+    this.hudEmitAccum += dt;
+    if (this.hudEmitAccum >= 0.06) {
+      this.hudEmitAccum = 0;
+      this.emitHud();
+    }
+  }
+
+  private applyReplayAtTime(timeSec: number): void {
+    if (!this.activeReplay || this.activeReplay.replayFrames.length === 0) return;
+    const frames = this.activeReplay.replayFrames;
+
+    let idxA = 0;
+    for (let i = 0; i < frames.length - 1; i++) {
+      if (frames[i + 1].t >= timeSec) {
+        idxA = i;
+        break;
+      }
+      idxA = i;
+    }
+    const frameA = frames[idxA];
+    const frameB = frames[Math.min(frames.length - 1, idxA + 1)];
+    const span = Math.max(0.001, frameB.t - frameA.t);
+    const alpha = THREE.MathUtils.clamp((timeSec - frameA.t) / span, 0, 1);
+
+    for (const f of this.fighters) {
+      const poseA = frameA.f.find((p) => p.id === f.id);
+      const poseB = frameB.f.find((p) => p.id === f.id) ?? poseA;
+      if (!poseA || !poseB) continue;
+
+      f.x = THREE.MathUtils.lerp(poseA.x, poseB.x, alpha);
+      f.jumpY = THREE.MathUtils.lerp(poseA.y, poseB.y, alpha);
+      f.z = THREE.MathUtils.lerp(poseA.z, poseB.z, alpha);
+
+      let diff = poseB.yaw - poseA.yaw;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      f.rotY = poseA.yaw + diff * alpha;
+
+      f.hp = poseB.hp;
+      f.style = poseB.style;
+      f.state = poseB.state;
+      f.isBlocking = poseB.isBlocking;
+      f.rig.root.position.set(f.x, 0, f.z);
+      f.rig.root.rotation.y = f.rotY;
+
+      animateFighterRig(f.rig, {
+        state: f.state,
+        style: f.style,
+        stateTime: (timeSec * 2.5) % 0.4,
+        stateDuration: 0.4,
+        time: this.elapsedTime,
+        moveSpeed: Math.hypot(poseB.x - poseA.x, poseB.z - poseA.z) * 4,
+        aimHead: false,
+        hitFlash: 0,
+        capturedPart: null,
+        jumpY: f.jumpY,
+      });
+    }
+  }
+
+  private sampleReplayFrame(): void {
+    if (this.recordedFrames.length >= 250) return;
+    this.recordedFrames.push({
+      t: Number(this.matchTime.toFixed(2)),
+      f: this.fighters.map((f) => ({
+        id: f.id,
+        x: Number(f.x.toFixed(2)),
+        y: Number(f.jumpY.toFixed(2)),
+        z: Number(f.z.toFixed(2)),
+        yaw: Number(f.rotY.toFixed(2)),
+        hp: Math.ceil(f.hp),
+        style: f.style,
+        state: f.state,
+        isBlocking: f.isBlocking || f.state === 'block',
+        isDowned: f.state === 'downed',
+        isKO: f.state === 'ko',
+      })),
+    });
+  }
+
+  private updateSimulation(dt: number): void {
+    this.matchTime += dt;
+    this.crowdHype = THREE.MathUtils.damp(this.crowdHype, 0.22, 1.4, dt);
+    this.shakeIntensity = THREE.MathUtils.damp(this.shakeIntensity, 0, 10, dt);
+
+    if (this.playMode === 'solo' || this.playMode === 'pvp') {
+      this.updateAiming();
+    }
+
+    for (const f of this.fighters) {
+      if (f.hitFlash > 0) {
+        f.hitFlash = Math.max(0, f.hitFlash - dt * 5.2);
+      }
+
+      if (f.hitStreakResetTimer > 0) {
+        f.hitStreakResetTimer -= dt;
+        if (f.hitStreakResetTimer <= 0) {
+          f.consecutiveHitsTaken = 0;
+        }
+      }
+
+      if (f.headshotResetTimer > 0) {
+        f.headshotResetTimer -= dt;
+        if (f.headshotResetTimer <= 0) {
+          f.headshotCount = 0;
+        }
+      }
+
+      // Remote PvP human or Live Spectator fighter interpolation
+      if (this.playMode === 'spectate_live' || (this.playMode === 'pvp' && (f.isRemoteHuman || (!f.isPlayer && !this.pvpIsHost)))) {
+        const smooth = 1 - Math.exp(-16 * dt);
+        f.x = THREE.MathUtils.lerp(f.x, f.remoteTargetX, smooth);
+        f.z = THREE.MathUtils.lerp(f.z, f.remoteTargetZ, smooth);
+        f.jumpY = THREE.MathUtils.lerp(f.jumpY, f.remoteTargetY, smooth);
+        let diff = f.remoteTargetRotY - f.rotY;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        f.rotY += diff * smooth;
+        continue;
+      }
+
+      if (f.state === 'ko') {
+        f.vx *= 0.85;
+        f.vz *= 0.85;
+        continue;
+      }
+
+      if (f.isPlayer) {
+        this.updatePlayerInput(f, dt);
+      } else {
+        this.updateAI(f, dt);
+      }
+
+      this.stepFighterPhysicsAndState(f, dt);
+    }
+
+    if (this.playMode !== 'spectate_live') {
+      this.resolveFighterCollisions();
+    }
+
+    // Broadcast local PvP fighter (and AI seats if host) at 20 Hz
+    if (this.playMode === 'pvp') {
+      this.pvpSyncAccum += dt;
+      if (this.pvpSyncAccum >= 0.05) {
+        this.pvpSyncAccum = 0;
+        for (const f of this.fighters) {
+          if (f.isPlayer || (!f.isRemoteHuman && this.pvpIsHost)) {
+            multiplayerClient.sendFighterState({
+              seatIndex: f.seatIndex,
+              x: Number(f.x.toFixed(3)),
+              y: Number(f.jumpY.toFixed(3)),
+              z: Number(f.z.toFixed(3)),
+              yaw: Number(f.rotY.toFixed(3)),
+              hp: Math.ceil(f.hp),
+              maxHp: f.maxHp,
+              style: f.style,
+              state: f.state,
+              stateTimer: Number(f.stateTime.toFixed(3)),
+              stateDuration: Number(f.stateDuration.toFixed(3)),
+              isBlocking: f.isBlocking || f.state === 'block',
+              isRunning: f.isRunning,
+              isDowned: f.state === 'downed',
+              isKO: f.state === 'ko',
+              consecutiveHitsTaken: f.consecutiveHitsTaken,
+              headshotCount: f.headshotCount,
+              capturedPart: f.capturedPart,
+              captureTimer: Number(f.captureTimer.toFixed(2)),
+              kos: f.kos,
+              damageDealt: Math.round(f.damageDealt),
+              headshotsLanded: f.headshotsLanded,
+              limbsBroken: f.limbsBroken,
+            });
+          }
+        }
+      }
+    }
+
+    for (const f of this.fighters) {
+      f.rig.root.position.set(f.x, 0, f.z);
+      f.rig.root.rotation.y = f.rotY;
+      const animParams = {
+        state: f.state,
+        style: f.style,
+        stateTime: f.stateTime,
+        stateDuration: f.stateDuration,
+        time: this.elapsedTime,
+        moveSpeed: Math.hypot(f.vx, f.vz),
+        aimHead: f.isPlayer ? this.playerAimZone === 'head' : f.attackAimHead,
+        hitFlash: f.hitFlash,
+        capturedPart: f.capturedPart,
+        jumpY: f.jumpY,
+      };
+      animateFighterRig(f.rig, animParams);
+      if (f.isPlayer && this.fpRig && this.cameraMode === 'fps') {
+        animateFirstPersonRig(this.fpRig, animParams);
+      }
+    }
+
+    // Record compact 4Hz replay frame for spectator archive
+    if (this.playMode === 'solo' || this.playMode === 'pvp') {
+      this.recordSampleAccum += dt;
+      if (this.recordSampleAccum >= 0.25) {
+        this.recordSampleAccum = 0;
+        this.sampleReplayFrame();
+      }
+    }
+
+    this.updateParticles(dt);
+    this.arenaBuild?.update(this.elapsedTime, dt, this.crowdHype);
+
+    this.justPressedKeys.clear();
+    this.rightMouseJustPressed = false;
+    this.touchBlockJustPressed = false;
+
+    const nowMs = performance.now();
+    this.callouts = this.callouts.filter((c) => nowMs - c.createdAt < 950);
+
+    if (!this.matchEnded) {
+      this.checkVictoryCondition();
+    }
+
+    this.hudEmitAccum += dt;
+    if (this.hudEmitAccum >= 0.045) {
+      this.hudEmitAccum = 0;
+      this.emitHud();
+    }
+  }
+
+  private updateAiming(): void {
+    const player = this.fighters.find((f) => f.isPlayer);
+    if (!player) return;
+
+    if (this.cameraMode === 'fps') {
+      _rayOrigin.copy(this.camera.position);
+      this.camera.getWorldDirection(_rayDir);
+
+      const target = this.findAimedEnemy(player);
+      if (target) {
+        if (target.state === 'downed') {
+          const headX = target.x - Math.sin(target.rotY) * 0.68;
+          const headZ = target.z - Math.cos(target.rotY) * 0.68;
+          _vec3.set(headX - _rayOrigin.x, 0.24 - _rayOrigin.y, headZ - _rayOrigin.z).normalize();
+          const dotHead = _vec3.dot(_rayDir);
+          this.playerAimZone = dotHead > 0.94 || this.fpsPitch < -0.32 ? 'head' : 'body';
+        } else {
+          _vec3.set(target.x - _rayOrigin.x, 1.68 - _rayOrigin.y, target.z - _rayOrigin.z).normalize();
+          _vec3B.set(target.x - _rayOrigin.x, 1.08 - _rayOrigin.y, target.z - _rayOrigin.z).normalize();
+          const dotHead = _vec3.dot(_rayDir);
+          const dotBody = _vec3B.dot(_rayDir);
+          this.playerAimZone = dotHead > dotBody - 0.008 && this.fpsPitch > -0.1 ? 'head' : 'body';
+        }
+      } else {
+        this.playerAimZone = this.fpsPitch >= -0.02 ? 'head' : 'body';
+      }
+      return;
+    }
+
+    this.raycaster.setFromCamera(this.mouseNdc, this.camera);
+    if (this.raycaster.ray.intersectPlane(_groundPlane, this.mouseWorldPoint)) {
+      const arenaCfg = getArenaConfig(this.config.arena);
+      const limit = arenaCfg.radius + 1.5;
+      this.mouseWorldPoint.x = THREE.MathUtils.clamp(this.mouseWorldPoint.x, -limit, limit);
+      this.mouseWorldPoint.z = THREE.MathUtils.clamp(this.mouseWorldPoint.z, -limit, limit);
+      this.aimRingMesh.position.set(this.mouseWorldPoint.x, 0.03, this.mouseWorldPoint.z);
+    }
+
+    const target = this.findAimedEnemy(player);
+    if (target) {
+      _projVec.set(target.x, target.state === 'downed' ? 0.25 : 1.48, target.z);
+      _projVec.project(this.camera);
+      const headNdcY = _projVec.y;
+      if (target.state === 'downed') {
+        const headWorldX = target.x - Math.sin(target.rotY) * 0.72;
+        const headWorldZ = target.z - Math.cos(target.rotY) * 0.72;
+        const distToHead = Math.hypot(
+          this.mouseWorldPoint.x - headWorldX,
+          this.mouseWorldPoint.z - headWorldZ,
+        );
+        this.playerAimZone = distToHead < 1.35 || this.mouseNdc.y > headNdcY ? 'head' : 'body';
+      } else {
+        this.playerAimZone = this.mouseNdc.y >= headNdcY - 0.06 ? 'head' : 'body';
+      }
+    } else {
+      this.playerAimZone = this.mouseNdc.y > 0.08 ? 'head' : 'body';
+    }
+
+    const aimMat = this.aimRingMesh.material as THREE.MeshBasicMaterial;
+    aimMat.color.setHex(this.playerAimZone === 'head' ? 0xef4444 : 0xf59e0b);
+  }
+
+  private isShiftHeld(): boolean {
+    return (
+      this.heldKeys.has('ShiftLeft') ||
+      this.heldKeys.has('ShiftRight') ||
+      this.touchBlockHeld
+    );
+  }
+
+  private isShiftJustPressed(): boolean {
+    return (
+      this.justPressedKeys.has('ShiftLeft') ||
+      this.justPressedKeys.has('ShiftRight') ||
+      this.touchBlockJustPressed
+    );
+  }
+
+  private switchStyle(f: FighterActor, style: FightStyleId): void {
+    if (f.style === style) return;
+    f.style = style;
+    if (f.isPlayer) {
+      soundEngine.playStyleSwitch(style);
+      const sCfg = getFightStyleConfig(style);
+      this.spawnCallout(f.x, 2.2, f.z, sCfg.name.toUpperCase(), sCfg.accentHex);
+    }
+  }
+
+  private updatePlayerInput(p: FighterActor, dt: number): void {
+    if (this.justPressedKeys.has('Digit1')) this.switchStyle(p, 1);
+    if (this.justPressedKeys.has('Digit2')) this.switchStyle(p, 2);
+    if (this.justPressedKeys.has('Digit3')) this.switchStyle(p, 3);
+    if (this.justPressedKeys.has('Digit4')) this.switchStyle(p, 4);
+
+    if (this.justPressedKeys.has('KeyB')) {
+      p.isRunning = !p.isRunning;
+    }
+
+    if (p.state === 'captured') {
+      if (this.isShiftJustPressed()) {
+        const partner = this.fighters.find((x) => x.id === p.capturePartnerId);
+        this.releaseCapture(p, true);
+        if (this.playMode === 'pvp' && partner) {
+          multiplayerClient.sendCombatEvent({
+            type: 'release',
+            attackerSeat: partner.seatIndex,
+            targetSeat: p.seatIndex,
+          });
+        }
+      }
+      return;
+    }
+
+    if (p.state === 'capturing') {
+      if (this.justPressedKeys.has('KeyV')) {
+        this.executeLimbBreak(p);
+      }
+      return;
+    }
+
+    if (p.state === 'downed') {
+      p.isBlocking = this.isShiftHeld();
+      if (this.justPressedKeys.has('KeyR')) {
+        p.state = 'standup';
+        p.stateTime = 0;
+        p.stateDuration = 0.42;
+        p.isBlocking = false;
+        soundEngine.playWhoosh(1.2);
+        this.spawnCallout(p.x, 1.5, p.z, 'STAND UP', '#F59E0B');
+      }
+      return;
+    }
+
+    if (this.justPressedKeys.has('KeyR') && p.state === 'stunned') {
+      p.state = 'idle';
+      p.stateTime = 0;
+    }
+
+    if (
+      p.state === 'jump_attack' ||
+      p.state === 'jump_back' ||
+      p.state === 'standup' ||
+      p.state === 'breaking' ||
+      p.state === 'stunned'
+    ) {
+      return;
+    }
+
+    const shiftHeld = this.isShiftHeld();
+    const cJustPressed = this.justPressedKeys.has('KeyC');
+    const cHeld = this.heldKeys.has('KeyC');
+    const simultaneousBlockCapture =
+      (shiftHeld && cJustPressed) ||
+      (this.isShiftJustPressed() && cHeld) ||
+      (Math.abs(this.shiftPressTimestamp - this.capturePressTimestamp) < 0.22 &&
+        (cJustPressed || this.isShiftJustPressed()));
+
+    if (simultaneousBlockCapture || (cJustPressed && p.isBlocking)) {
+      if (this.tryCaptureIncomingAttack(p)) {
+        return;
+      }
+    }
+
+    if (this.justPressedKeys.has('KeyS') && p.isRunning) {
+      p.isRunning = false;
+      p.vx = 0;
+      p.vz = 0;
+    }
+    if (
+      this.justPressedKeys.has('KeyS') &&
+      (p.state === 'attack_left' || p.state === 'attack_right' || p.state === 'attack_kick') &&
+      p.stateTime < p.stateDuration * 0.45
+    ) {
+      p.state = 'idle';
+      p.stateTime = 0;
+      p.vx = 0;
+      p.vz = 0;
+      return;
+    }
+
+    const touchRecentlyActive = this.elapsedTime - this.lastTouchActivityAt < 2.0;
+
+    if (this.cameraMode === 'third') {
+      const dxAim = this.mouseWorldPoint.x - p.x;
+      const dzAim = this.mouseWorldPoint.z - p.z;
+      if (dxAim * dxAim + dzAim * dzAim > 0.04) {
+        const targetAngle = Math.atan2(dxAim, dzAim);
+        let diff = targetAngle - p.rotY;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        p.rotY += diff * (1 - Math.exp(-15 * dt));
+      }
+    } else if (!this.pointerLocked && !touchRecentlyActive) {
+      if (Math.abs(this.mouseNdc.x) > 0.58) {
+        const edgeForce = (Math.abs(this.mouseNdc.x) - 0.58) / 0.42;
+        p.rotY -= Math.sign(this.mouseNdc.x) * edgeForce * 2.2 * dt;
+      }
+    }
+
+    if (shiftHeld) {
+      p.isBlocking = true;
+      if (p.state === 'idle' || p.state === 'move' || p.state === 'run') {
+        p.state = 'block';
+      }
+      p.vx *= 0.8;
+      p.vz *= 0.8;
+      return;
+    } else {
+      p.isBlocking = false;
+      if (p.state === 'block') {
+        p.state = 'idle';
+      }
+    }
+
+    const canAct = p.state === 'idle' || p.state === 'move' || p.state === 'run';
+    if (canAct) {
+      if (this.justPressedKeys.has('Space')) {
+        if (this.heldKeys.has('KeyS') || this.touchMove.y < -0.35) {
+          this.startJumpBack(p);
+        } else {
+          this.startJumpAttack(p, this.playerAimZone === 'head');
+        }
+        return;
+      }
+
+      if (this.justPressedKeys.has('KeyQ')) {
+        this.fpsRoll = 0.085;
+        this.startAttack(p, 'attack_left', this.playerAimZone === 'head');
+        return;
+      }
+
+      if (this.justPressedKeys.has('KeyE')) {
+        this.fpsRoll = -0.085;
+        this.startAttack(p, 'attack_right', this.playerAimZone === 'head');
+        return;
+      }
+
+      if (this.justPressedKeys.has('KeyF')) {
+        this.fpsRoll = -0.11;
+        this.startAttack(p, 'attack_kick', this.playerAimZone === 'head');
+        return;
+      }
+
+      if (this.rightMouseJustPressed) {
+        const target = this.findAimedEnemy(p);
+        if (target) {
+          p.rotY = Math.atan2(target.x - p.x, target.z - p.z);
+          const dist = Math.hypot(target.x - p.x, target.z - p.z);
+          if (target.state === 'downed' && dist < 4.5) {
+            this.startJumpAttack(p, this.playerAimZone === 'head', target);
+            return;
+          }
+          if (dist > 2.35 && dist < 4.6) {
+            p.vx = Math.sin(p.rotY) * 6.0;
+            p.vz = Math.cos(p.rotY) * 6.0;
+            this.fpsRoll = -0.1;
+            this.startAttack(p, 'attack_kick', this.playerAimZone === 'head');
+            return;
+          }
+        }
+        const alternating =
+          Math.floor(this.elapsedTime * 4) % 2 === 0 ? 'attack_right' : 'attack_left';
+        this.fpsRoll = alternating === 'attack_left' ? 0.08 : -0.08;
+        this.startAttack(p, alternating, this.playerAimZone === 'head');
+        return;
+      }
+
+      if (cJustPressed) {
+        if (this.tryCaptureIncomingAttack(p)) {
+          return;
+        }
+      }
+
+      let moveX = 0;
+      let moveZ = 0;
+
+      if (this.cameraMode === 'fps') {
+        let forwardInput = this.touchMove.y;
+        let strafeInput = this.touchMove.x;
+        if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) forwardInput += 1;
+        if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) forwardInput -= 1;
+        if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) strafeInput += 1;
+        if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) strafeInput -= 1;
+
+        const fwdX = Math.sin(p.rotY);
+        const fwdZ = Math.cos(p.rotY);
+        const rightX = -Math.cos(p.rotY);
+        const rightZ = Math.sin(p.rotY);
+
+        moveX = fwdX * forwardInput + rightX * strafeInput;
+        moveZ = fwdZ * forwardInput + rightZ * strafeInput;
+      } else {
+        moveX = this.touchMove.x;
+        moveZ = -this.touchMove.y;
+        if (this.heldKeys.has('KeyW') || this.heldKeys.has('ArrowUp')) moveZ -= 1;
+        if (this.heldKeys.has('KeyS') || this.heldKeys.has('ArrowDown')) moveZ += 1;
+        if (this.heldKeys.has('KeyA') || this.heldKeys.has('ArrowLeft')) moveX -= 1;
+        if (this.heldKeys.has('KeyD') || this.heldKeys.has('ArrowRight')) moveX += 1;
+      }
+
+      const len = Math.hypot(moveX, moveZ);
+      if (len > 0.08) {
+        const mag = Math.min(1, len);
+        moveX = (moveX / len) * mag;
+        moveZ = (moveZ / len) * mag;
+        const styleCfg = getFightStyleConfig(p.style);
+        const speed = (p.isRunning ? 7.8 : 4.6) * (0.9 + styleCfg.speedMult * 0.12);
+        p.vx = THREE.MathUtils.damp(p.vx, moveX * speed, 14, dt);
+        p.vz = THREE.MathUtils.damp(p.vz, moveZ * speed, 14, dt);
+        p.state = p.isRunning ? 'run' : 'move';
+      } else {
+        p.vx = THREE.MathUtils.damp(p.vx, 0, 14, dt);
+        p.vz = THREE.MathUtils.damp(p.vz, 0, 14, dt);
+        p.state = 'idle';
+      }
+    }
+  }
+
+  private updateAI(ai: FighterActor, dt: number): void {
+    if (ai.state === 'captured') {
+      ai.aiEscapeTimer -= dt;
+      if (ai.aiEscapeTimer <= 0) {
+        this.releaseCapture(ai, true);
+      }
+      return;
+    }
+
+    if (ai.state === 'capturing') {
+      if (ai.stateTime > 0.95) {
+        this.executeLimbBreak(ai);
+      }
+      return;
+    }
+
+    if (ai.state === 'downed') {
+      ai.downedTimer += dt;
+      const threateningJump = this.fighters.some(
+        (other) =>
+          other.team !== ai.team &&
+          other.state === 'jump_attack' &&
+          Math.hypot(other.x - ai.x, other.z - ai.z) < 4.5,
+      );
+      ai.isBlocking = threateningJump && Math.random() < 0.22;
+      if (ai.downedTimer > 2.8) {
+        ai.state = 'standup';
+        ai.stateTime = 0;
+        ai.stateDuration = 0.48;
+        ai.isBlocking = false;
+      }
+      return;
+    }
+
+    if (
+      ai.state === 'attack_left' ||
+      ai.state === 'attack_right' ||
+      ai.state === 'attack_kick' ||
+      ai.state === 'jump_attack' ||
+      ai.state === 'jump_back' ||
+      ai.state === 'standup' ||
+      ai.state === 'breaking' ||
+      ai.state === 'stunned'
+    ) {
+      return;
+    }
+
+    const target = this.findNearestEnemy(ai);
+    if (!target) {
+      ai.state = 'idle';
+      ai.vx *= 0.85;
+      ai.vz *= 0.85;
+      return;
+    }
+
+    const dx = target.x - ai.x;
+    const dz = target.z - ai.z;
+    const dist = Math.hypot(dx, dz);
+    const desiredAngle = Math.atan2(dx, dz);
+    let diff = desiredAngle - ai.rotY;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    ai.rotY += diff * (1 - Math.exp(-10 * dt));
+
+    ai.aiDecisionTimer -= dt;
+
+    const enemyAttacking =
+      (target.state === 'attack_left' ||
+        target.state === 'attack_right' ||
+        target.state === 'attack_kick') &&
+      dist < 2.6;
+
+    if (enemyAttacking && ai.aiDecisionTimer <= 0.15) {
+      const roll = Math.random();
+      if (roll < 0.24) {
+        ai.isBlocking = true;
+        ai.state = 'block';
+        ai.aiDecisionTimer = 0.45;
+        return;
+      } else if (roll < 0.31) {
+        if (this.tryCaptureIncomingAttack(ai)) {
+          return;
+        }
+      }
+    }
+
+    if (ai.state === 'block' && ai.aiDecisionTimer > 0) {
+      ai.vx *= 0.8;
+      ai.vz *= 0.8;
+      return;
+    } else if (ai.state === 'block') {
+      ai.isBlocking = false;
+      ai.state = 'idle';
+    }
+
+    if (ai.aiDecisionTimer <= 0 && Math.random() < 0.08) {
+      ai.style = (Math.floor(Math.random() * 4) + 1) as FightStyleId;
+    }
+
+    if (target.state === 'downed' && dist < 4.2 && dist > 1.0 && ai.aiDecisionTimer <= 0) {
+      this.startJumpAttack(ai, Math.random() < 0.45, target);
+      ai.aiDecisionTimer = 1.1;
+      return;
+    }
+
+    if (dist < 2.15 && ai.aiDecisionTimer <= 0) {
+      const roll = Math.random();
+      const aimHead = Math.random() < 0.38;
+      if (roll < 0.32) {
+        this.startAttack(ai, 'attack_left', aimHead);
+      } else if (roll < 0.64) {
+        this.startAttack(ai, 'attack_right', aimHead);
+      } else if (roll < 0.88) {
+        this.startAttack(ai, 'attack_kick', aimHead);
+      } else {
+        this.startJumpBack(ai);
+      }
+      ai.aiDecisionTimer = 0.42 + Math.random() * 0.42;
+      return;
+    }
+
+    if (dist >= 2.8 && dist <= 4.4 && ai.aiDecisionTimer <= 0 && Math.random() < 0.16) {
+      this.startJumpAttack(ai, false, target);
+      ai.aiDecisionTimer = 1.15;
+      return;
+    }
+
+    if (ai.aiDecisionTimer <= 0) {
+      ai.aiStrafeDir = Math.random() > 0.5 ? 1 : -1;
+      ai.aiDecisionTimer = 0.55 + Math.random() * 0.5;
+    }
+
+    const dirX = dx / Math.max(dist, 0.001);
+    const dirZ = dz / Math.max(dist, 0.001);
+    const strafeX = -dirZ * ai.aiStrafeDir;
+    const strafeZ = dirX * ai.aiStrafeDir;
+
+    const wantRun = dist > 5.0;
+    ai.isRunning = wantRun;
+    const speed = wantRun ? 6.2 : 3.9;
+    const approachWeight = dist > 1.8 ? 1.0 : -0.15;
+    const strafeWeight = dist < 3.5 ? 0.55 : 0.15;
+
+    const moveX = dirX * approachWeight + strafeX * strafeWeight;
+    const moveZ = dirZ * approachWeight + strafeZ * strafeWeight;
+    const mLen = Math.hypot(moveX, moveZ) || 1;
+
+    ai.vx = THREE.MathUtils.damp(ai.vx, (moveX / mLen) * speed, 10, dt);
+    ai.vz = THREE.MathUtils.damp(ai.vz, (moveZ / mLen) * speed, 10, dt);
+    ai.state = wantRun ? 'run' : 'move';
+  }
+
+  private startAttack(
+    f: FighterActor,
+    kind: 'attack_left' | 'attack_right' | 'attack_kick',
+    aimHead: boolean,
+  ): void {
+    const styleCfg = getFightStyleConfig(f.style);
+    const baseDur = kind === 'attack_kick' ? 0.46 : 0.32;
+    f.state = kind;
+    f.stateTime = 0;
+    f.stateDuration = baseDur / styleCfg.speedMult;
+    f.attackHitApplied = false;
+    f.attackAimHead = aimHead;
+    f.attackLimb = kind === 'attack_kick' ? 'leg' : 'arm';
+
+    f.vx = Math.sin(f.rotY) * (kind === 'attack_kick' ? 3.2 : 2.2);
+    f.vz = Math.cos(f.rotY) * (kind === 'attack_kick' ? 3.2 : 2.2);
+    soundEngine.playWhoosh(kind === 'attack_kick' ? 0.85 : 1.15);
+  }
+
+  private startJumpAttack(f: FighterActor, aimHead: boolean, explicitTarget?: FighterActor): void {
+    const styleCfg = getFightStyleConfig(f.style);
+    const target = explicitTarget ?? (f.isPlayer ? this.findAimedEnemy(f) : this.findNearestEnemy(f));
+    const maxLeap = 4.6 * styleCfg.jumpMult;
+
+    let tx = f.x + Math.sin(f.rotY) * maxLeap;
+    let tz = f.z + Math.cos(f.rotY) * maxLeap;
+
+    if (target) {
+      const dist = Math.hypot(target.x - f.x, target.z - f.z);
+      if (dist <= maxLeap + 1.2) {
+        if (target.state === 'downed' && aimHead) {
+          tx = target.x - Math.sin(target.rotY) * 0.7;
+          tz = target.z - Math.cos(target.rotY) * 0.7;
+        } else {
+          tx = target.x;
+          tz = target.z;
+        }
+        f.rotY = Math.atan2(tx - f.x, tz - f.z);
+      }
+    }
+
+    f.state = 'jump_attack';
+    f.stateTime = 0;
+    f.stateDuration = 0.56;
+    f.jumpTargetX = tx;
+    f.jumpTargetZ = tz;
+    f.jumpAimHead = aimHead;
+    f.jumpHitApplied = false;
+    f.vx = (tx - f.x) / f.stateDuration;
+    f.vz = (tz - f.z) / f.stateDuration;
+    soundEngine.playJump();
+  }
+
+  private startJumpBack(f: FighterActor): void {
+    const styleCfg = getFightStyleConfig(f.style);
+    const backDist = 4.2 * styleCfg.jumpMult;
+    f.state = 'jump_back';
+    f.stateTime = 0;
+    f.stateDuration = 0.44;
+    f.vx = (-Math.sin(f.rotY) * backDist) / f.stateDuration;
+    f.vz = (-Math.cos(f.rotY) * backDist) / f.stateDuration;
+    soundEngine.playJump();
+  }
+
+  private tryCaptureIncomingAttack(defender: FighterActor): boolean {
+    const styleCfg = getFightStyleConfig(defender.style);
+    const captureRange = 2.65 + styleCfg.captureWindowBonus * 2.0;
+
+    for (const attacker of this.fighters) {
+      if (attacker.id === defender.id || attacker.team === defender.team) continue;
+      if (
+        attacker.state !== 'attack_left' &&
+        attacker.state !== 'attack_right' &&
+        attacker.state !== 'attack_kick'
+      ) {
+        continue;
+      }
+
+      const dist = Math.hypot(attacker.x - defender.x, attacker.z - defender.z);
+      if (dist <= captureRange) {
+        const limb: 'arm' | 'leg' = attacker.state === 'attack_kick' ? 'leg' : 'arm';
+        defender.state = 'capturing';
+        defender.stateTime = 0;
+        defender.stateDuration = 2.0;
+        defender.captureTimer = 2.0;
+        defender.capturePartnerId = attacker.id;
+        defender.capturedPart = limb;
+        defender.isBlocking = false;
+        defender.vx = 0;
+        defender.vz = 0;
+
+        attacker.state = 'captured';
+        attacker.stateTime = 0;
+        attacker.stateDuration = 2.0;
+        attacker.captureTimer = 2.0;
+        attacker.capturePartnerId = defender.id;
+        attacker.capturedPart = limb;
+        attacker.vx = 0;
+        attacker.vz = 0;
+        attacker.aiEscapeTimer = 1.15 + Math.random() * 0.65;
+
+        const angle = Math.atan2(attacker.x - defender.x, attacker.z - defender.z);
+        defender.rotY = angle;
+        attacker.rotY = angle + Math.PI;
+        attacker.x = defender.x + Math.sin(angle) * 1.18;
+        attacker.z = defender.z + Math.cos(angle) * 1.18;
+
+        if (this.playMode === 'pvp' && defender.isPlayer && attacker.isRemoteHuman) {
+          multiplayerClient.sendCombatEvent({
+            type: 'capture',
+            attackerSeat: defender.seatIndex,
+            targetSeat: attacker.seatIndex,
+            limb,
+          });
+        }
+
+        this.hitstopTimer = 0.065;
+        this.crowdHype = Math.min(1, this.crowdHype + 0.45);
+        soundEngine.playCaptureLock();
+        soundEngine.triggerCrowdCheer(0.65);
+        this.spawnBurst(
+          (defender.x + attacker.x) * 0.5,
+          limb === 'leg' ? 0.9 : 1.3,
+          (defender.z + attacker.z) * 0.5,
+          14,
+          0x38bdf8,
+        );
+        this.spawnCallout(
+          attacker.x,
+          1.95,
+          attacker.z,
+          `${limb.toUpperCase()} CAPTURED!`,
+          '#38BDF8',
+          defender.isPlayer ? 'PRESS [V] TO BREAK!' : 'PRESS [SHIFT] TO ESCAPE!',
+        );
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private releaseCapture(fighter: FighterActor, escapedByBlock: boolean): void {
+    const partner = this.fighters.find((x) => x.id === fighter.capturePartnerId);
+    const pushAngle = partner
+      ? Math.atan2(fighter.x - partner.x, fighter.z - partner.z)
+      : fighter.rotY;
+
+    fighter.state = 'idle';
+    fighter.stateTime = 0;
+    fighter.capturePartnerId = null;
+    fighter.capturedPart = null;
+    fighter.captureTimer = 0;
+    fighter.vx = Math.sin(pushAngle) * 4.5;
+    fighter.vz = Math.cos(pushAngle) * 4.5;
+
+    if (partner && partner.state !== 'ko') {
+      partner.state = 'idle';
+      partner.stateTime = 0;
+      partner.capturePartnerId = null;
+      partner.capturedPart = null;
+      partner.captureTimer = 0;
+      partner.vx = -Math.sin(pushAngle) * 4.2;
+      partner.vz = -Math.cos(pushAngle) * 4.2;
+    }
+
+    if (escapedByBlock) {
+      soundEngine.playBlock();
+      this.spawnCallout(fighter.x, 1.9, fighter.z, 'ESCAPED!', '#10B981', 'BLOCK RELEASE');
+    } else {
+      this.spawnCallout(fighter.x, 1.9, fighter.z, 'RELEASED', '#94A3B8');
+    }
+  }
+
+  private executeLimbBreak(capturer: FighterActor): void {
+    const victim = this.fighters.find((x) => x.id === capturer.capturePartnerId);
+    if (!victim || victim.state !== 'captured') return;
+
+    const limb = capturer.capturedPart ?? 'arm';
+
+    capturer.state = 'breaking';
+    capturer.stateTime = 0;
+    capturer.stateDuration = 0.55;
+    capturer.capturePartnerId = null;
+    capturer.capturedPart = null;
+    capturer.captureTimer = 0;
+    capturer.limbsBroken += 1;
+
+    const dmg = victim.hp;
+    capturer.damageDealt += dmg;
+    capturer.kos += 1;
+
+    victim.hp = 0;
+    victim.state = 'ko';
+    victim.stateTime = 0;
+    victim.capturePartnerId = null;
+    victim.capturedPart = null;
+    victim.captureTimer = 0;
+    victim.hitFlash = 1.0;
+
+    const pushAngle = Math.atan2(victim.x - capturer.x, victim.z - capturer.z);
+    victim.vx = Math.sin(pushAngle) * 5.5;
+    victim.vz = Math.cos(pushAngle) * 5.5;
+
+    if (this.playMode === 'pvp' && capturer.isPlayer && victim.isRemoteHuman) {
+      multiplayerClient.sendCombatEvent({
+        type: 'break',
+        attackerSeat: capturer.seatIndex,
+        targetSeat: victim.seatIndex,
+        limb,
+      });
+    }
+
+    this.hitstopTimer = 0.095;
+    this.shakeIntensity = 0.42;
+    this.crowdHype = 1.0;
+    soundEngine.playLimbBreak();
+    soundEngine.triggerCrowdCheer(1.0);
+    this.spawnBurst(victim.x, 1.1, victim.z, 28, 0xef4444);
+    this.spawnCallout(
+      victim.x,
+      1.95,
+      victim.z,
+      `${limb.toUpperCase()} BROKEN!`,
+      '#EF4444',
+      'INSTANT KO',
+    );
+  }
+
+  private stepFighterPhysicsAndState(f: FighterActor, dt: number): void {
+    f.stateTime += dt;
+
+    if (f.state === 'capturing') {
+      f.captureTimer = Math.max(0, 2.0 - f.stateTime);
+      const partner = this.fighters.find((x) => x.id === f.capturePartnerId);
+      if (partner) {
+        partner.captureTimer = f.captureTimer;
+      }
+      if (f.captureTimer <= 0) {
+        this.releaseCapture(f, false);
+      }
+      return;
+    }
+
+    if (f.state === 'captured') {
+      return;
+    }
+
+    if (
+      (f.state === 'attack_left' || f.state === 'attack_right' || f.state === 'attack_kick') &&
+      !f.attackHitApplied &&
+      f.stateTime >= f.stateDuration * 0.34
+    ) {
+      f.attackHitApplied = true;
+      this.evaluateMeleeStrike(f);
+    }
+
+    if (f.state === 'jump_attack' || f.state === 'jump_back') {
+      const t = Math.min(1, f.stateTime / f.stateDuration);
+      f.jumpY = Math.sin(t * Math.PI) * (f.state === 'jump_attack' ? 2.1 : 1.55);
+
+      if (f.state === 'jump_attack' && !f.jumpHitApplied && t >= 0.82) {
+        f.jumpHitApplied = true;
+        this.evaluateJumpLanding(f);
+      }
+
+      if (t >= 1) {
+        f.jumpY = 0;
+        f.state = 'idle';
+        f.stateTime = 0;
+        f.vx *= 0.3;
+        f.vz *= 0.3;
+        this.spawnBurst(f.x, 0.1, f.z, 8, 0xd6d3d1);
+      }
+    } else {
+      f.jumpY = 0;
+    }
+
+    if (
+      (f.state === 'attack_left' ||
+        f.state === 'attack_right' ||
+        f.state === 'attack_kick' ||
+        f.state === 'standup' ||
+        f.state === 'breaking' ||
+        f.state === 'stunned') &&
+      f.stateTime >= f.stateDuration
+    ) {
+      f.state = 'idle';
+      f.stateTime = 0;
+    }
+
+    if (
+      f.state === 'attack_left' ||
+      f.state === 'attack_right' ||
+      f.state === 'attack_kick' ||
+      f.state === 'stunned' ||
+      f.state === 'downed'
+    ) {
+      f.vx *= Math.pow(0.06, dt);
+      f.vz *= Math.pow(0.06, dt);
+    }
+
+    f.x += f.vx * dt;
+    f.z += f.vz * dt;
+
+    const arenaCfg = getArenaConfig(this.config.arena);
+    const bound = arenaCfg.radius - 0.65;
+    if (arenaCfg.isSquare) {
+      f.x = THREE.MathUtils.clamp(f.x, -bound, bound);
+      f.z = THREE.MathUtils.clamp(f.z, -bound, bound);
+    } else {
+      const dist = Math.hypot(f.x, f.z);
+      if (dist > bound) {
+        f.x = (f.x / dist) * bound;
+        f.z = (f.z / dist) * bound;
+      }
+    }
+  }
+
+  private applyIncomingDamageOnVictim(
+    attacker: FighterActor,
+    victim: FighterActor,
+    aimHead: boolean,
+    isKick: boolean,
+    isJumpStomp: boolean,
+    isJumpFace: boolean,
+  ): void {
+    const fwdX = Math.sin(attacker.rotY);
+    const fwdZ = Math.cos(attacker.rotY);
+
+    if (victim.isBlocking || victim.state === 'block') {
+      victim.consecutiveHitsTaken = 0;
+      victim.headshotCount = 0;
+      soundEngine.playBlock();
+      this.spawnBurst(
+        (attacker.x + victim.x) * 0.5,
+        aimHead ? 1.55 : 1.15,
+        (attacker.z + victim.z) * 0.5,
+        10,
+        0x38bdf8,
+      );
+      this.spawnCallout(victim.x, 1.9, victim.z, isJumpStomp ? 'STOMP BLOCKED!' : 'BLOCKED', '#38BDF8');
+      victim.vx += fwdX * 2.4;
+      victim.vz += fwdZ * 2.4;
+      return;
+    }
+
+    if (isJumpStomp) {
+      if (victim.state === 'downed' && isJumpFace) {
+        const dmg = victim.hp;
+        victim.hp = 0;
+        attacker.damageDealt += dmg;
+        attacker.faceStompFinishers += 1;
+        this.hitstopTimer = 0.1;
+        this.shakeIntensity = 0.45;
+        this.crowdHype = 1.0;
+        soundEngine.playLimbBreak();
+        soundEngine.triggerCrowdCheer(1.0);
+        this.spawnBurst(victim.x, 0.3, victim.z, 30, 0xef4444);
+        this.applyKO(attacker, victim, 'FACE STOMP FINISHER!');
+        return;
+      }
+      const quarterDmg = Math.round(victim.maxHp * 0.25);
+      victim.hp = Math.max(0, victim.hp - quarterDmg);
+      attacker.damageDealt += quarterDmg;
+      victim.hitFlash = 1.0;
+      this.hitstopTimer = 0.07;
+      this.shakeIntensity = 0.28;
+      this.crowdHype = Math.min(1, this.crowdHype + 0.42);
+      soundEngine.playHit(1.75, false);
+      soundEngine.playKnockdown();
+      soundEngine.triggerCrowdCheer(0.7);
+      this.spawnBurst(victim.x, 0.9, victim.z, 20, 0xf59e0b);
+      if (victim.hp <= 0) {
+        this.applyKO(attacker, victim, 'BODY STOMP KO!');
+      } else {
+        if (victim.state !== 'downed') {
+          victim.state = 'stunned';
+          victim.stateTime = 0;
+          victim.stateDuration = 0.34;
+        }
+        this.spawnCallout(victim.x, 1.95, victim.z, `-${quarterDmg} JUMP STRIKE!`, '#F59E0B', 'QUARTER HEALTH');
+      }
+      return;
+    }
+
+    // Standard melee doubling damage rule: 1 -> 2 -> 4 -> 8 -> 16 -> 32 -> 64
+    const streakDmg = Math.min(64, Math.pow(2, victim.consecutiveHitsTaken));
+    victim.consecutiveHitsTaken += 1;
+    victim.hitStreakResetTimer = 2.8;
+
+    if (streakDmg > attacker.highestStreakDamage) {
+      attacker.highestStreakDamage = streakDmg;
+    }
+
+    let isHeadshotKnockdown = false;
+    let totalDamage = streakDmg;
+
+    if (aimHead) {
+      attacker.headshotsLanded += 1;
+      victim.headshotCount += 1;
+      victim.headshotResetTimer = 4.2;
+
+      if (victim.headshotCount >= 2) {
+        isHeadshotKnockdown = true;
+        victim.headshotCount = 0;
+        totalDamage = Math.max(25, streakDmg);
+      }
+    }
+
+    victim.hp = Math.max(0, victim.hp - totalDamage);
+    attacker.damageDealt += totalDamage;
+    victim.hitFlash = 1.0;
+
+    const impactY = aimHead ? 1.62 : 1.15;
+    this.spawnBurst(
+      victim.x,
+      impactY,
+      victim.z,
+      isHeadshotKnockdown ? 22 : 10 + victim.consecutiveHitsTaken * 2,
+      aimHead ? 0xf59e0b : 0xef4444,
+    );
+
+    if (victim.hp <= 0) {
+      this.applyKO(attacker, victim, aimHead ? 'HEADSHOT KO!' : 'KNOCKOUT!');
+    } else if (isHeadshotKnockdown) {
+      victim.state = 'downed';
+      victim.stateTime = 0;
+      victim.downedTimer = 0;
+      victim.vx = fwdX * 5.2;
+      victim.vz = fwdZ * 5.2;
+      this.hitstopTimer = 0.075;
+      this.shakeIntensity = 0.28;
+      this.crowdHype = Math.min(1, this.crowdHype + 0.55);
+      soundEngine.playHit(1.8, true);
+      soundEngine.playKnockdown();
+      soundEngine.triggerCrowdCheer(0.8);
+      this.spawnCallout(
+        victim.x,
+        1.95,
+        victim.z,
+        `-${totalDamage} KNOCKDOWN!`,
+        '#F59E0B',
+        '2x HEADSHOT · QUARTER HEALTH',
+      );
+    } else {
+      victim.state = 'stunned';
+      victim.stateTime = 0;
+      victim.stateDuration = 0.22;
+      victim.vx = fwdX * (isKick ? 4.4 : 2.5);
+      victim.vz = fwdZ * (isKick ? 4.4 : 2.5);
+      this.hitstopTimer = streakDmg >= 8 ? 0.055 : 0.03;
+      this.shakeIntensity = Math.min(0.24, 0.06 + victim.consecutiveHitsTaken * 0.035);
+      this.crowdHype = Math.min(1, this.crowdHype + 0.14);
+      soundEngine.playHit(0.8 + victim.consecutiveHitsTaken * 0.22, aimHead);
+      if (streakDmg >= 8) {
+        soundEngine.triggerCrowdCheer(0.5);
+      }
+      const sub = aimHead
+        ? 'HEADSHOT (1/2)'
+        : victim.consecutiveHitsTaken > 1
+          ? `${victim.consecutiveHitsTaken}x STREAK (2x DMG)`
+          : undefined;
+      this.spawnCallout(
+        victim.x,
+        1.9,
+        victim.z,
+        `-${totalDamage}`,
+        aimHead ? '#F59E0B' : '#F8FAFC',
+        sub,
+      );
+    }
+  }
+
+  private evaluateMeleeStrike(attacker: FighterActor): void {
+    const styleCfg = getFightStyleConfig(attacker.style);
+    const reach = (attacker.state === 'attack_kick' ? 2.45 : 2.05) * styleCfg.reachMult;
+    const fwdX = Math.sin(attacker.rotY);
+    const fwdZ = Math.cos(attacker.rotY);
+
+    for (const victim of this.fighters) {
+      if (victim.id === attacker.id || victim.team === attacker.team) continue;
+      if (victim.state === 'ko' || victim.state === 'downed' || victim.state === 'jump_back') continue;
+
+      const dx = victim.x - attacker.x;
+      const dz = victim.z - attacker.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > reach) continue;
+
+      const dot = (dx * fwdX + dz * fwdZ) / Math.max(dist, 0.001);
+      if (dot < 0.35) continue;
+
+      const isKick = attacker.state === 'attack_kick';
+      if (this.playMode === 'pvp' && victim.isRemoteHuman) {
+        multiplayerClient.sendCombatEvent({
+          type: 'hit',
+          attackerSeat: attacker.seatIndex,
+          targetSeat: victim.seatIndex,
+          attackKind: isKick ? 'kick' : attacker.state === 'attack_left' ? 'left' : 'right',
+          aimZone: attacker.attackAimHead ? 'head' : 'body',
+        });
+      }
+
+      this.applyIncomingDamageOnVictim(attacker, victim, attacker.attackAimHead, isKick, false, false);
+      break;
+    }
+  }
+
+  private evaluateJumpLanding(attacker: FighterActor): void {
+    for (const victim of this.fighters) {
+      if (victim.id === attacker.id || victim.team === attacker.team) continue;
+      if (victim.state === 'ko') continue;
+
+      const dist = Math.hypot(victim.x - attacker.x, victim.z - attacker.z);
+      if (dist > 2.2) continue;
+
+      const isFace = victim.state === 'downed' && attacker.jumpAimHead;
+      if (this.playMode === 'pvp' && victim.isRemoteHuman) {
+        multiplayerClient.sendCombatEvent({
+          type: 'hit',
+          attackerSeat: attacker.seatIndex,
+          targetSeat: victim.seatIndex,
+          attackKind: isFace ? 'jump_face' : 'jump_body',
+          aimZone: isFace ? 'head' : 'body',
+        });
+      }
+
+      this.applyIncomingDamageOnVictim(attacker, victim, isFace, false, true, isFace);
+      return;
+    }
+  }
+
+  private applyKO(attacker: FighterActor, victim: FighterActor, reason: string): void {
+    victim.hp = 0;
+    victim.state = 'ko';
+    victim.stateTime = 0;
+    victim.hitFlash = 1.0;
+    attacker.kos += 1;
+
+    this.hitstopTimer = 0.09;
+    this.shakeIntensity = 0.38;
+    this.crowdHype = 1.0;
+    soundEngine.playKnockdown();
+    soundEngine.playBell();
+    soundEngine.triggerCrowdCheer(1.0);
+    this.spawnCallout(victim.x, 1.95, victim.z, reason, '#EF4444', `${attacker.name} WINS CLASH`);
+  }
+
+  private resolveFighterCollisions(): void {
+    for (let i = 0; i < this.fighters.length; i++) {
+      for (let j = i + 1; j < this.fighters.length; j++) {
+        const a = this.fighters[i];
+        const b = this.fighters[j];
+        if (a.state === 'ko' || b.state === 'ko') continue;
+        if (a.capturePartnerId === b.id) continue;
+        if (a.state === 'jump_attack' || b.state === 'jump_attack') continue;
+
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        const dist = Math.hypot(dx, dz);
+        const minDist = 1.02;
+        if (dist > 0.001 && dist < minDist) {
+          const push = (minDist - dist) * 0.5;
+          const nx = dx / dist;
+          const nz = dz / dist;
+          if (!a.isRemoteHuman) {
+            a.x -= nx * push;
+            a.z -= nz * push;
+          }
+          if (!b.isRemoteHuman) {
+            b.x += nx * push;
+            b.z += nz * push;
+          }
+        }
+      }
+    }
+  }
+
+  private findNearestEnemy(self: FighterActor): FighterActor | null {
+    let best: FighterActor | null = null;
+    let bestDist = Infinity;
+    for (const f of this.fighters) {
+      if (f.id === self.id || f.team === self.team || f.state === 'ko') continue;
+      const d = Math.hypot(f.x - self.x, f.z - self.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  private findAimedEnemy(player: FighterActor): FighterActor | null {
+    if (this.cameraMode === 'fps') {
+      const fwdX = Math.sin(player.rotY);
+      const fwdZ = Math.cos(player.rotY);
+      let best: FighterActor | null = null;
+      let bestScore = -Infinity;
+      for (const f of this.fighters) {
+        if (f.id === player.id || f.team === player.team || f.state === 'ko') continue;
+        const dx = f.x - player.x;
+        const dz = f.z - player.z;
+        const dist = Math.hypot(dx, dz);
+        const dot = (dx * fwdX + dz * fwdZ) / Math.max(dist, 0.001);
+        const score = dot * 3.0 - dist * 0.14;
+        if (score > bestScore) {
+          bestScore = score;
+          best = f;
+        }
+      }
+      return best;
+    }
+
+    let best: FighterActor | null = null;
+    let bestScore = Infinity;
+    for (const f of this.fighters) {
+      if (f.id === player.id || f.team === player.team || f.state === 'ko') continue;
+      const distToMouse = Math.hypot(f.x - this.mouseWorldPoint.x, f.z - this.mouseWorldPoint.z);
+      const distToPlayer = Math.hypot(f.x - player.x, f.z - player.z);
+      const score = distToMouse * 0.72 + distToPlayer * 0.28;
+      if (score < bestScore) {
+        bestScore = score;
+        best = f;
+      }
+    }
+    return best;
+  }
+
+  private checkVictoryCondition(): void {
+    const alive = this.fighters.filter((f) => f.state !== 'ko');
+    const aliveTeams = new Set(alive.map((f) => f.team));
+    const player = this.fighters.find((f) => f.isPlayer);
+
+    if (aliveTeams.size <= 1) {
+      this.sampleReplayFrame();
+      this.matchEnded = true;
+      this.phase = 'gameover';
+      this.exitPointerLockSafe();
+      this.syncFirstPersonVisibility();
+
+      const champ = alive[0] ?? this.fighters[0];
+      const winningTeam = alive.length > 0 ? alive[0].team : -1;
+      const didPlayerWin = player ? winningTeam === player.team : false;
+      this.playerWon = this.playMode === 'spectate_live' ? null : didPlayerWin;
+
+      this.winnerFlagUrl = champ?.flagImageUrl || '';
+      this.winnerCountryCode = champ?.countryCode || 'US';
+      this.winnerUid = champ?.uid || '';
+      this.winnerEntranceSongTitle = champ?.entranceSongTitle || 'Arkan Arena Walkout';
+
+      if (this.config.mode === '2v2') {
+        this.winnerText =
+          this.playMode === 'spectate_live'
+            ? `TEAM ${winningTeam + 1} WINS`
+            : didPlayerWin
+              ? 'YOUR TEAM WINS'
+              : 'OPPONENT TEAM WINS';
+        this.winnerReason = `${champ?.name ?? 'Champions'} dominated the 2v2 ring brawl.`;
+      } else if (this.config.mode === 'ffa') {
+        this.winnerText =
+          didPlayerWin && this.playMode !== 'spectate_live'
+            ? 'CHAMPION OF THE ARENA'
+            : `${champ ? champ.name.toUpperCase() : 'RIVAL'} WINS FFA`;
+        this.winnerReason = 'Last martial artist standing out of 4 fighters.';
+      } else {
+        this.winnerText =
+          this.playMode === 'spectate_live'
+            ? `${champ?.name.toUpperCase() ?? 'CHAMPION'} WINS`
+            : didPlayerWin
+              ? 'VICTORY'
+              : 'KNOCKED OUT';
+        this.winnerReason = `${champ?.name ?? 'Champion'} (${champ?.countryCode ?? 'US'}) claimed the arena.`;
+      }
+
+      // Raise winner's flag on both arena poles & play winner's victory song!
+      if (champ) {
+        this.arenaBuild?.setFighterFlags([
+          {
+            countryCode: champ.countryCode,
+            fighterName: champ.name,
+            flagImageUrl: champ.flagImageUrl,
+          },
+          {
+            countryCode: champ.countryCode,
+            fighterName: `${champ.name} WINS`,
+            flagImageUrl: champ.flagImageUrl,
+          },
+        ]);
+        soundEngine.playEntranceMusic(champ.entranceSongUrl, champ.entranceSongTitle, 7000);
+      }
+
+      if (this.playMode === 'pvp' && this.pvpIsHost) {
+        multiplayerClient.sendMatchFinish(this.winnerText, this.winnerReason);
+      }
+
+      const participants: RecordedParticipant[] = this.fighters.map((f) => ({
+        id: f.id,
+        uid: f.uid,
+        name: f.name,
+        countryCode: f.countryCode,
+        characterId: f.characterId,
+        styleId: f.style,
+        team: f.team,
+        flagImageUrl: f.flagImageUrl,
+        entranceSongTitle: f.entranceSongTitle,
+      }));
+
+      this.emitHud();
+      this.callbacks.onMatchEnd({
+        playMode: this.playMode,
+        playerWon: didPlayerWin,
+        winnerText: this.winnerText,
+        winnerReason: this.winnerReason,
+        winnerName: champ?.name ?? 'Champion',
+        winnerCountry: champ?.countryCode ?? 'US',
+        winnerCharacter: champ?.characterId ?? 'middle_eastern',
+        winnerFlagUrl: champ?.flagImageUrl ?? '',
+        arena: this.config.arena,
+        mode: this.config.mode,
+        durationSec: Math.round(this.matchTime),
+        participants,
+        replayFrames: [...this.recordedFrames],
+        playerStats: {
+          kos: player?.kos ?? 0,
+          damageDealt: player?.damageDealt ?? 0,
+          headshotsLanded: player?.headshotsLanded ?? 0,
+          limbsBroken: player?.limbsBroken ?? 0,
+          faceStompFinishers: player?.faceStompFinishers ?? 0,
+          highestStreakDamage: player?.highestStreakDamage ?? 0,
+        },
+      });
+    }
+  }
+
+  private updateCamera(dt: number): void {
+    const player = this.fighters.find((f) => f.isPlayer);
+
+    if (
+      this.cameraMode === 'fps' &&
+      player &&
+      this.phase === 'playing' &&
+      (this.playMode === 'solo' || this.playMode === 'pvp')
+    ) {
+      let targetEyeY = 1.64 + player.jumpY;
+      let targetPitchOverride: number | null = null;
+      let targetRoll = 0;
+
+      if (player.state === 'downed' || player.state === 'ko') {
+        targetEyeY = 0.3;
+        targetPitchOverride = 0.42;
+        targetRoll = 0.14;
+      } else if (player.state === 'block') {
+        targetEyeY = 1.52;
+      } else if (player.state === 'jump_attack') {
+        targetPitchOverride = -0.35;
+      } else if (player.state === 'move' || player.state === 'run') {
+        const bobFreq = player.state === 'run' ? 13.0 : 8.4;
+        const bobAmp = player.state === 'run' ? 0.065 : 0.032;
+        targetEyeY += Math.abs(Math.sin(this.elapsedTime * bobFreq)) * bobAmp;
+      }
+
+      this.fpsEyeY = THREE.MathUtils.damp(this.fpsEyeY, targetEyeY, 14, dt);
+      this.fpsRoll = THREE.MathUtils.damp(this.fpsRoll, targetRoll, 10, dt);
+
+      const activePitch =
+        targetPitchOverride !== null
+          ? THREE.MathUtils.damp(this.fpsPitch, targetPitchOverride, 7, dt)
+          : this.fpsPitch;
+      if (targetPitchOverride !== null) {
+        this.fpsPitch = activePitch;
+      }
+
+      const shakeX = (Math.random() - 0.5) * this.shakeIntensity;
+      const shakeY = (Math.random() - 0.5) * this.shakeIntensity;
+
+      const fwdOffset = player.state === 'downed' || player.state === 'ko' ? -0.4 : 0.12;
+      this.camera.position.set(
+        player.x + Math.sin(player.rotY) * fwdOffset + shakeX,
+        this.fpsEyeY + shakeY,
+        player.z + Math.cos(player.rotY) * fwdOffset,
+      );
+
+      this.camera.rotation.set(this.fpsPitch, player.rotY + Math.PI, this.fpsRoll, 'YXZ');
+      return;
+    }
+
+    // Broadcast Spectator / Replay / Third-Person / Game Over camera
+    const active = this.fighters.filter((f) => f.state !== 'ko');
+    const list = active.length > 0 ? active : this.fighters;
+
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (const f of list) {
+      if (f.x < minX) minX = f.x;
+      if (f.x > maxX) maxX = f.x;
+      if (f.z < minZ) minZ = f.z;
+      if (f.z > maxZ) maxZ = f.z;
+    }
+
+    const cx = (minX + maxX) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const spread = Math.max(maxX - minX, maxZ - minZ, 4.2);
+
+    const desiredDist = THREE.MathUtils.clamp(6.8 + spread * 0.85, 8.8, 17.2);
+    const desiredHeight = THREE.MathUtils.clamp(4.4 + spread * 0.4, 5.0, 10.2);
+
+    if (this.playMode === 'spectate_live' || this.playMode === 'replay') {
+      const orbitAngle = this.elapsedTime * 0.22;
+      _vec3.set(
+        cx + Math.sin(orbitAngle) * desiredDist,
+        desiredHeight,
+        cz + Math.cos(orbitAngle) * desiredDist,
+      );
+    } else {
+      _vec3.set(cx, desiredHeight, cz + desiredDist);
+    }
+    _vec3B.set(cx, 1.15, cz);
+
+    const smooth = 1 - Math.exp(-5.5 * dt);
+    this.camPos.lerp(_vec3, smooth);
+    this.camLookAt.lerp(_vec3B, smooth);
+
+    const shakeX = (Math.random() - 0.5) * this.shakeIntensity;
+    const shakeY = (Math.random() - 0.5) * this.shakeIntensity;
+    this.camera.position.set(this.camPos.x + shakeX, this.camPos.y + shakeY, this.camPos.z);
+    this.camera.lookAt(this.camLookAt);
+  }
+
+  private spawnBurst(x: number, y: number, z: number, count: number, colorHex: number): void {
+    let spawned = 0;
+    for (let i = 0; i < MAX_PARTICLES && spawned < count; i++) {
+      const p = this.particles[i];
+      if (!p.active) {
+        p.active = true;
+        p.x = x;
+        p.y = y;
+        p.z = z;
+        const a = Math.random() * Math.PI * 2;
+        const spd = 2.2 + Math.random() * 5.2;
+        p.vx = Math.cos(a) * spd;
+        p.vy = 1.6 + Math.random() * 4.5;
+        p.vz = Math.sin(a) * spd;
+        p.life = 0;
+        p.maxLife = 0.28 + Math.random() * 0.28;
+        p.scale = 0.7 + Math.random() * 0.9;
+        p.colorHex = colorHex;
+        _color.setHex(colorHex);
+        this.particleMesh.setColorAt(i, _color);
+        spawned++;
+      }
+    }
+    if (this.particleMesh.instanceColor) {
+      this.particleMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private updateParticles(dt: number): void {
+    let dirty = false;
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      dirty = true;
+      p.life += dt;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        _dummy.position.set(0, -50, 0);
+        _dummy.scale.set(0, 0, 0);
+        _dummy.updateMatrix();
+        this.particleMesh.setMatrixAt(i, _dummy.matrix);
+        continue;
+      }
+      p.vy -= 14 * dt;
+      p.x += p.vx * dt;
+      p.y = Math.max(0.05, p.y + p.vy * dt);
+      p.z += p.vz * dt;
+      const frac = 1 - p.life / p.maxLife;
+      _dummy.position.set(p.x, p.y, p.z);
+      _dummy.rotation.set(p.life * 8, p.life * 6, 0);
+      _dummy.scale.setScalar(p.scale * frac);
+      _dummy.updateMatrix();
+      this.particleMesh.setMatrixAt(i, _dummy.matrix);
+    }
+    if (dirty) {
+      this.particleMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private spawnCallout(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    text: string,
+    color: string,
+    subtext?: string,
+  ): void {
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+
+    _projVec.set(worldX, worldY, worldZ).project(this.camera);
+    let screenX = (_projVec.x * 0.5 + 0.5) * w;
+    let screenY = (-_projVec.y * 0.5 + 0.5) * h;
+
+    if (_projVec.z > 1) {
+      screenX = w * 0.5;
+      screenY = h * 0.34;
+    }
+
+    screenX = THREE.MathUtils.clamp(screenX, 130, w - 130);
+    screenY = THREE.MathUtils.clamp(screenY, 110, h - 140);
+
+    this.callouts.push({
+      id: this.nextCalloutId++,
+      text,
+      subtext,
+      color,
+      screenX,
+      screenY,
+      createdAt: performance.now(),
+    });
+    if (this.callouts.length > 6) {
+      this.callouts.shift();
+    }
+  }
+
+  private emitHud(): void {
+    const player = this.fighters.find((f) => f.isPlayer);
+    const aimed = player ? this.findAimedEnemy(player) : null;
+
+    let captureBanner: MatchHUDState['captureBanner'] = null;
+    if (player && player.state === 'capturing') {
+      const other = this.fighters.find((f) => f.id === player.capturePartnerId);
+      captureBanner = {
+        role: 'capturer',
+        timeLeft: player.captureTimer,
+        limb: player.capturedPart ?? 'arm',
+        otherName: other?.name ?? 'Opponent',
+      };
+    } else if (player && player.state === 'captured') {
+      const other = this.fighters.find((f) => f.id === player.capturePartnerId);
+      captureBanner = {
+        role: 'captured',
+        timeLeft: player.captureTimer,
+        limb: player.capturedPart ?? 'arm',
+        otherName: other?.name ?? 'Opponent',
+      };
+    }
+
+    const hudFighters: FighterHUDState[] = this.fighters.map((f) => ({
+      id: f.id,
+      uid: f.uid,
+      characterId: f.characterId,
+      name: f.name,
+      origin: f.origin,
+      countryCode: f.countryCode,
+      flagImageUrl: f.flagImageUrl,
+      entranceSongUrl: f.entranceSongUrl,
+      entranceSongTitle: f.entranceSongTitle,
+      portraitUrl: f.portraitUrl,
+      isPlayer: f.isPlayer,
+      team: f.team,
+      hp: Math.ceil(f.hp),
+      maxHp: f.maxHp,
+      style: f.style,
+      state: f.state,
+      consecutiveHitsTaken: f.consecutiveHitsTaken,
+      headshotCount: f.headshotCount,
+      isRunning: f.isRunning,
+      isBlocking: f.isBlocking || f.state === 'block',
+      isDowned: f.state === 'downed',
+      isKO: f.state === 'ko',
+      captureTimer: f.captureTimer,
+      capturedPart: f.capturedPart,
+      kos: f.kos,
+      damageDealt: Math.round(f.damageDealt),
+      headshotsLanded: f.headshotsLanded,
+      limbsBroken: f.limbsBroken,
+    }));
+
+    const replayMaxT =
+      this.activeReplay?.replayFrames[this.activeReplay.replayFrames.length - 1]?.t ?? 0;
+
+    this.callbacks.onHudUpdate({
+      playMode: this.playMode,
+      fighters: hudFighters,
+      cameraMode: this.cameraMode,
+      pointerLocked: this.pointerLocked,
+      playerAimZone: this.playerAimZone,
+      aimScreenX: this.mouseScreen.x,
+      aimScreenY: this.mouseScreen.y,
+      lockedTargetName: aimed ? aimed.name : null,
+      lockedTargetDowned: aimed ? aimed.state === 'downed' : false,
+      matchTime: this.matchTime,
+      crowdHype: this.crowdHype,
+      captureBanner,
+      callouts: [...this.callouts],
+      winnerText: this.winnerText,
+      winnerReason: this.winnerReason,
+      winnerFlagUrl: this.winnerFlagUrl,
+      winnerCountryCode: this.winnerCountryCode,
+      winnerUid: this.winnerUid,
+      winnerEntranceSongTitle: this.winnerEntranceSongTitle,
+      playerWon: this.playerWon,
+      replayProgress:
+        this.playMode === 'replay'
+          ? {
+              currentTime: this.replayTime,
+              duration: replayMaxT,
+              paused: this.replayPaused,
+              speed: this.replaySpeed,
+            }
+          : undefined,
+    });
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.frameId);
+    clearTimeout(this.frameId);
+    this.exitPointerLockSafe();
+    this.unbindEvents();
+    soundEngine.stopEntranceMusic();
+
+    if (this.arenaBuild) {
+      this.arenaBuild.dispose();
+    }
+    this.fighters.forEach((f) => f.rig.dispose());
+    if (this.fpRig) {
+      this.camera.remove(this.fpRig.root);
+      this.fpRig.dispose();
+    }
+    this.particleMesh.geometry.dispose();
+    (this.particleMesh.material as THREE.Material).dispose();
+    this.aimRingMesh.geometry.dispose();
+    (this.aimRingMesh.material as THREE.Material).dispose();
+    this.shadowTexture.dispose();
+    this.envTexture.dispose();
+    this.renderer.dispose();
+    if (this.renderer.domElement.parentNode === this.container) {
+      this.container.removeChild(this.renderer.domElement);
+    }
+  }
+}

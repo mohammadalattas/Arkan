@@ -1,0 +1,478 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'mohammad.attas@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isSafeHttpsUrl(url) {
+      return url is string && url.size() >= 8 && url.size() <= 500 && url.matches('^https://.*');
+    }
+
+    function isOptionalHttpsUrl(url) {
+      return url is string && (url == '' || isSafeHttpsUrl(url));
+    }
+
+    function isOptionalTimestamp(val) {
+      return val == null || val is timestamp;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function existingSubDue(data) {
+      return ('subscriptionDueUsd' in data) ? data.subscriptionDueUsd : 0;
+    }
+
+    function existingSubStatus(data) {
+      return ('subscriptionStatus' in data) ? data.subscriptionStatus : 'clear';
+    }
+
+    function existingSubNote(data) {
+      return ('subscriptionPaymentNote' in data) ? data.subscriptionPaymentNote : '';
+    }
+
+    function isPlayerFrozen(uid) {
+      let p = get(/databases/$(database)/documents/players/$(uid)).data;
+      return ('subscriptionStatus' in p) && (
+        p.subscriptionStatus == 'frozen'
+        || (
+          p.subscriptionStatus == 'due'
+          && ('subscriptionDueUsd' in p) && p.subscriptionDueUsd > 0
+          && ('subscriptionDueAt' in p) && p.subscriptionDueAt is timestamp
+          && p.subscriptionDueAt < request.time
+        )
+      );
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+
+    function isValidPlayerProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'countryCode', 'countryName',
+          'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
+          'adSlotPriceUsd', 'flagImageUrl', 'flagStatus',
+          'entranceSongUrl', 'entranceSongTitle', 'songStatus',
+          'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'countryCode', 'countryName',
+          'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
+          'adSlotPriceUsd', 'flagImageUrl', 'flagStatus',
+          'entranceSongUrl', 'entranceSongTitle', 'songStatus',
+          'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid == uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && data.countryCode is string && data.countryCode.size() == 2 && data.countryCode.matches('^[A-Z]{2}$')
+        && data.countryName is string && data.countryName.size() >= 2 && data.countryName.size() <= 48
+        && data.points is number && data.points >= 0 && data.points <= 1000000
+        && data.wins is number && data.wins >= 0 && data.wins <= 100000
+        && data.losses is number && data.losses >= 0 && data.losses <= 100000
+        && data.kos is number && data.kos >= 0 && data.kos <= 500000
+        && data.limbsBroken is number && data.limbsBroken >= 0 && data.limbsBroken <= 500000
+        && data.headshotsLanded is number && data.headshotsLanded >= 0 && data.headshotsLanded <= 500000
+        && data.adSlotPriceUsd is number && data.adSlotPriceUsd >= 1 && data.adSlotPriceUsd <= 100000
+        && isOptionalHttpsUrl(data.flagImageUrl)
+        && data.flagStatus in ['active', 'flagged', 'removed']
+        && isOptionalHttpsUrl(data.entranceSongUrl)
+        && data.entranceSongTitle is string && data.entranceSongTitle.size() <= 60
+        && data.songStatus in ['active', 'flagged', 'removed']
+        && data.subscriptionDueUsd is number && data.subscriptionDueUsd >= 0 && data.subscriptionDueUsd <= 1000000
+        && isOptionalTimestamp(data.subscriptionDueAt)
+        && data.subscriptionStatus in ['clear', 'due', 'payment_sent', 'frozen']
+        && data.subscriptionPaymentNote is string && data.subscriptionPaymentNote.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPlayerPrivate(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.uid == uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && isOptionalHttpsUrl(data.photoURL)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSponsoredAd(data) {
+      return data.keys().hasAll([
+          'sponsorId', 'sponsorName', 'targetPlayerId', 'targetPlayerName',
+          'brandName', 'tagline', 'imageUrl', 'linkUrl', 'priceUsd', 'platformFeeUsd',
+          'paymentNote', 'status', 'confirmedAt', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'sponsorId', 'sponsorName', 'targetPlayerId', 'targetPlayerName',
+          'brandName', 'tagline', 'imageUrl', 'linkUrl', 'priceUsd', 'platformFeeUsd',
+          'paymentNote', 'status', 'confirmedAt', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.sponsorId)
+        && data.sponsorName is string && data.sponsorName.size() >= 1 && data.sponsorName.size() <= 48
+        && isValidId(data.targetPlayerId)
+        && data.targetPlayerName is string && data.targetPlayerName.size() >= 1 && data.targetPlayerName.size() <= 48
+        && data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 40
+        && data.tagline is string && data.tagline.size() <= 80
+        && isSafeHttpsUrl(data.imageUrl)
+        && isSafeHttpsUrl(data.linkUrl)
+        && data.priceUsd is number && data.priceUsd >= 1 && data.priceUsd <= 100000
+        && data.platformFeeUsd is number && data.platformFeeUsd >= 0.2 && data.platformFeeUsd <= 20000
+        && data.platformFeeUsd * 100 >= data.priceUsd * 20 - 1
+        && data.platformFeeUsd * 100 <= data.priceUsd * 20 + 1
+        && data.paymentNote is string && data.paymentNote.size() <= 120
+        && data.status in ['pending_player_approval', 'awaiting_payment', 'payment_sent', 'active', 'declined', 'reported', 'removed']
+        && isOptionalTimestamp(data.confirmedAt)
+        && isOptionalTimestamp(data.expiresAt)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecordedMatch(data) {
+      return data.keys().hasAll([
+          'createdByUid', 'arena', 'mode', 'isPvp',
+          'winnerName', 'winnerCountry', 'winnerCharacter', 'winnerFlagUrl',
+          'durationSec', 'participants', 'replayFrames', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'createdByUid', 'arena', 'mode', 'isPvp',
+          'winnerName', 'winnerCountry', 'winnerCharacter', 'winnerFlagUrl',
+          'durationSec', 'participants', 'replayFrames', 'createdAt'
+        ])
+        && isValidId(data.createdByUid)
+        && data.arena in ['street', 'ring', 'mall', 'beach']
+        && data.mode in ['1v1', '2v2', 'ffa']
+        && data.isPvp is bool
+        && data.winnerName is string && data.winnerName.size() >= 1 && data.winnerName.size() <= 48
+        && data.winnerCountry is string && data.winnerCountry.size() == 2 && data.winnerCountry.matches('^[A-Z]{2}$')
+        && data.winnerCharacter in ['asian', 'african', 'western', 'middle_eastern']
+        && isOptionalHttpsUrl(data.winnerFlagUrl)
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 3600
+        && data.participants is list && data.participants.size() >= 2 && data.participants.size() <= 4
+        && data.participants[0] is map
+        && data.replayFrames is list && data.replayFrames.size() >= 1 && data.replayFrames.size() <= 260
+        && data.replayFrames[0] is map
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReport(data) {
+      return data.keys().hasAll([
+          'targetType', 'targetId', 'targetOwnerName', 'previewUrl',
+          'reason', 'details', 'reporterUid', 'reporterName',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'targetType', 'targetId', 'targetOwnerName', 'previewUrl',
+          'reason', 'details', 'reporterUid', 'reporterName',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.targetType in ['ad', 'flag', 'song']
+        && isValidId(data.targetId)
+        && data.targetOwnerName is string && data.targetOwnerName.size() >= 1 && data.targetOwnerName.size() <= 60
+        && isOptionalHttpsUrl(data.previewUrl)
+        && data.reason in ['nudity', 'bad_language', 'other']
+        && data.details is string && data.details.size() <= 300
+        && isValidId(data.reporterUid)
+        && data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 48
+        && data.status in ['open', 'removed', 'kept']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Admins registry
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    // Public Champion Ranking & Fighter Profiles (Zero PII)
+    match /players/{uid} {
+      allow get: if isValidId(uid);
+      allow list: if request.query.limit <= 100;
+
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidPlayerProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().points == 0
+        && incoming().wins == 0
+        && incoming().losses == 0
+        && incoming().kos == 0
+        && incoming().limbsBroken == 0
+        && incoming().headshotsLanded == 0
+        && incoming().flagStatus == 'active'
+        && incoming().songStatus == 'active'
+        && incoming().subscriptionDueUsd == 0
+        && incoming().subscriptionDueAt == null
+        && incoming().subscriptionStatus == 'clear'
+        && incoming().subscriptionPaymentNote == '';
+
+      allow update: if isValidId(uid)
+        && isVerifiedUser()
+        && isValidPlayerProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Admin moderation & monthly subscription verification / freeze / unfreeze
+          isAdmin()
+          || (
+            // Owner one-time backfill of subscription fields on legacy docs
+            isOwner(uid)
+            && !('subscriptionStatus' in existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote', 'updatedAt'
+            ])
+            && incoming().subscriptionDueUsd == 0
+            && incoming().subscriptionDueAt == null
+            && incoming().subscriptionStatus == 'clear'
+            && incoming().subscriptionPaymentNote == ''
+          )
+          || (
+            // Owner updates profile/stats (blocked while frozen; cannot reduce subscription due or clear status)
+            isOwner(uid)
+            && existingSubStatus(existing()) != 'frozen'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'countryCode', 'countryName', 'adSlotPriceUsd',
+              'flagImageUrl', 'entranceSongUrl', 'entranceSongTitle',
+              'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
+              'updatedAt'
+            ])
+            && incoming().flagStatus == existing().flagStatus
+            && incoming().songStatus == existing().songStatus
+            && incoming().subscriptionDueUsd == existingSubDue(existing())
+            && incoming().subscriptionStatus == existingSubStatus(existing())
+            && incoming().subscriptionPaymentNote == existingSubNote(existing())
+            && incoming().points >= existing().points && incoming().points <= existing().points + 500
+            && incoming().wins >= existing().wins && incoming().wins <= existing().wins + 1
+            && incoming().losses >= existing().losses && incoming().losses <= existing().losses + 1
+            && incoming().kos >= existing().kos && incoming().kos <= existing().kos + 5
+            && incoming().limbsBroken >= existing().limbsBroken && incoming().limbsBroken <= existing().limbsBroken + 5
+            && incoming().headshotsLanded >= existing().headshotsLanded && incoming().headshotsLanded <= existing().headshotsLanded + 20
+          )
+          || (
+            // Owner accrues 20% platform subscription fee when confirming a sponsored ad
+            isOwner(uid)
+            && existingSubStatus(existing()) in ['clear', 'due', 'payment_sent']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'updatedAt'
+            ])
+            && incoming().subscriptionDueUsd > existingSubDue(existing())
+            && incoming().subscriptionDueUsd <= existingSubDue(existing()) + 20000
+            && incoming().subscriptionStatus == 'due'
+            && incoming().subscriptionDueAt is timestamp
+            && incoming().subscriptionDueAt >= request.time
+            && incoming().subscriptionDueAt <= request.time + duration.value(31, 'd')
+          )
+          || (
+            // Owner submits monthly 20% subscription payment (moves due/frozen -> payment_sent awaiting admin verification)
+            isOwner(uid)
+            && existingSubStatus(existing()) in ['due', 'frozen']
+            && existingSubDue(existing()) > 0
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'subscriptionStatus', 'subscriptionPaymentNote', 'updatedAt'
+            ])
+            && incoming().subscriptionStatus == 'payment_sent'
+            && incoming().subscriptionDueUsd == existingSubDue(existing())
+          )
+          || (
+            // Auto-freeze write when monthly subscription due date has passed without payment
+            isOwner(uid)
+            && existingSubStatus(existing()) == 'due'
+            && existingSubDue(existing()) > 0
+            && ('subscriptionDueAt' in existing())
+            && existing().subscriptionDueAt is timestamp
+            && existing().subscriptionDueAt < request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['subscriptionStatus', 'updatedAt'])
+            && incoming().subscriptionStatus == 'frozen'
+          )
+          || (
+            // Any verified user can flag an active custom flag or entrance song for admin review
+            incoming().diff(existing()).affectedKeys().hasOnly(['flagStatus', 'updatedAt'])
+            && existing().flagStatus == 'active'
+            && incoming().flagStatus == 'flagged'
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['songStatus', 'updatedAt'])
+            && existing().songStatus == 'active'
+            && incoming().songStatus == 'flagged'
+          )
+        );
+
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Isolated Player PII (Owner & Admin ONLY)
+    match /playersPrivate/{uid} {
+      allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidPlayerPrivate(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid)
+        && isOwner(uid)
+        && isValidPlayerPrivate(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'photoURL', 'updatedAt']);
+      allow delete: if isValidId(uid) && isAdmin();
+    }
+
+    // Sponsored Arena Ad Signs (1-Month Display + 20% Platform Fee)
+    match /sponsoredAds/{adId} {
+      allow get: if isValidId(adId) && (
+        resource.data.status == 'active'
+        || isAdmin()
+        || (isVerifiedUser() && (resource.data.sponsorId == request.auth.uid || resource.data.targetPlayerId == request.auth.uid))
+      );
+
+      allow list: if resource.data.status == 'active'
+        || isAdmin()
+        || (isVerifiedUser() && (resource.data.sponsorId == request.auth.uid || resource.data.targetPlayerId == request.auth.uid));
+
+      allow create: if isValidId(adId)
+        && isVerifiedUser()
+        && isValidSponsoredAd(incoming())
+        && incoming().sponsorId == request.auth.uid
+        && incoming().status == 'pending_player_approval'
+        && incoming().confirmedAt == null
+        && incoming().expiresAt == null
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/players/$(incoming().targetPlayerId))
+        && !isPlayerFrozen(incoming().targetPlayerId)
+        && incoming().priceUsd == get(/databases/$(database)/documents/players/$(incoming().targetPlayerId)).data.adSlotPriceUsd;
+
+      allow update: if isValidId(adId)
+        && isVerifiedUser()
+        && isValidSponsoredAd(incoming())
+        && incoming().sponsorId == existing().sponsorId
+        && incoming().targetPlayerId == existing().targetPlayerId
+        && incoming().priceUsd == existing().priceUsd
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Admin review: keep (active) or remove (removed)
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+          || (
+            // Step 2: Target player agrees or declines ad proposal (blocked if account frozen)
+            existing().targetPlayerId == request.auth.uid
+            && !isPlayerFrozen(existing().targetPlayerId)
+            && existing().status == 'pending_player_approval'
+            && incoming().status in ['awaiting_payment', 'declined']
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'platformFeeUsd', 'confirmedAt', 'expiresAt', 'updatedAt'])
+            && incoming().confirmedAt == null
+            && incoming().expiresAt == null
+          )
+          || (
+            // Step 3: Sponsor marks ad as paid
+            existing().sponsorId == request.auth.uid
+            && existing().status == 'awaiting_payment'
+            && incoming().status == 'payment_sent'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentNote', 'platformFeeUsd', 'confirmedAt', 'expiresAt', 'updatedAt'])
+            && incoming().confirmedAt == null
+            && incoming().expiresAt == null
+          )
+          || (
+            // Step 4: Target player confirms payment received -> Ad goes LIVE for exactly 1 month (30 days)
+            existing().targetPlayerId == request.auth.uid
+            && !isPlayerFrozen(existing().targetPlayerId)
+            && existing().status == 'payment_sent'
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'platformFeeUsd', 'confirmedAt', 'expiresAt', 'updatedAt'])
+            && incoming().confirmedAt == request.time
+            && incoming().expiresAt is timestamp
+            && incoming().expiresAt >= request.time + duration.value(29, 'd')
+            && incoming().expiresAt <= request.time + duration.value(31, 'd')
+          )
+          || (
+            // Step 5: Any verified user reports an active ad for admin review
+            existing().status == 'active'
+            && incoming().status == 'reported'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(adId) && isAdmin();
+    }
+
+    // Recorded Spectator Matches (Publicly watchable by spectators & players)
+    match /recordedMatches/{matchId} {
+      allow get: if isValidId(matchId);
+      allow list: if request.query.limit <= 60;
+
+      allow create: if isValidId(matchId)
+        && isVerifiedUser()
+        && isValidRecordedMatch(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if isValidId(matchId) && isAdmin();
+    }
+
+    // Content Moderation Reports (Nudity / Bad Language)
+    match /reports/{reportId} {
+      allow get: if isValidId(reportId) && (isAdmin() || (isVerifiedUser() && resource.data.reporterUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.reporterUid == request.auth.uid);
+
+      allow create: if isValidId(reportId)
+        && isVerifiedUser()
+        && isValidReport(incoming())
+        && incoming().reporterUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(reportId)
+        && isAdmin()
+        && isValidReport(incoming())
+        && incoming().reporterUid == existing().reporterUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+  }
+}

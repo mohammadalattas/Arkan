@@ -1,0 +1,410 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Public fighter profile, champion ranking stats, country, custom entrance song/flag, sponsorship ad price, and 20% monthly platform subscription status.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "countryCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 2,
+          "pattern": "^[A-Z]{2}$"
+        },
+        "countryName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 48
+        },
+        "points": {
+          "type": "number"
+        },
+        "wins": {
+          "type": "number"
+        },
+        "losses": {
+          "type": "number"
+        },
+        "kos": {
+          "type": "number"
+        },
+        "limbsBroken": {
+          "type": "number"
+        },
+        "headshotsLanded": {
+          "type": "number"
+        },
+        "adSlotPriceUsd": {
+          "type": "number"
+        },
+        "flagImageUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "flagStatus": {
+          "type": "string",
+          "enum": ["active", "flagged", "removed"]
+        },
+        "entranceSongUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "entranceSongTitle": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "songStatus": {
+          "type": "string",
+          "enum": ["active", "flagged", "removed"]
+        },
+        "subscriptionDueUsd": {
+          "type": "number"
+        },
+        "subscriptionDueAt": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        },
+        "subscriptionStatus": {
+          "type": "string",
+          "enum": ["clear", "due", "payment_sent", "frozen"]
+        },
+        "subscriptionPaymentNote": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "countryCode",
+        "countryName",
+        "points",
+        "wins",
+        "losses",
+        "kos",
+        "limbsBroken",
+        "headshotsLanded",
+        "adSlotPriceUsd",
+        "flagImageUrl",
+        "flagStatus",
+        "entranceSongUrl",
+        "entranceSongTitle",
+        "songStatus",
+        "subscriptionDueUsd",
+        "subscriptionDueAt",
+        "subscriptionStatus",
+        "subscriptionPaymentNote",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlayerPrivate": {
+      "title": "PlayerPrivate",
+      "description": "Isolated PII for authenticated player account.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "photoURL", "createdAt", "updatedAt"]
+    },
+    "SponsoredAd": {
+      "title": "SponsoredAd",
+      "description": "Arena sponsored billboard ad agreement displayed for 1 month after confirmation, with 20% platform subscription fee.",
+      "type": "object",
+      "properties": {
+        "sponsorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sponsorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "targetPlayerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetPlayerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "brandName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "tagline": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "imageUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 500
+        },
+        "linkUrl": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 500
+        },
+        "priceUsd": {
+          "type": "number"
+        },
+        "platformFeeUsd": {
+          "type": "number"
+        },
+        "paymentNote": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pending_player_approval",
+            "awaiting_payment",
+            "payment_sent",
+            "active",
+            "declined",
+            "reported",
+            "removed"
+          ]
+        },
+        "confirmedAt": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "sponsorId",
+        "sponsorName",
+        "targetPlayerId",
+        "targetPlayerName",
+        "brandName",
+        "tagline",
+        "imageUrl",
+        "linkUrl",
+        "priceUsd",
+        "platformFeeUsd",
+        "paymentNote",
+        "status",
+        "confirmedAt",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RecordedMatch": {
+      "title": "RecordedMatch",
+      "description": "Recorded 3D spectator replay of a completed ARKAN match.",
+      "type": "object",
+      "properties": {
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "arena": {
+          "type": "string",
+          "enum": ["street", "ring", "mall", "beach"]
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["1v1", "2v2", "ffa"]
+        },
+        "isPvp": {
+          "type": "boolean"
+        },
+        "winnerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "winnerCountry": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 2,
+          "pattern": "^[A-Z]{2}$"
+        },
+        "winnerCharacter": {
+          "type": "string",
+          "enum": ["asian", "african", "western", "middle_eastern"]
+        },
+        "winnerFlagUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "participants": {
+          "type": "array"
+        },
+        "replayFrames": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "createdByUid",
+        "arena",
+        "mode",
+        "isPvp",
+        "winnerName",
+        "winnerCountry",
+        "winnerCharacter",
+        "winnerFlagUrl",
+        "durationSec",
+        "participants",
+        "replayFrames",
+        "createdAt"
+      ]
+    },
+    "ContentReport": {
+      "title": "ContentReport",
+      "description": "User moderation report flagging an ad sign, player flag, or entrance song for nudity or bad language.",
+      "type": "object",
+      "properties": {
+        "targetType": {
+          "type": "string",
+          "enum": ["ad", "flag", "song"]
+        },
+        "targetId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetOwnerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "previewUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["nudity", "bad_language", "other"]
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "reporterUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reporterName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 48
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "removed", "kept"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "targetType",
+        "targetId",
+        "targetOwnerName",
+        "previewUrl",
+        "reason",
+        "details",
+        "reporterUid",
+        "reporterName",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/players/{uid}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Public fighter profiles, champion rankings, and 20% monthly subscription billing state."
+    },
+    "/playersPrivate/{uid}": {
+      "schema": { "$ref": "#/entities/PlayerPrivate" },
+      "description": "Private user account PII accessible only to the owner and admins."
+    },
+    "/sponsoredAds/{adId}": {
+      "schema": { "$ref": "#/entities/SponsoredAd" },
+      "description": "Sponsored arena ad sign agreements displayed for 1 month after confirmation."
+    },
+    "/recordedMatches/{matchId}": {
+      "schema": { "$ref": "#/entities/RecordedMatch" },
+      "description": "Recorded spectator match replays viewable by all players and spectators."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ContentReport" },
+      "description": "Moderation reports reviewed by admins for nudity or bad language."
+    }
+  }
+}

@@ -1,0 +1,335 @@
+import React, { useState } from 'react';
+import { X, User, Flag, Music, DollarSign, Save, Volume2, Square, ShieldAlert } from 'lucide-react';
+import {
+  COUNTRIES,
+  ENTRANCE_ANTHEM_PRESETS,
+  PlayerProfile,
+} from '../game/types';
+import { soundEngine } from '../game/audio';
+import { isSafeHttpsUrl, updatePlayerProfile } from '../services/firestoreService';
+
+interface ProfileModalProps {
+  profile: PlayerProfile;
+  onProfileUpdated: (profile: PlayerProfile) => void;
+  onNotify: (msg: string) => void;
+  onClose: () => void;
+}
+
+export const ProfileModal: React.FC<ProfileModalProps> = ({
+  profile,
+  onProfileUpdated,
+  onNotify,
+  onClose,
+}) => {
+  const [displayName, setDisplayName] = useState(profile.displayName);
+  const [countryCode, setCountryCode] = useState(profile.countryCode || 'US');
+  const [adSlotPriceUsd, setAdSlotPriceUsd] = useState(String(profile.adSlotPriceUsd || 50));
+  const [flagImageUrl, setFlagImageUrl] = useState(profile.flagImageUrl || '');
+  const [entranceSongUrl, setEntranceSongUrl] = useState(profile.entranceSongUrl || '');
+  const [entranceSongTitle, setEntranceSongTitle] = useState(
+    profile.entranceSongTitle || 'Arkan Arena Walkout',
+  );
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [previewPlaying, setPreviewPlaying] = useState(false);
+
+  const handlePreviewAudio = () => {
+    if (previewPlaying) {
+      soundEngine.stopEntranceMusic();
+      setPreviewPlaying(false);
+      return;
+    }
+    setPreviewPlaying(true);
+    soundEngine.playEntranceMusic(
+      isSafeHttpsUrl(entranceSongUrl) ? entranceSongUrl : '',
+      entranceSongTitle,
+      6500,
+    );
+    window.setTimeout(() => setPreviewPlaying(false), 6600);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    if (flagImageUrl.trim() && !isSafeHttpsUrl(flagImageUrl)) {
+      setError('Custom flag picture URL must start with https://');
+      return;
+    }
+    if (entranceSongUrl.trim() && !isSafeHttpsUrl(entranceSongUrl)) {
+      setError('Custom entrance song URL must start with https://');
+      return;
+    }
+
+    const numericPrice = Math.round(Number(adSlotPriceUsd));
+    if (!Number.isFinite(numericPrice) || numericPrice < 1 || numericPrice > 100000) {
+      setError('Ad slot price must be between $1 and $100,000 USD.');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const updated = await updatePlayerProfile(profile.uid, {
+        displayName,
+        countryCode,
+        adSlotPriceUsd: numericPrice,
+        flagImageUrl,
+        entranceSongUrl,
+        entranceSongTitle,
+      });
+      soundEngine.stopEntranceMusic();
+      onProfileUpdated(updated);
+      onNotify('Fighter profile, country, flag & entrance song saved!');
+      onClose();
+    } catch {
+      setError('Could not save profile changes. Please try again.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
+      <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-white/14 bg-[#11151C] shadow-2xl">
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+          <div className="flex items-center gap-3">
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400">
+              <User className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="font-display text-2xl font-bold tracking-wide text-white">
+                Fighter Profile, Flag &amp; Entrance Song
+              </h2>
+              <p className="text-xs text-slate-400">
+                Customize your country, sponsor ad price, 3D arena flag banner, and walkout/victory anthem
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundEngine.stopEntranceMusic();
+              onClose();
+            }}
+            aria-label="Close profile"
+            className="rounded-lg bg-[#1A202C] p-2 text-slate-300 hover:bg-[#252D3D] cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Form */}
+        <form onSubmit={handleSave} className="flex-1 space-y-4 overflow-y-auto p-5">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">
+                Fighter Name
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={40}
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-medium text-slate-300">
+                Country (Shown on Champion Board)
+              </label>
+              <select
+                value={countryCode}
+                onChange={(e) => setCountryCode(e.target.value)}
+                className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+              >
+                {COUNTRIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.flag} {c.name} ({c.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Ad Price */}
+          <div className="rounded-xl border border-white/10 bg-[#151A24] p-4">
+            <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400">
+              <DollarSign className="h-4 w-4" />
+              Your Sponsored Arena Ad Price (USD)
+            </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Sponsors must pay this exact price to your account before you confirm and show their sign on 3D arena billboards.
+            </p>
+            <input
+              type="number"
+              min={1}
+              max={100000}
+              required
+              value={adSlotPriceUsd}
+              onChange={(e) => setAdSlotPriceUsd(e.target.value)}
+              className="mt-2.5 w-40 rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 font-mono-nums text-sm font-bold text-emerald-400 focus:border-amber-400 focus:outline-none"
+            />
+          </div>
+
+          {/* Custom Flag Picture */}
+          <div className="rounded-xl border border-white/10 bg-[#151A24] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-400">
+                <Flag className="h-4 w-4" />
+                Custom Flag Picture (Entrance &amp; Victory 3D Flagpole)
+              </div>
+              {profile.flagStatus !== 'active' && (
+                <span className="inline-flex items-center gap-1 rounded bg-red-500/20 px-2 py-0.5 text-[10px] font-semibold text-red-300">
+                  <ShieldAlert className="h-3 w-3" />
+                  {profile.flagStatus === 'flagged' ? 'Under Admin Review' : 'Removed by Admin'}
+                </span>
+              )}
+            </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              Paste an https:// image link for your personal or country flag banner. Must not contain nudity or bad language (other users can report).
+            </p>
+            <input
+              type="url"
+              value={flagImageUrl}
+              onChange={(e) => setFlagImageUrl(e.target.value)}
+              placeholder="https://example.com/my-flag.png (optional)"
+              className="mt-2.5 w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+            />
+            {isSafeHttpsUrl(flagImageUrl) && (
+              <div className="mt-2.5 flex items-center gap-3">
+                <img
+                  src={flagImageUrl}
+                  alt="Custom flag preview"
+                  referrerPolicy="no-referrer"
+                  className="h-14 w-24 rounded-md border border-white/15 object-cover bg-[#0E1117]"
+                />
+                <span className="text-[11px] text-slate-400">
+                  Displayed on your corner flagpole when you enter or win!
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Entrance Audio Song */}
+          <div className="rounded-xl border border-white/10 bg-[#151A24] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-sky-400">
+                <Music className="h-4 w-4" />
+                Entrance &amp; Victory Audio Song
+              </div>
+              {profile.songStatus !== 'active' && (
+                <span className="inline-flex items-center gap-1 rounded bg-red-500/20 px-2 py-0.5 text-[10px] font-semibold text-red-300">
+                  <ShieldAlert className="h-3 w-3" />
+                  {profile.songStatus === 'flagged' ? 'Under Admin Review' : 'Removed by Admin'}
+                </span>
+              )}
+            </div>
+
+            <div>
+              <label className="mb-1 block text-[11px] text-slate-400">
+                Built-In Martial Arts Walkout Anthem Preset
+              </label>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {ENTRANCE_ANTHEM_PRESETS.map((preset) => {
+                  const active = entranceSongTitle === preset.title && !entranceSongUrl;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setEntranceSongTitle(preset.title);
+                        setEntranceSongUrl('');
+                      }}
+                      className={`rounded-lg border px-2.5 py-2 text-left text-xs cursor-pointer ${
+                        active
+                          ? 'border-sky-400 bg-sky-500/15 text-white'
+                          : 'border-white/10 bg-[#0E1117] text-slate-300 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="font-semibold">{preset.title}</div>
+                      <div className="text-[10px] text-slate-400">{preset.vibe}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">
+                  Song Display Title
+                </label>
+                <input
+                  type="text"
+                  maxLength={60}
+                  value={entranceSongTitle}
+                  onChange={(e) => setEntranceSongTitle(e.target.value)}
+                  className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-slate-400">
+                  Custom Audio File URL (https:// .mp3 / .ogg)
+                </label>
+                <input
+                  type="url"
+                  value={entranceSongUrl}
+                  onChange={(e) => setEntranceSongUrl(e.target.value)}
+                  placeholder="https://example.com/walkout.mp3 (optional)"
+                  className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={handlePreviewAudio}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+            >
+              {previewPlaying ? (
+                <>
+                  <Square className="h-3.5 w-3.5" /> Stop Preview
+                </>
+              ) : (
+                <>
+                  <Volume2 className="h-3.5 w-3.5" /> Test Entrance Audio
+                </>
+              )}
+            </button>
+          </div>
+
+          {error && (
+            <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+              {error}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.stopEntranceMusic();
+                onClose();
+              }}
+              className="rounded-lg border border-white/12 bg-[#1A202C] px-4 py-2 text-xs font-medium text-slate-300 hover:bg-[#252D3D] cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {saving ? 'Saving…' : 'Save Fighter Profile'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "ARKAN — 3D Martial Arts Arena",
+  "description": "3D martial arts fighting game featuring four international fighters, four switchable combat styles, limb capture-and-break mechanics, four arenas with cheering crowds, and 1v1, 2v2, and 4-player free-for-all modes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
