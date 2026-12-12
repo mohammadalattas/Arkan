@@ -620,6 +620,71 @@ export interface ContentReport {
   updatedAt?: unknown;
 }
 
+export interface AdminEmailEntry {
+  email: string;
+  addedByEmail: string;
+  addedByUid: string;
+  note: string;
+  createdAt?: unknown;
+}
+
+export type PayPalCurrency = 'USD' | 'EUR' | 'GBP' | 'CAD' | 'AUD';
+export type PayPalMode = 'sandbox' | 'live';
+
+export interface PayPalSettings {
+  enabled: boolean;
+  mode: PayPalMode;
+  merchantEmail: string;
+  paypalMeHandle: string;
+  clientId: string;
+  currency: PayPalCurrency;
+  instructions: string;
+  updatedByEmail: string;
+  updatedAt?: unknown;
+}
+
+export const DEFAULT_PAYPAL_SETTINGS: PayPalSettings = {
+  enabled: false,
+  mode: 'live',
+  merchantEmail: '',
+  paypalMeHandle: '',
+  clientId: '',
+  currency: 'USD',
+  instructions:
+    'Send your 20% monthly platform fee via PayPal, then paste your PayPal Transaction ID below for Admin confirmation.',
+  updatedByEmail: '',
+};
+
+export function buildPayPalCheckoutUrl(
+  settings: PayPalSettings,
+  amount: number,
+  fighterName?: string,
+): string | null {
+  if (!settings.enabled || !Number.isFinite(amount) || amount <= 0) return null;
+  const formattedAmount = amount.toFixed(2);
+  const handle = settings.paypalMeHandle.trim().replace(/^@/, '').replace(/^\/+|\/+$/g, '');
+  if (handle && /^[a-zA-Z0-9._-]+$/.test(handle)) {
+    return `https://www.paypal.me/${encodeURIComponent(handle)}/${formattedAmount}${settings.currency}`;
+  }
+  const email = settings.merchantEmail.trim();
+  if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    const host = settings.mode === 'sandbox' ? 'www.sandbox.paypal.com' : 'www.paypal.com';
+    const itemName = fighterName
+      ? `ARKAN 20% Monthly Subscription - ${fighterName.slice(0, 32)}`
+      : 'ARKAN 20% Monthly Platform Subscription';
+    const params = new URLSearchParams({
+      cmd: '_xclick',
+      business: email,
+      item_name: itemName,
+      amount: formattedAmount,
+      currency_code: settings.currency,
+      no_shipping: '1',
+    });
+    return `https://${host}/cgi-bin/webscr?${params.toString()}`;
+  }
+  return null;
+}
+
 // --- Real-Time Multiplayer Room Types ---
 
 export interface RoomSeat {

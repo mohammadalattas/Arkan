@@ -52,6 +52,7 @@ import {
   SponsoredAd,
 } from './game/types';
 import {
+  checkUserIsAdmin,
   ensurePlayerProfile,
   fetchActiveAds,
   recordPlayerMatchStats,
@@ -104,6 +105,7 @@ function ArkanAppInner() {
 
   // Auth & Cloud Profile
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
   const profileRef = useRef<PlayerProfile | null>(null);
   profileRef.current = profile;
@@ -233,6 +235,11 @@ function ArkanAppInner() {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
+        // Immediate check for root owner, then verify dynamic /adminEmails registry
+        setIsAdmin(isAdminUser(user));
+        checkUserIsAdmin(user)
+          .then((adminOk) => setIsAdmin(adminOk))
+          .catch(() => {});
         try {
           const p = await ensurePlayerProfile(user);
           setProfile(p);
@@ -240,6 +247,7 @@ function ArkanAppInner() {
           notify('Signed in, but could not load fighter profile.');
         }
       } else {
+        setIsAdmin(false);
         setProfile(null);
       }
     });
@@ -620,7 +628,6 @@ function ArkanAppInner() {
     engineRef.current?.triggerTouchAction(action);
   }, []);
 
-  const isAdmin = isAdminUser(firebaseUser);
   const isAccountFrozen = isPlayerAccountFrozen(profile);
   const subscriptionDueUsd = profile?.subscriptionDueUsd ?? 0;
   const glbCount = Object.keys(glbMeta).length;
@@ -867,9 +874,11 @@ function ArkanAppInner() {
         />
       )}
 
-      {/* Admin Moderation & Monthly Subscription Desk */}
+      {/* Admin Moderation, Monthly Billing, PayPal Setup & Admin Team Desk */}
       {showAdmin && isAdmin && (
         <AdminModerationModal
+          currentUserEmail={firebaseUser?.email ?? ''}
+          currentUserUid={firebaseUser?.uid ?? ''}
           onModerationChanged={() => {
             refreshActiveAds();
             refreshCurrentProfile();

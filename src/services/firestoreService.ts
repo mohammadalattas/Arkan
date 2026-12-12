@@ -1,6 +1,7 @@
 import {
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -14,14 +15,19 @@ import {
   where,
 } from 'firebase/firestore';
 import { User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { ADMIN_EMAIL, db, handleFirestoreError, OperationType } from '../firebase';
 import {
   AD_DISPLAY_MS,
+  AdminEmailEntry,
   calculatePlatformFeeUsd,
   ContentReport,
+  DEFAULT_PAYPAL_SETTINGS,
   getCountryOption,
   isAdExpired,
   isPlayerAccountFrozen,
+  PayPalCurrency,
+  PayPalMode,
+  PayPalSettings,
   PlayerProfile,
   RecordedMatch,
   ReportReason,
@@ -640,5 +646,205 @@ export async function adminResolveReport(
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `reports/${report.id}`);
+  }
+}
+
+// --- Dynamic Admin Team Management (By Verified Email) ---
+
+const ADMIN_EMAIL_PATTERN = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+
+export function normalizeAdminEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+export function isValidAdminEmailAddress(email: string): boolean {
+  const normalized = normalizeAdminEmail(email);
+  return normalized.length >= 5 && normalized.length <= 160 && ADMIN_EMAIL_PATTERN.test(normalized);
+}
+
+export async function checkUserIsAdmin(user: User | null): Promise<boolean> {
+  if (!user || !user.emailVerified || !user.email) return false;
+  const normalized = normalizeAdminEmail(user.email);
+  if (normalized === ADMIN_EMAIL.toLowerCase()) return true;
+
+  try {
+    const emailSnap = await getDoc(doc(db, 'adminEmails', normalized));
+    if (emailSnap.exists()) return true;
+  } catch {
+    // Fall through to UID admin registry check
+  }
+
+  try {
+    const uidSnap = await getDoc(doc(db, 'admins', user.uid));
+    return uidSnap.exists();
+  } catch {
+    return false;
+  }
+}
+
+export async function fetchAdminEmails(): Promise<AdminEmailEntry[]> {
+  try {
+    const q = query(collection(db, 'adminEmails'), orderBy('createdAt', 'desc'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const raw = d.data() as Partial<AdminEmailEntry>;
+      return {
+        email: raw.email || d.id,
+        addedByEmail: raw.addedByEmail || ADMIN_EMAIL,
+        addedByUid: raw.addedByUid || '',
+        note: raw.note || '',
+        createdAt: raw.createdAt,
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'adminEmails');
+  }
+}
+
+export async function addAdminByEmail(params: {
+  email: string;
+  note: string;
+  actorEmail: string;
+  actorUid: string;
+}): Promise<AdminEmailEntry> {
+  const normalized = normalizeAdminEmail(params.email);
+  if (!isValidAdminEmailAddress(normalized)) {
+    throw new Error('Enter a valid email address (e.g., teammate@gmail.com).');
+  }
+  if (normalized === ADMIN_EMAIL.toLowerCase()) {
+    throw new Error('This email is already the primary owner admin.');
+  }
+
+  const safeNote = params.note.trim().slice(0, 100);
+  const safeActorEmail = normalizeAdminEmail(params.actorEmail || ADMIN_EMAIL).slice(0, 160);
+  const payload = {
+    email: normalized,
+    addedByEmail: safeActorEmail,
+    addedByUid: params.actorUid,
+    note: safeNote,
+    createdAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'adminEmails', normalized), payload);
+    return {
+      email: normalized,
+      addedByEmail: safeActorEmail,
+      addedByUid: params.actorUid,
+      note: safeNote,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `adminEmails/${normalized}`);
+  }
+}
+
+export async function removeAdminByEmail(email: string): Promise<void> {
+  const normalized = normalizeAdminEmail(email);
+  if (normalized === ADMIN_EMAIL.toLowerCase()) {
+    throw new Error('The primary owner admin cannot be removed.');
+  }
+  try {
+    await deleteDoc(doc(db, 'adminEmails', normalized));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `adminEmails/${normalized}`);
+  }
+}
+
+// --- Admin-Managed PayPal Platform Billing Settings ---
+
+const VALID_PAYPAL_CURRENCIES: PayPalCurrency[] = ['USD', 'EUR', 'GBP', 'CAD', 'AUD'];
+const VALID_PAYPAL_MODES: PayPalMode[] = ['sandbox', 'live'];
+
+export async function fetchPayPalSettings(): Promise<PayPalSettings> {
+  try {
+    const snap = await getDoc(doc(db, 'platformSettings', 'paypal'));
+    if (!snap.exists()) {
+      return { ...DEFAULT_PAYPAL_SETTINGS };
+    }
+    const raw = snap.data() as Partial<PayPalSettings>;
+    return {
+      enabled: Boolean(raw.enabled),
+      mode: VALID_PAYPAL_MODES.includes(raw.mode as PayPalMode) ? (raw.mode as PayPalMode) : 'live',
+      merchantEmail: typeof raw.merchantEmail === 'string' ? raw.merchantEmail : '',
+      paypalMeHandle: typeof raw.paypalMeHandle === 'string' ? raw.paypalMeHandle : '',
+      clientId: typeof raw.clientId === 'string' ? raw.clientId : '',
+      currency: VALID_PAYPAL_CURRENCIES.includes(raw.currency as PayPalCurrency)
+        ? (raw.currency as PayPalCurrency)
+        : 'USD',
+      instructions:
+        typeof raw.instructions === 'string'
+          ? raw.instructions
+          : DEFAULT_PAYPAL_SETTINGS.instructions,
+      updatedByEmail: typeof raw.updatedByEmail === 'string' ? raw.updatedByEmail : '',
+      updatedAt: raw.updatedAt,
+    };
+  } catch {
+    return { ...DEFAULT_PAYPAL_SETTINGS };
+  }
+}
+
+export async function savePayPalSettings(params: {
+  enabled: boolean;
+  mode: PayPalMode;
+  merchantEmail: string;
+  paypalMeHandle: string;
+  clientId: string;
+  currency: PayPalCurrency;
+  instructions: string;
+  updatedByEmail: string;
+}): Promise<PayPalSettings> {
+  const merchantEmail = params.merchantEmail.trim().toLowerCase().slice(0, 160);
+  const paypalMeHandle = params.paypalMeHandle
+    .trim()
+    .replace(/^https?:\/\/(www\.)?paypal\.me\//i, '')
+    .replace(/^@/, '')
+    .replace(/\/.*$/, '')
+    .slice(0, 60);
+  const clientId = params.clientId.trim().slice(0, 160);
+  const instructions = params.instructions.trim().slice(0, 240);
+  const mode: PayPalMode = VALID_PAYPAL_MODES.includes(params.mode) ? params.mode : 'live';
+  const currency: PayPalCurrency = VALID_PAYPAL_CURRENCIES.includes(params.currency)
+    ? params.currency
+    : 'USD';
+
+  if (merchantEmail && !isValidAdminEmailAddress(merchantEmail)) {
+    throw new Error('Enter a valid PayPal receiving email address.');
+  }
+  if (paypalMeHandle && !/^[a-zA-Z0-9._-]+$/.test(paypalMeHandle)) {
+    throw new Error('PayPal.me handle can only contain letters, numbers, dots, underscores, or hyphens.');
+  }
+  if (clientId && !/^[a-zA-Z0-9_-]+$/.test(clientId)) {
+    throw new Error('PayPal Client ID contains invalid characters.');
+  }
+  if (params.enabled && !merchantEmail && !paypalMeHandle) {
+    throw new Error('Enter either a PayPal.me handle or a PayPal Business email before enabling PayPal.');
+  }
+
+  const updatedByEmail = normalizeAdminEmail(params.updatedByEmail || ADMIN_EMAIL).slice(0, 160);
+
+  try {
+    await setDoc(doc(db, 'platformSettings', 'paypal'), {
+      enabled: Boolean(params.enabled),
+      mode,
+      merchantEmail,
+      paypalMeHandle,
+      clientId,
+      currency,
+      instructions,
+      updatedByEmail,
+      updatedAt: serverTimestamp(),
+    });
+    return {
+      enabled: Boolean(params.enabled),
+      mode,
+      merchantEmail,
+      paypalMeHandle,
+      clientId,
+      currency,
+      instructions,
+      updatedByEmail,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'platformSettings/paypal');
   }
 }

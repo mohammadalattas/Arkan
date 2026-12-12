@@ -12,12 +12,16 @@ import {
   CalendarClock,
   ShieldAlert,
   CreditCard,
+  Wallet,
 } from 'lucide-react';
 import {
+  buildPayPalCheckoutUrl,
   calculatePlatformFeeUsd,
+  DEFAULT_PAYPAL_SETTINGS,
   getAdRemainingDays,
   isAdExpired,
   isPlayerAccountFrozen,
+  PayPalSettings,
   PlayerProfile,
   SponsoredAd,
   timestampToMillis,
@@ -26,6 +30,7 @@ import {
   createAdProposal,
   fetchActiveAds,
   fetchChampionRankings,
+  fetchPayPalSettings,
   fetchUserAds,
   isSafeHttpsUrl,
   playerConfirmAdPayment,
@@ -117,6 +122,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
   const [paymentNotes, setPaymentNotes] = useState<Record<string, string>>({});
   const [subPayNote, setSubPayNote] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [paypalSettings, setPaypalSettings] = useState<PayPalSettings>(DEFAULT_PAYPAL_SETTINGS);
 
   const isFrozen = isPlayerAccountFrozen(currentProfile);
 
@@ -134,9 +140,13 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
         setTargetUid(firstOther.uid);
       }
       if (currentProfile) {
-        const mine = await fetchUserAds(currentProfile.uid);
+        const [mine, ppCfg] = await Promise.all([
+          fetchUserAds(currentProfile.uid),
+          fetchPayPalSettings(),
+        ]);
         setIncoming(mine.incoming);
         setOutgoing(mine.outgoing);
+        setPaypalSettings(ppCfg);
       }
     } catch {
       onNotify('Could not load sponsor billboard data.');
@@ -896,29 +906,75 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
 
                     {currentProfile.subscriptionDueUsd > 0 &&
                       (currentProfile.subscriptionStatus === 'due' ||
-                        currentProfile.subscriptionStatus === 'frozen') && (
-                        <form
-                          onSubmit={handlePayMonthlySubscription}
-                          className="mt-4 flex flex-wrap items-center gap-2.5 border-t border-white/10 pt-4"
-                        >
-                          <input
-                            type="text"
-                            maxLength={120}
-                            value={subPayNote}
-                            onChange={(e) => setSubPayNote(e.target.value)}
-                            placeholder="Payment transfer reference / receipt note"
-                            className="flex-1 min-w-[220px] rounded-lg border border-white/15 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
-                          />
-                          <button
-                            type="submit"
-                            disabled={busyId === 'sub_pay'}
-                            className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
-                          >
-                            <DollarSign className="h-4 w-4" />
-                            Pay Monthly Subscription (${currentProfile.subscriptionDueUsd.toFixed(2)})
-                          </button>
-                        </form>
-                      )}
+                        currentProfile.subscriptionStatus === 'frozen') && (() => {
+                        const paypalCheckoutUrl = buildPayPalCheckoutUrl(
+                          paypalSettings,
+                          currentProfile.subscriptionDueUsd,
+                          currentProfile.displayName,
+                        );
+                        return (
+                          <div className="mt-4 space-y-3 border-t border-white/10 pt-4">
+                            {paypalCheckoutUrl && (
+                              <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-400/35 bg-[#0070BA]/15 p-3.5">
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-white">
+                                    <Wallet className="h-4 w-4 text-sky-300" />
+                                    Step 1: Pay via PayPal ({paypalSettings.currency})
+                                    {paypalSettings.mode === 'sandbox' && (
+                                      <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300">
+                                        Sandbox Test
+                                      </span>
+                                    )}
+                                  </div>
+                                  {paypalSettings.instructions && (
+                                    <p className="mt-1 text-[11px] text-slate-300">
+                                      {paypalSettings.instructions}
+                                    </p>
+                                  )}
+                                </div>
+                                <a
+                                  href={paypalCheckoutUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#0070BA] px-4 py-2 text-xs font-bold text-white hover:bg-[#005EA6]"
+                                >
+                                  <Wallet className="h-3.5 w-3.5" />
+                                  Pay ${currentProfile.subscriptionDueUsd.toFixed(2)} with PayPal
+                                  <ExternalLink className="h-3.5 w-3.5" />
+                                </a>
+                              </div>
+                            )}
+
+                            <form
+                              onSubmit={handlePayMonthlySubscription}
+                              className="flex flex-wrap items-center gap-2.5"
+                            >
+                              <input
+                                type="text"
+                                maxLength={120}
+                                value={subPayNote}
+                                onChange={(e) => setSubPayNote(e.target.value)}
+                                placeholder={
+                                  paypalCheckoutUrl
+                                    ? 'Step 2: Paste your PayPal Transaction ID / receipt note'
+                                    : 'Payment transfer reference / receipt note'
+                                }
+                                className="flex-1 min-w-[220px] rounded-lg border border-white/15 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                              />
+                              <button
+                                type="submit"
+                                disabled={busyId === 'sub_pay'}
+                                className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                              >
+                                <DollarSign className="h-4 w-4" />
+                                {paypalCheckoutUrl
+                                  ? 'Confirm PayPal Sent'
+                                  : `Pay Monthly Subscription ($${currentProfile.subscriptionDueUsd.toFixed(2)})`}
+                              </button>
+                            </form>
+                          </div>
+                        );
+                      })()}
 
                     {currentProfile.subscriptionStatus === 'payment_sent' && (
                       <div className="mt-3 rounded-lg border border-purple-400/30 bg-[#0E1117] px-3.5 py-2 text-xs text-purple-200">

@@ -15,19 +15,38 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function hasVerifiedEmail() {
+      return isVerifiedUser()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() >= 5
+        && request.auth.token.email.size() <= 160;
+    }
+
     function isOwner(uid) {
       return isVerifiedUser() && request.auth.uid == uid;
     }
 
     function isAdmin() {
       return isVerifiedUser() && (
-        request.auth.token.email == 'mohammad.attas@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        (hasVerifiedEmail() && request.auth.token.email.lower() == 'mohammad.attas@gmail.com')
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        || (
+          hasVerifiedEmail()
+          && exists(/databases/$(database)/documents/adminEmails/$(request.auth.token.email.lower()))
+        )
       );
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailId(id) {
+      return id is string
+        && id.size() >= 5
+        && id.size() <= 160
+        && id.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
     }
 
     function isSafeHttpsUrl(url) {
@@ -76,6 +95,38 @@ service cloud.firestore {
     }
 
     // --- Validation Blueprints (Anti-Update-Gap) ---
+
+    function isValidAdminEmail(data, emailId) {
+      return data.keys().hasAll(['email', 'addedByEmail', 'addedByUid', 'note', 'createdAt'])
+        && data.keys().hasOnly(['email', 'addedByEmail', 'addedByUid', 'note', 'createdAt'])
+        && data.email == emailId
+        && isValidEmailId(data.email)
+        && data.addedByEmail is string && data.addedByEmail.size() >= 5 && data.addedByEmail.size() <= 160
+        && data.addedByUid == request.auth.uid
+        && isValidId(data.addedByUid)
+        && data.note is string && data.note.size() <= 100
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPayPalSettings(data) {
+      return data.keys().hasAll([
+          'enabled', 'mode', 'merchantEmail', 'paypalMeHandle',
+          'clientId', 'currency', 'instructions', 'updatedByEmail', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'enabled', 'mode', 'merchantEmail', 'paypalMeHandle',
+          'clientId', 'currency', 'instructions', 'updatedByEmail', 'updatedAt'
+        ])
+        && data.enabled is bool
+        && data.mode in ['sandbox', 'live']
+        && data.merchantEmail is string && data.merchantEmail.size() <= 160
+        && data.paypalMeHandle is string && data.paypalMeHandle.size() <= 60 && data.paypalMeHandle.matches('^[a-zA-Z0-9._\\-]*$')
+        && data.clientId is string && data.clientId.size() <= 160 && data.clientId.matches('^[a-zA-Z0-9_\\-]*$')
+        && data.currency in ['USD', 'EUR', 'GBP', 'CAD', 'AUD']
+        && data.instructions is string && data.instructions.size() <= 240
+        && data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 160
+        && data.updatedAt is timestamp;
+    }
 
     function isValidPlayerProfile(data, uid) {
       return data.keys().hasAll([
@@ -212,11 +263,52 @@ service cloud.firestore {
 
     // --- Collection Rules ---
 
-    // Admins registry
+    // Admins UID registry (legacy/direct UID admins)
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
       allow list: if isAdmin();
       allow create, update, delete: if isValidId(adminUid) && isAdmin();
+    }
+
+    // Admin Emails registry (Admins can add/remove other admins by verified email)
+    match /adminEmails/{emailId} {
+      allow get: if isValidEmailId(emailId) && (
+        isAdmin()
+        || (hasVerifiedEmail() && request.auth.token.email.lower() == emailId)
+      );
+      allow list: if isAdmin();
+      allow create: if isValidEmailId(emailId)
+        && isAdmin()
+        && isValidAdminEmail(incoming(), emailId)
+        && incoming().createdAt == request.time;
+      allow update: if isValidEmailId(emailId)
+        && isAdmin()
+        && isValidAdminEmail(incoming(), emailId)
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['note', 'addedByEmail', 'addedByUid']);
+      allow delete: if isValidEmailId(emailId)
+        && isAdmin()
+        && emailId != 'mohammad.attas@gmail.com';
+    }
+
+    // Platform Settings (Public PayPal Checkout Configuration — Admin write only)
+    match /platformSettings/{settingId} {
+      allow get: if settingId == 'paypal' && (isVerifiedUser() || isAdmin());
+      allow list: if isAdmin();
+      allow create: if settingId == 'paypal'
+        && isAdmin()
+        && isValidPayPalSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if settingId == 'paypal'
+        && isAdmin()
+        && isValidPayPalSettings(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'enabled', 'mode', 'merchantEmail', 'paypalMeHandle',
+          'clientId', 'currency', 'instructions', 'updatedByEmail', 'updatedAt'
+        ]);
+      allow delete: if false;
     }
 
     // Public Champion Ranking & Fighter Profiles (Zero PII)

@@ -11,23 +11,40 @@ import {
   CreditCard,
   Snowflake,
   Unlock,
+  UserPlus,
+  Users,
+  Wallet,
+  Save,
+  Lock,
 } from 'lucide-react';
+import { ADMIN_EMAIL } from '../firebase';
 import {
+  AdminEmailEntry,
+  buildPayPalCheckoutUrl,
   ContentReport,
+  DEFAULT_PAYPAL_SETTINGS,
   getCountryOption,
   isPlayerAccountFrozen,
+  PayPalCurrency,
+  PayPalMode,
+  PayPalSettings,
   PlayerProfile,
   ReportReason,
   ReportTargetType,
   timestampToMillis,
 } from '../game/types';
 import {
+  addAdminByEmail,
   adminConfirmSubscriptionPaid,
   adminResolveReport,
   adminSetAccountFreeze,
+  fetchAdminEmails,
   fetchAdminReports,
   fetchBillingAccounts,
+  fetchPayPalSettings,
   isSafeHttpsUrl,
+  removeAdminByEmail,
+  savePayPalSettings,
   submitContentReport,
 } from '../services/firestoreService';
 
@@ -204,27 +221,61 @@ function formatDate(ts: unknown): string {
 }
 
 export const AdminModerationModal: React.FC<{
+  currentUserEmail: string;
+  currentUserUid: string;
   onModerationChanged: () => void;
   onNotify: (msg: string) => void;
   onClose: () => void;
-}> = ({ onModerationChanged, onNotify, onClose }) => {
-  const [tab, setTab] = useState<'reports' | 'subscriptions'>('reports');
+}> = ({ currentUserEmail, currentUserUid, onModerationChanged, onNotify, onClose }) => {
+  const [tab, setTab] = useState<'reports' | 'subscriptions' | 'paypal' | 'admins'>('reports');
   const [reports, setReports] = useState<ContentReport[]>([]);
   const [billingAccounts, setBillingAccounts] = useState<PlayerProfile[]>([]);
+  const [adminEmails, setAdminEmails] = useState<AdminEmailEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  // PayPal Setup state
+  const [ppEnabled, setPpEnabled] = useState(false);
+  const [ppMode, setPpMode] = useState<PayPalMode>('live');
+  const [ppMerchantEmail, setPpMerchantEmail] = useState('');
+  const [ppHandle, setPpHandle] = useState('');
+  const [ppClientId, setPpClientId] = useState('');
+  const [ppCurrency, setPpCurrency] = useState<PayPalCurrency>('USD');
+  const [ppInstructions, setPpInstructions] = useState(DEFAULT_PAYPAL_SETTINGS.instructions);
+  const [ppError, setPpError] = useState<string | null>(null);
+  const [ppSavedAt, setPpSavedAt] = useState<unknown>(null);
+
+  // Add Admin by Email state
+  const [newAdminEmail, setNewAdminEmail] = useState('');
+  const [newAdminNote, setNewAdminNote] = useState('');
+  const [adminFormError, setAdminFormError] = useState<string | null>(null);
+
+  const applyPayPalState = (s: PayPalSettings) => {
+    setPpEnabled(s.enabled);
+    setPpMode(s.mode);
+    setPpMerchantEmail(s.merchantEmail);
+    setPpHandle(s.paypalMeHandle);
+    setPpClientId(s.clientId);
+    setPpCurrency(s.currency);
+    setPpInstructions(s.instructions);
+    setPpSavedAt(s.updatedAt ?? null);
+  };
 
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [repList, billList] = await Promise.all([
+      const [repList, billList, adminsList, paypalCfg] = await Promise.all([
         fetchAdminReports(),
         fetchBillingAccounts(),
+        fetchAdminEmails(),
+        fetchPayPalSettings(),
       ]);
       setReports(repList);
       setBillingAccounts(billList);
+      setAdminEmails(adminsList);
+      applyPayPalState(paypalCfg);
     } catch {
-      onNotify('Failed to load admin moderation & subscription data.');
+      onNotify('Failed to load admin control desk data.');
     } finally {
       setLoading(false);
     }
@@ -257,7 +308,9 @@ export const AdminModerationModal: React.FC<{
     setBusyId(player.uid);
     try {
       await adminConfirmSubscriptionPaid(player.uid);
-      onNotify(`Confirmed 20% subscription for ${player.displayName}. Account is now clear & active.`);
+      onNotify(
+        `Confirmed 20% subscription for ${player.displayName}. Account is now clear & active.`,
+      );
       await loadAll();
       onModerationChanged();
     } catch {
@@ -285,36 +338,114 @@ export const AdminModerationModal: React.FC<{
     }
   };
 
+  const handleSavePayPal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPpError(null);
+    setBusyId('paypal_save');
+    try {
+      const saved = await savePayPalSettings({
+        enabled: ppEnabled,
+        mode: ppMode,
+        merchantEmail: ppMerchantEmail,
+        paypalMeHandle: ppHandle,
+        clientId: ppClientId,
+        currency: ppCurrency,
+        instructions: ppInstructions,
+        updatedByEmail: currentUserEmail || ADMIN_EMAIL,
+      });
+      applyPayPalState(saved);
+      onNotify(
+        saved.enabled
+          ? `PayPal checkout enabled (${saved.mode.toUpperCase()} · ${saved.currency}). Fighters can now pay 20% monthly bills via PayPal!`
+          : 'PayPal settings saved (checkout disabled).',
+      );
+    } catch (err) {
+      setPpError(err instanceof Error ? err.message : 'Could not save PayPal settings.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleAddAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminFormError(null);
+    setBusyId('admin_add');
+    try {
+      const created = await addAdminByEmail({
+        email: newAdminEmail,
+        note: newAdminNote,
+        actorEmail: currentUserEmail || ADMIN_EMAIL,
+        actorUid: currentUserUid,
+      });
+      setNewAdminEmail('');
+      setNewAdminNote('');
+      onNotify(`Added ${created.email} as Admin! They will get full Admin access on Google sign-in.`);
+      await loadAll();
+    } catch (err) {
+      setAdminFormError(err instanceof Error ? err.message : 'Could not add admin email.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleRemoveAdmin = async (email: string) => {
+    setBusyId(`rm_${email}`);
+    try {
+      await removeAdminByEmail(email);
+      onNotify(`Removed ${email} from Admin team.`);
+      await loadAll();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not remove admin email.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const openReports = reports.filter((r) => r.status === 'open');
   const closedReports = reports.filter((r) => r.status !== 'open');
+
+  const previewPayPalUrl = buildPayPalCheckoutUrl(
+    {
+      enabled: true,
+      mode: ppMode,
+      merchantEmail: ppMerchantEmail,
+      paypalMeHandle: ppHandle,
+      clientId: ppClientId,
+      currency: ppCurrency,
+      instructions: ppInstructions,
+      updatedByEmail: currentUserEmail,
+    },
+    10,
+    'Test Fighter',
+  );
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4">
       <div className="flex max-h-[90vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-amber-400/35 bg-[#11151C] shadow-2xl">
         {/* Header */}
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400">
+        <div className="flex items-center justify-between gap-2 border-b border-white/10 px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-400">
               <ShieldCheck className="h-5 w-5" />
             </div>
-            <div>
-              <h2 className="font-display text-2xl font-bold tracking-wide text-white">
-                Admin Moderation &amp; 20% Subscription Desk
+            <div className="min-w-0">
+              <h2 className="truncate font-display text-xl font-bold tracking-wide text-white sm:text-2xl">
+                Admin Control Center
               </h2>
-              <p className="text-xs text-slate-400">
-                Inspect reported ads/flags/songs and verify monthly 20% player subscriptions or freeze overdue accounts
+              <p className="truncate text-[11px] text-slate-400 sm:text-xs">
+                Moderation, 20% Billing, PayPal Setup &amp; Admin Team Access
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
               onClick={loadAll}
-              className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#181D27] px-3 py-2 text-xs font-medium text-slate-200 hover:bg-[#222938] cursor-pointer"
+              className="flex items-center gap-1.5 rounded-lg border border-white/12 bg-[#181D27] px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-[#222938] cursor-pointer sm:px-3"
             >
               <RefreshCw className="h-3.5 w-3.5 text-amber-400" />
-              Refresh
+              <span className="hidden sm:inline">Refresh</span>
             </button>
             <button
               type="button"
@@ -327,35 +458,59 @@ export const AdminModerationModal: React.FC<{
           </div>
         </div>
 
-        {/* Admin Tabs */}
-        <div className="flex items-center gap-2 border-b border-white/10 bg-[#0E1117] px-5 py-2.5">
+        {/* Admin Tabs — single scrollable row so mobile never wraps or overlaps */}
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-white/10 bg-[#0E1117] px-4 py-2.5 sm:px-5">
           <button
             type="button"
             onClick={() => setTab('reports')}
-            className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
+            className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
               tab === 'reports'
                 ? 'bg-amber-500 text-slate-950'
                 : 'bg-[#171C26] text-slate-300 hover:text-white'
             }`}
           >
-            Content Moderation ({openReports.length} Open)
+            Moderation ({openReports.length})
           </button>
           <button
             type="button"
             onClick={() => setTab('subscriptions')}
-            className={`flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold cursor-pointer ${
+            className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
               tab === 'subscriptions'
                 ? 'bg-amber-500 text-slate-950'
                 : 'bg-[#171C26] text-slate-300 hover:text-white'
             }`}
           >
             <CreditCard className="h-3.5 w-3.5" />
-            20% Monthly Subscriptions ({billingAccounts.length})
+            20% Billing ({billingAccounts.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('paypal')}
+            className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+              tab === 'paypal'
+                ? 'bg-[#0070BA] text-white'
+                : 'bg-[#171C26] text-sky-300 hover:text-white'
+            }`}
+          >
+            <Wallet className="h-3.5 w-3.5" />
+            PayPal Setup {ppEnabled ? '· ON' : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('admins')}
+            className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+              tab === 'admins'
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-[#171C26] text-slate-300 hover:text-white'
+            }`}
+          >
+            <Users className="h-3.5 w-3.5" />
+            Admins ({adminEmails.length + 1})
           </button>
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-6 overflow-y-auto p-5">
+        <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-5">
           {loading ? (
             <div className="py-12 text-center text-xs text-slate-400">Loading admin desk…</div>
           ) : tab === 'reports' ? (
@@ -480,7 +635,7 @@ export const AdminModerationModal: React.FC<{
                 </div>
               )}
             </>
-          ) : (
+          ) : tab === 'subscriptions' ? (
             <div>
               <h3 className="mb-2.5 text-xs font-semibold tracking-wide text-amber-400">
                 Player Monthly 20% Subscription Balances &amp; Account Freezes ({billingAccounts.length})
@@ -530,7 +685,7 @@ export const AdminModerationModal: React.FC<{
                             Monthly deadline: {formatDate(p.subscriptionDueAt)}
                             {p.subscriptionPaymentNote && (
                               <span className="ml-2 text-purple-300">
-                                · Note: &ldquo;{p.subscriptionPaymentNote}&rdquo;
+                                · Ref/Note: &ldquo;{p.subscriptionPaymentNote}&rdquo;
                               </span>
                             )}
                           </div>
@@ -573,6 +728,311 @@ export const AdminModerationModal: React.FC<{
                   })}
                 </div>
               )}
+            </div>
+          ) : tab === 'paypal' ? (
+            /* TAB 3: PAYPAL SETUP */
+            <form onSubmit={handleSavePayPal} className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-400/30 bg-[#0070BA]/10 p-4">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Wallet className="h-4 w-4 text-sky-300" />
+                    <h3 className="font-display text-lg font-bold text-white">
+                      PayPal Platform Billing Configuration
+                    </h3>
+                    <span
+                      className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                        ppEnabled
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : 'bg-slate-700 text-slate-300'
+                      }`}
+                    >
+                      {ppEnabled ? `Active · ${ppMode}` : 'Disabled'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs text-slate-300">
+                    Connect your PayPal Business email or PayPal.me link so fighters can pay their
+                    20% monthly ad subscription directly from the Billing tab.
+                  </p>
+                </div>
+
+                <label className="flex items-center gap-2 rounded-lg border border-white/15 bg-[#0E1117] px-3 py-2 text-xs font-semibold text-white cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={ppEnabled}
+                    onChange={(e) => setPpEnabled(e.target.checked)}
+                    className="h-4 w-4 accent-[#0070BA]"
+                  />
+                  Enable PayPal Checkout
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    PayPal.me Handle (Fastest 1-Click Link)
+                  </label>
+                  <div className="flex items-center rounded-lg border border-white/12 bg-[#0E1117] focus-within:border-sky-400">
+                    <span className="pl-3 text-xs text-slate-400 select-none">paypal.me/</span>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={ppHandle}
+                      onChange={(e) => setPpHandle(e.target.value)}
+                      placeholder="yourhandle"
+                      className="w-full bg-transparent px-1.5 py-2 text-xs text-white focus:outline-none"
+                    />
+                  </div>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Auto-fills the exact 20% fee amount (e.g. paypal.me/yourhandle/20.00USD).
+                  </p>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    PayPal Business / Receiving Email
+                  </label>
+                  <input
+                    type="email"
+                    maxLength={160}
+                    value={ppMerchantEmail}
+                    onChange={(e) => setPpMerchantEmail(e.target.value)}
+                    placeholder="payments@yourdomain.com"
+                    className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-sky-400 focus:outline-none"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Used for standard PayPal checkout when no PayPal.me handle is set.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Environment Mode
+                  </label>
+                  <select
+                    value={ppMode}
+                    onChange={(e) => setPpMode(e.target.value as PayPalMode)}
+                    className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-sky-400 focus:outline-none"
+                  >
+                    <option value="live">Live (Production Payments)</option>
+                    <option value="sandbox">Sandbox (PayPal Developer Test Mode)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-slate-300">
+                    Billing Currency
+                  </label>
+                  <select
+                    value={ppCurrency}
+                    onChange={(e) => setPpCurrency(e.target.value as PayPalCurrency)}
+                    className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-sky-400 focus:outline-none"
+                  >
+                    <option value="USD">USD ($)</option>
+                    <option value="EUR">EUR (€)</option>
+                    <option value="GBP">GBP (£)</option>
+                    <option value="CAD">CAD ($)</option>
+                    <option value="AUD">AUD ($)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  PayPal REST Public Client ID (Optional — from developer.paypal.com)
+                </label>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={ppClientId}
+                  onChange={(e) => setPpClientId(e.target.value)}
+                  placeholder="A... (Public Client ID ONLY — never paste your Client Secret)"
+                  className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 font-mono-nums text-xs text-white focus:border-sky-400 focus:outline-none"
+                />
+                <p className="mt-1 text-[11px] text-amber-300/90">
+                  Security note: Only store your public PayPal Client ID, PayPal.me handle, or
+                  receiving email here. Keep your PayPal Client Secret strictly private on a backend
+                  server.
+                </p>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Checkout Instructions Shown to Fighters
+                </label>
+                <textarea
+                  rows={2}
+                  maxLength={240}
+                  value={ppInstructions}
+                  onChange={(e) => setPpInstructions(e.target.value)}
+                  className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-sky-400 focus:outline-none"
+                />
+              </div>
+
+              {/* Quick Setup Guide */}
+              <div className="rounded-lg border border-white/10 bg-[#141821] p-3.5 text-[11px] text-slate-300 space-y-1">
+                <div className="font-semibold text-white">Quick PayPal Setup Steps:</div>
+                <div>
+                  1. Create or sign in to a PayPal Business account and activate your{' '}
+                  <strong className="text-sky-300">PayPal.me</strong> link (or use your Business
+                  email above).
+                </div>
+                <div>
+                  2. Optional: Copy your public <strong className="text-sky-300">Client ID</strong>{' '}
+                  from PayPal Developer Dashboard → Apps &amp; Credentials.
+                </div>
+                <div>
+                  3. Toggle <strong>Enable PayPal Checkout</strong> ON and save. Fighters with a
+                  20% balance immediately see a <strong>Pay with PayPal</strong> button and paste
+                  their PayPal Transaction ID for you to confirm in the 20% Billing tab.
+                </div>
+              </div>
+
+              {ppError && (
+                <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                  {ppError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-white/10 pt-3">
+                <div className="flex items-center gap-3 text-[11px] text-slate-400">
+                  {previewPayPalUrl ? (
+                    <a
+                      href={previewPayPalUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 font-semibold text-sky-400 hover:text-sky-300 underline"
+                    >
+                      Test $10.00 {ppCurrency} Checkout Link <ExternalLink className="h-3 w-3" />
+                    </a>
+                  ) : (
+                    <span>Enter a PayPal.me handle or Business email to test checkout link</span>
+                  )}
+                  {Boolean(ppSavedAt) && <span>· Last saved {formatDate(ppSavedAt)}</span>}
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busyId === 'paypal_save'}
+                  className="flex items-center gap-1.5 rounded-lg bg-[#0070BA] px-4 py-2 text-xs font-bold text-white hover:bg-[#005EA6] disabled:opacity-50 cursor-pointer"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {busyId === 'paypal_save' ? 'Saving…' : 'Save PayPal Setup'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            /* TAB 4: ADD / MANAGE ADMINS BY EMAIL */
+            <div className="space-y-5">
+              <form
+                onSubmit={handleAddAdmin}
+                className="space-y-3 rounded-xl border border-amber-400/25 bg-[#151A24] p-4"
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold text-amber-400">
+                  <UserPlus className="h-4 w-4" />
+                  Add Another Admin by Google Email
+                </div>
+                <p className="text-xs text-slate-400">
+                  Added emails automatically unlock the full Admin Control Center (Moderation, 20%
+                  Billing, PayPal Setup, and Admin Management) when they sign in with Google.
+                </p>
+
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <input
+                    type="email"
+                    required
+                    maxLength={160}
+                    value={newAdminEmail}
+                    onChange={(e) => setNewAdminEmail(e.target.value)}
+                    placeholder="newadmin@gmail.com"
+                    className="sm:col-span-1 rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  />
+                  <input
+                    type="text"
+                    maxLength={100}
+                    value={newAdminNote}
+                    onChange={(e) => setNewAdminNote(e.target.value)}
+                    placeholder="Role / note (optional, e.g. Billing Mod)"
+                    className="sm:col-span-1 rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={busyId === 'admin_add'}
+                    className="flex items-center justify-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                  >
+                    <UserPlus className="h-3.5 w-3.5" />
+                    {busyId === 'admin_add' ? 'Adding…' : 'Add Admin'}
+                  </button>
+                </div>
+
+                {adminFormError && (
+                  <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-300">
+                    {adminFormError}
+                  </div>
+                )}
+              </form>
+
+              <div>
+                <h3 className="mb-2.5 text-xs font-semibold tracking-wide text-slate-300">
+                  Authorized Admins ({adminEmails.length + 1})
+                </h3>
+                <div className="divide-y divide-white/10 rounded-xl border border-white/12 bg-[#141821]">
+                  {/* Root Owner Admin (Protected) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-bold text-white">{ADMIN_EMAIL}</span>
+                        <span className="inline-flex items-center gap-1 rounded bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold uppercase text-amber-300">
+                          <Lock className="h-2.5 w-2.5" />
+                          Primary Owner
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        Root platform owner — permanently protected from removal
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Additional Admins Added by Email */}
+                  {adminEmails.length === 0 ? (
+                    <div className="px-4 py-4 text-xs text-slate-400">
+                      No additional admins added yet. Use the form above to grant admin access by
+                      email.
+                    </div>
+                  ) : (
+                    adminEmails.map((entry) => (
+                      <div
+                        key={entry.email}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-semibold text-white">{entry.email}</span>
+                            {entry.note && (
+                              <span className="rounded bg-white/10 px-2 py-0.5 text-[10px] text-slate-300">
+                                {entry.note}
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-400">
+                            Added by {entry.addedByEmail}
+                            {Boolean(entry.createdAt) ? ` · ${formatDate(entry.createdAt)}` : ''}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={busyId === `rm_${entry.email}`}
+                          onClick={() => handleRemoveAdmin(entry.email)}
+                          className="flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Remove
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
             </div>
           )}
         </div>

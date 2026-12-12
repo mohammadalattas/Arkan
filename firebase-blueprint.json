@@ -383,6 +383,94 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AdminEmail": {
+      "title": "AdminEmail",
+      "description": "Authorized admin email address granted full moderation, subscription billing, PayPal setup, and admin management permissions.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$"
+        },
+        "addedByEmail": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "addedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["email", "addedByEmail", "addedByUid", "note", "createdAt"]
+    },
+    "PayPalSettings": {
+      "title": "PayPalSettings",
+      "description": "Public PayPal receiving configuration managed by admins for fighter 20% monthly platform subscription checkout (never stores private client secrets).",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["sandbox", "live"]
+        },
+        "merchantEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "paypalMeHandle": {
+          "type": "string",
+          "maxLength": 60,
+          "pattern": "^[a-zA-Z0-9._\\-]*$"
+        },
+        "clientId": {
+          "type": "string",
+          "maxLength": 160,
+          "pattern": "^[a-zA-Z0-9_\\-]*$"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD", "EUR", "GBP", "CAD", "AUD"]
+        },
+        "instructions": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "enabled",
+        "mode",
+        "merchantEmail",
+        "paypalMeHandle",
+        "clientId",
+        "currency",
+        "instructions",
+        "updatedByEmail",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -405,6 +493,14 @@
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/ContentReport" },
       "description": "Moderation reports reviewed by admins for nudity or bad language."
+    },
+    "/adminEmails/{emailId}": {
+      "schema": { "$ref": "#/entities/AdminEmail" },
+      "description": "Registry of additional admin emails managed by existing admins."
+    },
+    "/platformSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/PayPalSettings" },
+      "description": "Admin-managed platform settings including public PayPal checkout configuration."
     }
   }
 }
