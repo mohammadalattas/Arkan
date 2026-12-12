@@ -134,8 +134,7 @@ export const CHARACTERS: CharacterConfig[] = [
     name: 'Kenji',
     origin: 'Asian',
     defaultStyle: 2,
-    portraitUrl:
-      '/assets/aistudio/Meshy_AI_4574b287a4bc2db2084350bc853dd146a2c8ab89243221866145f5ef8f6083a6_4574b287.png',
+    portraitUrl: `${import.meta.env.BASE_URL}assets/aistudio/Meshy_AI_4574b287a4bc2db2084350bc853dd146a2c8ab89243221866145f5ef8f6083a6_4574b287.png`,
     meshyShareUrl: 'https://www.meshy.ai/s/LWcfDN',
     skinColor: 0xd4a37a,
     pantsColor: 0xeb720a,
@@ -156,8 +155,7 @@ export const CHARACTERS: CharacterConfig[] = [
     name: 'Kofi',
     origin: 'African',
     defaultStyle: 3,
-    portraitUrl:
-      '/assets/aistudio/Meshy_AI_8bfe16a8a6d3341b655ba9da6b1f6e0d3141d7565cc08614a7be6b20df3b1220_8bfe16a8.png',
+    portraitUrl: `${import.meta.env.BASE_URL}assets/aistudio/Meshy_AI_8bfe16a8a6d3341b655ba9da6b1f6e0d3141d7565cc08614a7be6b20df3b1220_8bfe16a8.png`,
     meshyShareUrl: 'https://www.meshy.ai/s/Wb46Tb',
     skinColor: 0x5a3522,
     pantsColor: 0xe5e6e8,
@@ -178,8 +176,7 @@ export const CHARACTERS: CharacterConfig[] = [
     name: 'Viktor',
     origin: 'Western',
     defaultStyle: 4,
-    portraitUrl:
-      '/assets/aistudio/Meshy_AI_681241e2e958493ee5d7d0172e9f7c474c47ab8850057ae438acd0daa5c09f64_681241e2.png',
+    portraitUrl: `${import.meta.env.BASE_URL}assets/aistudio/Meshy_AI_681241e2e958493ee5d7d0172e9f7c474c47ab8850057ae438acd0daa5c09f64_681241e2.png`,
     meshyShareUrl: 'https://www.meshy.ai/s/Z4oVpX',
     skinColor: 0xdba98b,
     pantsColor: 0xa31d24,
@@ -200,8 +197,7 @@ export const CHARACTERS: CharacterConfig[] = [
     name: 'Tariq',
     origin: 'Middle Eastern',
     defaultStyle: 1,
-    portraitUrl:
-      '/assets/aistudio/Meshy_AI_0867414353dc22a1e055a88924601529c82dd3261cd5c74a8bb2e7ab604e4524_08674143.png',
+    portraitUrl: `${import.meta.env.BASE_URL}assets/aistudio/Meshy_AI_0867414353dc22a1e055a88924601529c82dd3261cd5c74a8bb2e7ab604e4524_08674143.png`,
     meshyShareUrl: 'https://www.meshy.ai/s/N47UgQ',
     skinColor: 0xa87752,
     pantsColor: 0x1e2023,

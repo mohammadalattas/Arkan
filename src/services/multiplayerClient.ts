@@ -41,7 +41,8 @@ export class MultiplayerClient {
     }
     this.closedManually = false;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${window.location.host}/ws`;
+    const configuredWsUrl = (import.meta.env.VITE_WS_URL || '').trim();
+    const url = configuredWsUrl || `${protocol}//${window.location.host}/ws`;
 
     try {
       const ws = new WebSocket(url);
