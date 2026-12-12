@@ -72,7 +72,6 @@ export interface GlbSlotMeta {
   updatedAt: number;
   version: number;
   cloudSynced: boolean;
-  flipped?: boolean;
 }
 
 interface CachedGlbEntry {
@@ -89,7 +88,6 @@ interface StoredDbRecord {
   buffer: ArrayBuffer;
   version?: number;
   cloudSynced?: boolean;
-  flipped?: boolean;
 }
 
 const DB_NAME = 'arkan_glb_models_v1';
@@ -132,7 +130,6 @@ async function saveBufferToDb(
   buffer: ArrayBuffer,
   version: number,
   cloudSynced: boolean,
-  flipped?: boolean,
 ): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
@@ -145,7 +142,6 @@ async function saveBufferToDb(
       buffer,
       version,
       cloudSynced,
-      flipped,
     } satisfies StoredDbRecord);
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
@@ -157,16 +153,6 @@ async function deleteBufferFromDb(characterId: CharacterId): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
     tx.objectStore(STORE_NAME).delete(characterId);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-async function clearAllBuffersFromDb(): Promise<void> {
-  const db = await openDb();
-  await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, 'readwrite');
-    tx.objectStore(STORE_NAME).clear();
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
@@ -586,6 +572,78 @@ function recenterSceneToWrapper(wrapper: THREE.Group, scene: THREE.Group): void 
   wrapper.updateMatrixWorld(true);
 }
 
+function measureStaticMeshOrientation(wrapper: THREE.Group, scene: THREE.Group): {
+  shoulderSpanX: number;
+  shoulderSpanZ: number;
+  toeAdvanceZ: number;
+  armAsymmetryZ: number;
+} {
+  wrapper.updateMatrixWorld(true);
+  let shMinX = Infinity;
+  let shMaxX = -Infinity;
+  let shMinZ = Infinity;
+  let shMaxZ = -Infinity;
+  let upMinZ = Infinity;
+  let upMaxZ = -Infinity;
+  let chestSumZ = 0;
+  let chestCount = 0;
+  let footSumZ = 0;
+  let footCount = 0;
+  let ankleSumZ = 0;
+  let ankleCount = 0;
+  const v = new THREE.Vector3();
+
+  scene.traverse((obj) => {
+    if (!(obj as THREE.Mesh).isMesh) return;
+    const mesh = obj as THREE.Mesh;
+    const pos = mesh.geometry?.attributes?.position;
+    if (!pos) return;
+    const step = Math.max(1, Math.floor(pos.count / 7000));
+    for (let i = 0; i < pos.count; i += step) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+      // Shoulder band (strictly above raised fighting-guard hands/elbows)
+      if (v.y >= 1.34 && v.y <= 1.50) {
+        if (v.x < shMinX) shMinX = v.x;
+        if (v.x > shMaxX) shMaxX = v.x;
+        if (v.z < shMinZ) shMinZ = v.z;
+        if (v.z > shMaxZ) shMaxZ = v.z;
+      }
+      // Upper-body Z asymmetry & core spine Z
+      if (v.y >= 1.10 && v.y <= 1.54 && Math.abs(v.x) < 0.38) {
+        if (v.z < upMinZ) upMinZ = v.z;
+        if (v.z > upMaxZ) upMaxZ = v.z;
+        if (Math.abs(v.x) < 0.10) {
+          chestSumZ += v.z;
+          chestCount++;
+        }
+      }
+      // Foot tips vs ankles to detect forward (+Z) vs backward (-Z) stance
+      if (v.y >= 0.005 && v.y <= 0.065 && Math.abs(v.x) < 0.24) {
+        footSumZ += v.z;
+        footCount++;
+      } else if (v.y >= 0.10 && v.y <= 0.22 && Math.abs(v.x) < 0.22) {
+        ankleSumZ += v.z;
+        ankleCount++;
+      }
+    }
+  });
+
+  const shoulderSpanX = shMaxX > shMinX ? shMaxX - shMinX : 0;
+  const shoulderSpanZ = shMaxZ > shMinZ ? shMaxZ - shMinZ : 0;
+  const footMeanZ = footCount > 0 ? footSumZ / footCount : 0;
+  const ankleMeanZ = ankleCount > 0 ? ankleSumZ / ankleCount : 0;
+  const chestMeanZ = chestCount > 0 ? chestSumZ / chestCount : 0;
+  const frontReach = Number.isFinite(upMaxZ) ? upMaxZ - chestMeanZ : 0;
+  const backReach = Number.isFinite(upMinZ) ? chestMeanZ - upMinZ : 0;
+
+  return {
+    shoulderSpanX,
+    shoulderSpanZ,
+    toeAdvanceZ: footMeanZ - ankleMeanZ,
+    armAsymmetryZ: frontReach - backReach,
+  };
+}
+
 function normalizeModelOrientationAndBounds(wrapper: THREE.Group, scene: THREE.Group): void {
   wrapper.updateMatrixWorld(true);
   scene.traverse((obj) => {
@@ -594,7 +652,6 @@ function normalizeModelOrientationAndBounds(wrapper: THREE.Group, scene: THREE.G
     }
   });
 
-  // 1. If skeleton exists, check lateral arm alignment
   const { bones } = extractHumanoidBones(wrapper);
   const leftRef = bones.leftArm ?? bones.leftUpLeg;
   const rightRef = bones.rightArm ?? bones.rightUpLeg;
@@ -607,116 +664,17 @@ function normalizeModelOrientationAndBounds(wrapper: THREE.Group, scene: THREE.G
     const dx = lp.x - rp.x;
     const dz = lp.z - rp.z;
 
-    // Check if sideways (arms along Z instead of X)
-    if (Math.abs(dz) > Math.abs(dx) + 0.08) {
+    if (Math.abs(dz) > Math.abs(dx) + 0.04) {
       scene.rotation.y += dz > 0 ? Math.PI / 2 : -Math.PI / 2;
+      wrapper.updateMatrixWorld(true);
+      leftRef.getWorldPosition(lp);
+      rightRef.getWorldPosition(rp);
+    }
+    if (lp.x < rp.x - 0.04) {
+      scene.rotation.y += Math.PI;
       wrapper.updateMatrixWorld(true);
     }
   }
-
-  // 2. Check bounding box dimensions to ensure shoulders are along X (wider than Z)
-  wrapper.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(scene);
-  const size = new THREE.Vector3();
-  box.getSize(size);
-  if (size.z > size.x * 1.15) {
-    scene.rotation.y += Math.PI / 2;
-    wrapper.updateMatrixWorld(true);
-  }
-
-  // 3. Anatomical facing detection: Does the character face +Z (forward towards opponent) or -Z (backward)?
-  // We evaluate 2 anatomical landmarks:
-  // A) Feet: toes extend forward from shin/ankle (~0.12..0.18m) much more than heel extends backward (~0.04..0.06m)
-  // B) Head/Face: nose/chin extends forward from neck center much more than the back of the skull
-  const curBox = new THREE.Box3().setFromObject(scene);
-  const h = Math.max(0.4, curBox.max.y - curBox.min.y);
-  const minY = curBox.min.y;
-  const v = new THREE.Vector3();
-
-  let legZSum = 0;
-  let legCount = 0;
-  let minFootZ = Infinity;
-  let maxFootZ = -Infinity;
-  let footCount = 0;
-
-  let neckZSum = 0;
-  let neckCount = 0;
-  let minHeadZ = Infinity;
-  let maxHeadZ = -Infinity;
-  let headCount = 0;
-
-  scene.traverse((obj) => {
-    if (!(obj as THREE.Mesh).isMesh) return;
-    const m = obj as THREE.Mesh;
-    const pos = m.geometry?.attributes?.position;
-    if (!pos) return;
-    const step = Math.max(1, Math.floor(pos.count / 4000));
-    for (let i = 0; i < pos.count; i += step) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(m.matrixWorld);
-      const ny = (v.y - minY) / h;
-      const ax = Math.abs(v.x);
-
-      // Lower leg: mid shin / calf (ny: 0.16 to 0.28, lateral ax: 0.04 to 0.22)
-      if (ny >= 0.16 && ny <= 0.28 && ax > 0.04 && ax < 0.22) {
-        legZSum += v.z;
-        legCount++;
-      }
-      // Feet / shoes: near floor (ny: 0.01 to 0.07, lateral ax: 0.04 to 0.22)
-      if (ny >= 0.01 && ny <= 0.07 && ax > 0.04 && ax < 0.22) {
-        if (v.z < minFootZ) minFootZ = v.z;
-        if (v.z > maxFootZ) maxFootZ = v.z;
-        footCount++;
-      }
-      // Neck axis (ny: 0.78 to 0.83, near center ax < 0.075)
-      if (ny >= 0.78 && ny <= 0.83 && ax < 0.075) {
-        neckZSum += v.z;
-        neckCount++;
-      }
-      // Head / Face (ny: 0.85 to 0.94, near center ax < 0.08)
-      if (ny >= 0.85 && ny <= 0.94 && ax < 0.08) {
-        if (v.z < minHeadZ) minHeadZ = v.z;
-        if (v.z > maxHeadZ) maxHeadZ = v.z;
-        headCount++;
-      }
-    }
-  });
-
-  const legZ = legCount > 10 ? legZSum / legCount : (curBox.min.z + curBox.max.z) * 0.5;
-  const neckZ = neckCount > 10 ? neckZSum / neckCount : (curBox.min.z + curBox.max.z) * 0.5;
-
-  let footScore = 0;
-  if (footCount > 10 && Number.isFinite(minFootZ) && Number.isFinite(maxFootZ)) {
-    const forwardFoot = maxFootZ - legZ;
-    const backwardFoot = legZ - minFootZ;
-    footScore = forwardFoot - backwardFoot; // Positive if toes point +Z, negative if toes point -Z
-  }
-
-  let headScore = 0;
-  if (headCount > 10 && Number.isFinite(minHeadZ) && Number.isFinite(maxHeadZ)) {
-    const forwardHead = maxHeadZ - neckZ;
-    const backwardHead = neckZ - minHeadZ;
-    headScore = forwardHead - backwardHead; // Positive if face points +Z, negative if face points -Z
-  }
-
-  const facingScore = footScore * 2.0 + headScore * 3.0;
-  if (facingScore < -0.025) {
-    // Character is facing backward (-Z) towards camera/wall, flip 180° so face and chest face forward (+Z)!
-    scene.rotation.y += Math.PI;
-    wrapper.updateMatrixWorld(true);
-  }
-
-  // Ensure double-sided materials so no faces are inverted or culled
-  scene.traverse((obj) => {
-    if ((obj as THREE.Mesh).isMesh) {
-      const m = obj as THREE.Mesh;
-      const mats = Array.isArray(m.material) ? m.material : [m.material];
-      for (const mat of mats) {
-        if (mat) {
-          mat.side = THREE.DoubleSide;
-        }
-      }
-    }
-  });
 
   scene.traverse((obj) => {
     if ((obj as THREE.SkinnedMesh).isSkinnedMesh) {
@@ -724,14 +682,30 @@ function normalizeModelOrientationAndBounds(wrapper: THREE.Group, scene: THREE.G
     }
   });
 
-  const finalBox = new THREE.Box3().setFromObject(scene);
-  const finalSize = new THREE.Vector3();
-  finalBox.getSize(finalSize);
+  const box = new THREE.Box3().setFromObject(scene);
+  const size = new THREE.Vector3();
+  box.getSize(size);
 
   const targetHeight = 1.78;
-  const scale = finalSize.y > 0.001 ? targetHeight / finalSize.y : 1;
+  const scale = size.y > 0.001 ? targetHeight / size.y : 1;
   scene.scale.multiplyScalar(scale);
   recenterSceneToWrapper(wrapper, scene);
+
+  // If unrigged or unrecognized bones, infer +Z front orientation strictly from shoulder width and foot/guard direction
+  if (!leftRef || !rightRef) {
+    let orient = measureStaticMeshOrientation(wrapper, scene);
+    if (orient.shoulderSpanZ > orient.shoulderSpanX * 1.42) {
+      scene.rotation.y += Math.PI / 2;
+      recenterSceneToWrapper(wrapper, scene);
+      orient = measureStaticMeshOrientation(wrapper, scene);
+    }
+    const toesBackward = orient.toeAdvanceZ < -0.035 && orient.armAsymmetryZ <= 0.03;
+    const guardBackward = orient.armAsymmetryZ < -0.075 && orient.toeAdvanceZ < 0.015;
+    if (toesBackward || guardBackward) {
+      scene.rotation.y += Math.PI;
+      recenterSceneToWrapper(wrapper, scene);
+    }
+  }
 }
 
 const _basisMat = new THREE.Matrix4();
@@ -744,7 +718,6 @@ const _upRef = new THREE.Vector3(0, 1, 0);
 function computeRestToDownQuat(
   boneDir: THREE.Vector3,
   hingeHint?: THREE.Vector3,
-  isRightLimb: boolean = false,
 ): THREE.Quaternion {
   const u = boneDir.clone().normalize();
   _basisY.copy(u).negate();
@@ -753,19 +726,13 @@ function computeRestToDownQuat(
     _basisX.copy(hingeHint).normalize();
   } else if (Math.abs(u.z) < 0.94) {
     _basisX.crossVectors(_fwdRef, u).normalize();
-    if (isRightLimb && _basisX.x > 0) _basisX.negate();
-    if (!isRightLimb && _basisX.x < 0) _basisX.negate();
   } else {
     _basisX.crossVectors(_upRef, u).normalize();
-    if (isRightLimb && _basisX.x > 0) _basisX.negate();
-    if (!isRightLimb && _basisX.x < 0) _basisX.negate();
   }
 
   _basisZ.crossVectors(_basisX, _basisY);
   if (_basisZ.lengthSq() < 1e-5) {
     _basisX.crossVectors(_fwdRef, u).normalize();
-    if (isRightLimb && _basisX.x > 0) _basisX.negate();
-    if (!isRightLimb && _basisX.x < 0) _basisX.negate();
     _basisZ.crossVectors(_basisX, _basisY);
   }
   _basisZ.normalize();
@@ -794,7 +761,6 @@ function buildBoneRestTable(
     bone: THREE.Bone | undefined,
     childHint: THREE.Bone | undefined,
     fallbackDir: THREE.Vector3,
-    isRightLimb: boolean = false,
   ) => {
     if (!bone || boneRest.has(bone)) return;
 
@@ -837,7 +803,7 @@ function buildBoneRestTable(
       p = p.parent;
     }
 
-    const restToDownQuat = computeRestToDownQuat(restDirChar, undefined, isRightLimb);
+    const restToDownQuat = computeRestToDownQuat(restDirChar);
 
     boneRest.set(bone, {
       bone,
@@ -856,23 +822,23 @@ function buildBoneRestTable(
   registerBone(bones.neck, bones.head, new THREE.Vector3(0, 1, 0));
   registerBone(bones.head, undefined, new THREE.Vector3(0, 1, 0));
 
-  registerBone(bones.leftClavicle, bones.leftArm, new THREE.Vector3(1, 0, 0), false);
-  registerBone(bones.leftArm, bones.leftForeArm, new THREE.Vector3(1, -0.35, 0), false);
-  registerBone(bones.leftForeArm, bones.leftHand, new THREE.Vector3(1, -0.35, 0), false);
-  registerBone(bones.leftHand, undefined, new THREE.Vector3(1, -0.35, 0), false);
+  registerBone(bones.leftClavicle, bones.leftArm, new THREE.Vector3(1, 0, 0));
+  registerBone(bones.leftArm, bones.leftForeArm, new THREE.Vector3(1, -0.35, 0));
+  registerBone(bones.leftForeArm, bones.leftHand, new THREE.Vector3(1, -0.35, 0));
+  registerBone(bones.leftHand, undefined, new THREE.Vector3(1, -0.35, 0));
 
-  registerBone(bones.rightClavicle, bones.rightArm, new THREE.Vector3(-1, 0, 0), true);
-  registerBone(bones.rightArm, bones.rightForeArm, new THREE.Vector3(-1, -0.35, 0), true);
-  registerBone(bones.rightForeArm, bones.rightHand, new THREE.Vector3(-1, -0.35, 0), true);
-  registerBone(bones.rightHand, undefined, new THREE.Vector3(-1, -0.35, 0), true);
+  registerBone(bones.rightClavicle, bones.rightArm, new THREE.Vector3(-1, 0, 0));
+  registerBone(bones.rightArm, bones.rightForeArm, new THREE.Vector3(-1, -0.35, 0));
+  registerBone(bones.rightForeArm, bones.rightHand, new THREE.Vector3(-1, -0.35, 0));
+  registerBone(bones.rightHand, undefined, new THREE.Vector3(-1, -0.35, 0));
 
-  registerBone(bones.leftUpLeg, bones.leftLeg, new THREE.Vector3(0, -1, 0), false);
-  registerBone(bones.leftLeg, bones.leftFoot, new THREE.Vector3(0, -1, 0), false);
-  registerBone(bones.leftFoot, undefined, new THREE.Vector3(0, 0, 1), false);
+  registerBone(bones.leftUpLeg, bones.leftLeg, new THREE.Vector3(0, -1, 0));
+  registerBone(bones.leftLeg, bones.leftFoot, new THREE.Vector3(0, -1, 0));
+  registerBone(bones.leftFoot, undefined, new THREE.Vector3(0, 0, 1));
 
-  registerBone(bones.rightUpLeg, bones.rightLeg, new THREE.Vector3(0, -1, 0), true);
-  registerBone(bones.rightLeg, bones.rightFoot, new THREE.Vector3(0, -1, 0), true);
-  registerBone(bones.rightFoot, undefined, new THREE.Vector3(0, 0, 1), true);
+  registerBone(bones.rightUpLeg, bones.rightLeg, new THREE.Vector3(0, -1, 0));
+  registerBone(bones.rightLeg, bones.rightFoot, new THREE.Vector3(0, -1, 0));
+  registerBone(bones.rightFoot, undefined, new THREE.Vector3(0, 0, 1));
 
   // Derive fallback forearm / upperarm direction if leftForeArm had no child bones
   const ensureFollowParentDir = (child: THREE.Bone | undefined, parent: THREE.Bone | undefined) => {
@@ -909,15 +875,10 @@ function buildBoneRestTable(
       hinge.crossVectors(lInfo.restDirChar, uInfo.restDirChar);
     }
     if (hinge.lengthSq() > 0.04) {
-      const isRightLimb = upper.position.x < -0.01;
-      if (isRightLimb) {
-        if (hinge.x > 0) hinge.negate();
-      } else {
-        if (hinge.x < 0) hinge.negate();
-      }
+      if (hinge.x < 0) hinge.negate();
       hinge.normalize();
-      uInfo.restToDownQuat.copy(computeRestToDownQuat(uInfo.restDirChar, hinge, isRightLimb));
-      lInfo.restToDownQuat.copy(computeRestToDownQuat(lInfo.restDirChar, hinge, isRightLimb));
+      uInfo.restToDownQuat.copy(computeRestToDownQuat(uInfo.restDirChar, hinge));
+      lInfo.restToDownQuat.copy(computeRestToDownQuat(lInfo.restDirChar, hinge));
     }
   };
   alignBentLimbHinge(bones.leftArm, bones.leftForeArm, false);
@@ -1661,40 +1622,31 @@ function autoRigStaticHumanoidGlb(
       }
 
       let isArm = false;
-      // Core safety protection: head/face, sternum/pecs/belly, pelvis/thighs CAN NEVER BE ARMS!
-      const isHeadCore = ny >= 0.795 && ax < 0.14;
-      const isCenterCore = ax < 0.088 && ny >= 0.48 && ny < 0.82;
-      const isTorsoCore =
-        ax < torsoHalfX - 0.012 &&
-        ny >= 0.50 &&
-        ny < 0.79 &&
-        (fit.poseKind !== 'guard_up' || z < torsoFrontZ + 0.035);
-      const isLegCore =
-        ny < 0.49 && (ax < hipX + 0.075 || Math.hypot(ax - hipX, z - hipZ) < 0.095);
-      const isCore = isHeadCore || isCenterCore || isTorsoCore || isLegCore;
-
-      if (!isCore) {
-        if (fit.poseKind === 'guard_up') {
-          const isOuterUpperArm =
-            ax > torsoHalfX * 0.78 && upSeg.rawT > -0.12 && upSeg.dist < 0.082 && ny > 0.50 && ny < 0.82;
-          const isRaisedGlove =
-            z > torsoFrontZ + 0.035 &&
-            ax > 0.06 &&
-            ny > 0.54 &&
-            (foreSeg.dist < 0.075 ||
-              Math.hypot(x - fit.wrist.x, y - fit.wrist.y, z - fit.wrist.z) < 0.075);
-          isArm = isOuterUpperArm || isRaisedGlove;
-        } else if (fit.poseKind === 'wide') {
-          const armDist = Math.min(upSeg.dist, foreSeg.dist);
-          isArm = armDist < 0.15 && ax > torsoHalfX + 0.005 && upSeg.rawT > -0.08 && ny > 0.36;
-        } else {
-          // Hands-down stand (Asian Kenji / African Kofi):
-          const isHangingUpperArm =
-            ax > torsoHalfX + 0.005 && upSeg.dist < 0.082 && ny >= 0.58 && ny <= 0.82;
-          const isHangingForeArm =
-            ax > waistHalfX + 0.015 && foreSeg.dist < 0.075 && ny >= 0.42 && ny < 0.65;
-          isArm = isHangingUpperArm || isHangingForeArm;
-        }
+      if (fit.poseKind === 'guard_up') {
+        const armRadiusUp = 0.072;
+        const armRadiusFore = 0.068;
+        const sArm = Math.min(upSeg.dist - armRadiusUp, foreSeg.dist - armRadiusFore);
+        const inHeadCore = ny > 0.805 && sHeadNeck < 0.008;
+        isArm =
+          ny > 0.48 &&
+          upSeg.rawT > -0.14 &&
+          Math.min(upSeg.dist, foreSeg.dist) < 0.145 &&
+          (sArm < sBody - 0.002 || (z > torsoFrontZ + 0.044 && !inHeadCore && foreSeg.dist < 0.11));
+      } else if (fit.poseKind === 'wide') {
+        const armDist = Math.min(upSeg.dist, foreSeg.dist);
+        isArm = armDist < 0.16 && ax > torsoHalfX + 0.005 && upSeg.rawT > -0.08 && ny > 0.36;
+      } else {
+        // Hands-down stand: signed Voronoi surface boundary keeps palms off thighs cleanly
+        const armRadiusUp = 0.062;
+        const armRadiusFore = 0.056;
+        const sArm = Math.min(upSeg.dist - armRadiusUp, foreSeg.dist - armRadiusFore);
+        const armDist = Math.min(upSeg.dist, foreSeg.dist);
+        isArm =
+          ny > 0.36 &&
+          upSeg.rawT > -0.14 &&
+          armDist < 0.125 &&
+          sArm < sBody - 0.004 &&
+          (ny > 0.56 || ax > hipX + 0.062);
       }
 
       if (isArm) {
@@ -1896,18 +1848,6 @@ function autoRigStaticHumanoidGlb(
         }
       }
 
-      // If primary bone is a core body part (0..4 Hips/Spine/Chest/Neck/Head or 11..16 Legs),
-      // strictly eliminate any arm bone weights (5..10) so chest pecs, chin, and thighs stay 100% clean
-      const primaryBone = weldBoneIdx[w * 4];
-      if (primaryBone < 5 || primaryBone > 10) {
-        accumBoneW[5] = 0;
-        accumBoneW[6] = 0;
-        accumBoneW[7] = 0;
-        accumBoneW[8] = 0;
-        accumBoneW[9] = 0;
-        accumBoneW[10] = 0;
-      }
-
       const nBase = w * 4;
       for (let slot = 0; slot < 4; slot++) {
         let bestB = 0;
@@ -2018,7 +1958,6 @@ function hasValidSkinnedRig(root: THREE.Object3D): boolean {
 function parseGlbBuffer(
   buffer: ArrayBuffer,
   characterId?: CharacterId,
-  forceAutoRig: boolean = true,
 ): Promise<{ template: THREE.Group; scene: THREE.Group; autoRigged: boolean }> {
   return new Promise((resolve, reject) => {
     loader.parse(
@@ -2034,11 +1973,8 @@ function parseGlbBuffer(
             m.frustumCulled = false;
             const mats = Array.isArray(m.material) ? m.material : [m.material];
             for (const mat of mats) {
-              if (mat) {
-                mat.side = THREE.DoubleSide;
-                if ('envMapIntensity' in mat) {
-                  (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.9;
-                }
+              if (mat && 'envMapIntensity' in mat) {
+                (mat as THREE.MeshStandardMaterial).envMapIntensity = 0.9;
               }
             }
           }
@@ -2048,8 +1984,14 @@ function parseGlbBuffer(
         wrapper.add(scene);
         normalizeModelOrientationAndBounds(wrapper, scene);
 
-        // Keep the user's original rigging and skin weights 100% untouched as authored in their .glb file
-        resolve({ template: wrapper, scene, autoRigged: false });
+        // Auto-rig any unrigged or dummy-boned static mesh cleanly from its original stand
+        let autoRigged = false;
+        const preRig = extractHumanoidBones(wrapper);
+        if (preRig.mappedLimbCount < 6 || !hasValidSkinnedRig(wrapper)) {
+          autoRigged = autoRigStaticHumanoidGlb(wrapper, scene, characterId);
+        }
+
+        resolve({ template: wrapper, scene, autoRigged });
       },
       (err) => reject(err instanceof Error ? err : new Error('Failed to parse GLB 3D model.')),
     );
@@ -2073,11 +2015,8 @@ export async function uploadCharacterGlb(
     throw new Error('Sign in with your verified Admin Google account to save 3D models to the database.');
   }
 
-  onProgress?.(15);
   const buffer = await file.arrayBuffer();
-  onProgress?.(40);
-  const parsed = await parseGlbBuffer(buffer, characterId, true);
-  onProgress?.(70);
+  const parsed = await parseGlbBuffer(buffer, characterId);
   const { bones, boneCount } = extractHumanoidBones(parsed.template);
   const hasSkeleton = Boolean(
     bones.leftArm ||
@@ -2088,7 +2027,7 @@ export async function uploadCharacterGlb(
       bones.hips,
   );
 
-  // Save compact original .glb directly to local cache & IndexedDB (auto-rigged fast on parse!)
+  // Save compact original .glb directly to local cache & shared Firestore (auto-rigged fast on parse!)
   const localVersion = Date.now();
   const initialMeta: GlbSlotMeta = {
     characterId,
@@ -2100,42 +2039,31 @@ export async function uploadCharacterGlb(
     updatedAt: Date.now(),
     version: localVersion,
     cloudSynced: false,
-    flipped: false,
   };
   modelCache.set(characterId, { template: parsed.template, meta: initialMeta, buffer });
-  await saveBufferToDb(characterId, file.name, buffer, localVersion, false, false).catch(() => {});
+  await saveBufferToDb(characterId, file.name, buffer, localVersion, false).catch(() => {});
   notifyListeners();
-  onProgress?.(85);
 
-  let cloudSynced = false;
-  let finalVersion = localVersion;
-  try {
-    const cloudMeta = await saveCloudCharacterModel({
-      characterId,
-      fileName: file.name,
-      buffer,
-      hasSkeleton,
-      boneCount,
-      updatedByUid: user.uid,
-      updatedByName: user.displayName || user.email || 'Admin',
-      onProgress: (p) => onProgress?.(85 + Math.round(p * 0.15)),
-    });
-    cloudSynced = true;
-    finalVersion = cloudMeta.version;
-  } catch (cloudErr) {
-    console.warn('Firebase cloud upload skipped (quota reached or network); saved locally in IndexedDB:', cloudErr);
-  }
+  const cloudMeta = await saveCloudCharacterModel({
+    characterId,
+    fileName: file.name,
+    buffer,
+    hasSkeleton,
+    boneCount,
+    updatedByUid: user.uid,
+    updatedByName: user.displayName || user.email || 'Admin',
+    onProgress,
+  });
 
-  const finalMeta: GlbSlotMeta = {
+  const syncedMeta: GlbSlotMeta = {
     ...initialMeta,
-    version: finalVersion,
-    cloudSynced,
+    version: cloudMeta.version,
+    cloudSynced: true,
   };
-  modelCache.set(characterId, { template: parsed.template, meta: finalMeta, buffer });
-  await saveBufferToDb(characterId, file.name, buffer, finalVersion, cloudSynced, false).catch(() => {});
+  modelCache.set(characterId, { template: parsed.template, meta: syncedMeta, buffer });
+  await saveBufferToDb(characterId, file.name, buffer, cloudMeta.version, true).catch(() => {});
   notifyListeners();
-  onProgress?.(100);
-  return finalMeta;
+  return syncedMeta;
 }
 
 export async function syncCharacterGlbToCloud(
@@ -2169,14 +2097,9 @@ export async function syncCharacterGlbToCloud(
     updatedAt: Date.now(),
   };
   modelCache.set(characterId, { ...entry, meta: syncedMeta });
-  await saveBufferToDb(
-    characterId,
-    syncedMeta.fileName,
-    entry.buffer,
-    cloudMeta.version,
-    true,
-    entry.meta.flipped,
-  ).catch(() => {});
+  await saveBufferToDb(characterId, syncedMeta.fileName, entry.buffer, cloudMeta.version, true).catch(
+    () => {},
+  );
   notifyListeners();
   return syncedMeta;
 }
@@ -2191,73 +2114,6 @@ export async function removeCharacterGlb(characterId: CharacterId): Promise<void
   }
 }
 
-export async function clearAllCharacterGlbs(): Promise<void> {
-  modelCache.clear();
-  await clearAllBuffersFromDb().catch(() => {});
-  notifyListeners();
-  if (auth.currentUser?.emailVerified) {
-    const allIds: CharacterId[] = ['asian', 'african', 'western', 'middle_eastern'];
-    for (const id of allIds) {
-      deleteCloudCharacterModel(id).catch(() => {});
-    }
-  }
-}
-
-export async function flipCharacterGlbOrientation(characterId: CharacterId): Promise<void> {
-  const entry = modelCache.get(characterId);
-  if (!entry) return;
-  // Invert orientation by exactly 180° on wrapper
-  entry.template.rotation.y += Math.PI;
-  entry.template.updateMatrixWorld(true);
-  const nextFlipped = !entry.meta.flipped;
-  entry.meta.flipped = nextFlipped;
-  await saveBufferToDb(
-    characterId,
-    entry.meta.fileName,
-    entry.buffer,
-    entry.meta.version,
-    entry.meta.cloudSynced,
-    nextFlipped,
-  ).catch(() => {});
-  notifyListeners();
-}
-
-export async function reRigCharacterGlb(characterId: CharacterId): Promise<GlbSlotMeta> {
-  const entry = modelCache.get(characterId);
-  if (!entry) throw new Error('No model cached in this slot.');
-  const parsed = await parseGlbBuffer(entry.buffer, characterId, true);
-  if (entry.meta.flipped) {
-    parsed.template.rotation.y += Math.PI;
-    parsed.template.updateMatrixWorld(true);
-  }
-  const { bones, boneCount } = extractHumanoidBones(parsed.template);
-  const updatedMeta: GlbSlotMeta = {
-    ...entry.meta,
-    autoRigged: parsed.autoRigged,
-    boneCount,
-    hasSkeleton: Boolean(
-      bones.leftArm ||
-        bones.rightArm ||
-        bones.leftUpLeg ||
-        bones.rightUpLeg ||
-        bones.spine ||
-        bones.hips,
-    ),
-    updatedAt: Date.now(),
-  };
-  modelCache.set(characterId, { template: parsed.template, buffer: entry.buffer, meta: updatedMeta });
-  await saveBufferToDb(
-    characterId,
-    entry.meta.fileName,
-    entry.buffer,
-    entry.meta.version,
-    entry.meta.cloudSynced,
-    entry.meta.flipped,
-  ).catch(() => {});
-  notifyListeners();
-  return updatedMeta;
-}
-
 export async function hydrateStoredGlbs(): Promise<void> {
   // 1. Instant local IndexedDB cache hydration
   let hadLocal = false;
@@ -2265,11 +2121,7 @@ export async function hydrateStoredGlbs(): Promise<void> {
     const records = await loadAllBuffersFromDb();
     for (const rec of records) {
       try {
-        const { template, autoRigged } = await parseGlbBuffer(rec.buffer, rec.characterId, true);
-        if (rec.flipped) {
-          template.rotation.y += Math.PI;
-          template.updateMatrixWorld(true);
-        }
+        const { template, autoRigged } = await parseGlbBuffer(rec.buffer, rec.characterId);
         const { bones, boneCount } = extractHumanoidBones(template);
         const hasSkeleton = Boolean(
           bones.leftArm ||
@@ -2292,7 +2144,6 @@ export async function hydrateStoredGlbs(): Promise<void> {
             updatedAt: rec.updatedAt,
             version: rec.version ?? 0,
             cloudSynced: Boolean(rec.cloudSynced),
-            flipped: Boolean(rec.flipped),
           },
         });
         hadLocal = true;
@@ -2340,11 +2191,7 @@ export async function hydrateStoredGlbs(): Promise<void> {
 
         try {
           const buffer = await fetchCloudCharacterModelBuffer(cm);
-          const { template, autoRigged } = await parseGlbBuffer(buffer, cm.characterId, true);
-          if (existing?.meta.flipped) {
-            template.rotation.y += Math.PI;
-            template.updateMatrixWorld(true);
-          }
+          const { template, autoRigged } = await parseGlbBuffer(buffer, cm.characterId);
           const { bones, boneCount } = extractHumanoidBones(template);
           const hasSkeleton = Boolean(
             bones.leftArm ||
@@ -2368,23 +2215,14 @@ export async function hydrateStoredGlbs(): Promise<void> {
               updatedAt: Date.now(),
               version: cm.version,
               cloudSynced: true,
-              flipped: Boolean(existing?.meta.flipped),
             },
           });
-          await saveBufferToDb(
-            cm.characterId,
-            cm.fileName,
-            buffer,
-            cm.version,
-            true,
-            Boolean(existing?.meta.flipped),
-          ).catch(() => {});
+          await saveBufferToDb(cm.characterId, cm.fileName, buffer, cm.version, true).catch(
+            () => {},
+          );
           changed = true;
         } catch (err) {
-          const errStr = String(err);
-          if (!errStr.includes('Quota') && !errStr.includes('quota') && !errStr.includes('resource-exhausted')) {
-            console.error(`Failed to load cloud 3D model ${cm.characterId}:`, err);
-          }
+          console.error(`Failed to load cloud 3D model ${cm.characterId}:`, err);
         }
       }),
     );
