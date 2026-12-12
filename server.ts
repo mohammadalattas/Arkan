@@ -1,9 +1,9 @@
 import express from 'express';
+import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
-import { createServer as createViteServer } from 'vite';
 
 type CharacterId = 'asian' | 'african' | 'western' | 'middle_eastern';
 type FightStyleId = 1 | 2 | 3 | 4;
@@ -52,6 +52,21 @@ interface ClientConn {
   ws: WebSocket;
   roomId: string | null;
   isSpectator: boolean;
+  isAlive: boolean;
+}
+
+const allowedOrigins = new Set(
+  (process.env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean),
+);
+
+function isOriginAllowed(origin: string | undefined): boolean {
+  if (allowedOrigins.size === 0) return true;
+  if (!origin) return true;
+  const normalized = origin.trim().replace(/\/+$/, '');
+  return allowedOrigins.has(normalized);
 }
 
 function sanitizeStr(input: unknown, maxLen: number, fallback = ''): string {
@@ -244,23 +259,60 @@ function leaveCurrentRoom(client: ClientConn): void {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '256kb' }));
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, rooms: rooms.size, clients: clients.size });
+  app.get('/api/health', (req, res) => {
+    const origin = req.headers.origin;
+    if (origin && isOriginAllowed(origin)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    }
+    res.json({
+      ok: true,
+      service: 'arkan-pvp-ws',
+      rooms: rooms.size,
+      clients: clients.size,
+      uptimeSec: Math.round(process.uptime()),
+    });
   });
 
   const server = http.createServer(app);
-  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    maxPayload: 64 * 1024,
+    verifyClient: (info, done) => {
+      if (!isOriginAllowed(info.origin)) {
+        done(false, 403, 'Origin not allowed');
+        return;
+      }
+      done(true);
+    },
+  });
 
   // Broadcast consolidated PvP snapshots at 20 Hz for active rooms
-  setInterval(() => {
+  const snapshotInterval = setInterval(() => {
     for (const room of rooms.values()) {
       if (room.status !== 'playing' || room.liveStates.size === 0) continue;
       const fighters = Array.from(room.liveStates.values());
       broadcastToRoom(room, { type: 'pvp:snapshot', fighters, serverTime: Date.now() });
     }
   }, 50);
+
+  // 25s heartbeat keeps WebSockets alive across Render/Railway/Cloud Run proxies and clears dead clients
+  const heartbeatInterval = setInterval(() => {
+    for (const client of clients.values()) {
+      if (!client.isAlive) {
+        client.ws.terminate();
+        continue;
+      }
+      client.isAlive = false;
+      if (client.ws.readyState === WebSocket.OPEN) {
+        client.ws.ping();
+      }
+    }
+  }, 25000);
 
   wss.on('connection', (ws) => {
     const clientId = makeId('cli');
@@ -269,8 +321,13 @@ async function startServer() {
       ws,
       roomId: null,
       isSpectator: false,
+      isAlive: true,
     };
     clients.set(clientId, client);
+
+    ws.on('pong', () => {
+      client.isAlive = true;
+    });
 
     sendJson(ws, {
       type: 'welcome',
@@ -552,9 +609,11 @@ async function startServer() {
         }
 
         case 'pvp:finish': {
-          if (!client.roomId) return;
+          if (!client.roomId || client.isSpectator) return;
           const room = rooms.get(client.roomId);
           if (!room || room.status !== 'playing') return;
+          const isSeatedFighter = room.seats.some((s) => s.clientId === client.clientId);
+          if (!isSeatedFighter) return;
           room.status = 'finished';
           broadcastToRoom(room, {
             type: 'match:ended',
@@ -573,9 +632,12 @@ async function startServer() {
     });
   });
 
-  // Vite middleware in dev, static build in production
+  // Vite middleware in dev, static SPA if dist/ exists, or standalone WebSocket status endpoint
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
-  if (process.env.NODE_ENV !== 'production') {
+  const wsOnly = process.env.WS_ONLY === 'true';
+
+  if (process.env.NODE_ENV !== 'production' && !wsOnly) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -583,16 +645,43 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    const indexHtml = path.join(distPath, 'index.html');
+    if (!wsOnly && fs.existsSync(indexHtml)) {
+      app.use(express.static(distPath));
+      app.get('*', (_req, res) => {
+        res.sendFile(indexHtml);
+      });
+    } else {
+      app.get('/', (_req, res) => {
+        res.json({
+          ok: true,
+          service: 'arkan-pvp-ws',
+          wsPath: '/ws',
+          healthPath: '/api/health',
+        });
+      });
+    }
   }
 
   const PORT = Number(process.env.PORT) || 3000;
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`Arkan Multiplayer Server running on http://0.0.0.0:${PORT}`);
+    console.log(`Arkan Multiplayer Server running on http://0.0.0.0:${PORT} (ws: /ws)`);
   });
+
+  const shutdown = () => {
+    clearInterval(snapshotInterval);
+    clearInterval(heartbeatInterval);
+    for (const c of clients.values()) {
+      c.ws.close(1001, 'Server restarting');
+    }
+    wss.close(() => {
+      server.close(() => process.exit(0));
+    });
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }
 
 startServer().catch((err) => {

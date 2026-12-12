@@ -29,6 +29,7 @@ import {
   RoomState,
   RoomSummary,
 } from '../game/types';
+import { multiplayerClient } from '../services/multiplayerClient';
 
 interface MultiplayerLobbyProps {
   connected: boolean;
@@ -156,7 +157,15 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
           {!connected && (
             <div className="mb-4 flex items-center gap-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs text-amber-200">
               <ShieldAlert className="h-4 w-4 shrink-0 text-amber-400" />
-              Connecting to live PvP matchmaking server…
+              {multiplayerClient.isMissingExternalWsConfig() ? (
+                <span>
+                  Live PvP needs a hosted WebSocket server. Deploy <code>server.ts</code> to Render,
+                  Railway, or Cloud Run and set <code>VITE_WS_URL</code> (e.g.{' '}
+                  <code>wss://your-service.onrender.com/ws</code>) in your GitHub Repository Secrets.
+                </span>
+              ) : (
+                <span>Connecting to live PvP matchmaking server…</span>
+              )}
             </div>
           )}
 

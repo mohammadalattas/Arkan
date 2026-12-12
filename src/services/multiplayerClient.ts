@@ -24,15 +24,66 @@ export interface MultiplayerCallbacks {
   onError?: (message: string) => void;
 }
 
+function resolveWebSocketUrl(rawConfigured: string): {
+  url: string | null;
+  missingExternalConfig: boolean;
+} {
+  const trimmed = rawConfigured.trim();
+  if (trimmed) {
+    const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+      ? trimmed
+      : `wss://${trimmed}`;
+    try {
+      const parsed = new URL(withScheme);
+      if (parsed.protocol === 'https:') {
+        parsed.protocol = 'wss:';
+      } else if (parsed.protocol === 'http:') {
+        parsed.protocol = 'ws:';
+      } else if (parsed.protocol !== 'wss:' && parsed.protocol !== 'ws:') {
+        return { url: null, missingExternalConfig: true };
+      }
+      if (!parsed.pathname || parsed.pathname === '/') {
+        parsed.pathname = '/ws';
+      }
+      return { url: parsed.toString(), missingExternalConfig: false };
+    } catch {
+      return { url: null, missingExternalConfig: true };
+    }
+  }
+
+  // GitHub Pages serves static files only and cannot accept same-origin WebSockets
+  const host = window.location.hostname.toLowerCase();
+  if (host.endsWith('.github.io')) {
+    return { url: null, missingExternalConfig: true };
+  }
+
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return {
+    url: `${protocol}//${window.location.host}/ws`,
+    missingExternalConfig: false,
+  };
+}
+
 export class MultiplayerClient {
   private ws: WebSocket | null = null;
   private callbacks: MultiplayerCallbacks = {};
   private reconnectTimer: number | null = null;
+  private reconnectAttempt = 0;
   private closedManually = false;
+  private missingExternalConfig = false;
+  private activeUrl: string | null = null;
   public clientId: string | null = null;
 
   public setCallbacks(cb: MultiplayerCallbacks): void {
     this.callbacks = cb;
+  }
+
+  public isMissingExternalWsConfig(): boolean {
+    return this.missingExternalConfig;
+  }
+
+  public getActiveWsUrl(): string | null {
+    return this.activeUrl;
   }
 
   public connect(): void {
@@ -40,12 +91,18 @@ export class MultiplayerClient {
       return;
     }
     this.closedManually = false;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const configuredWsUrl = (import.meta.env.VITE_WS_URL || '').trim();
-    const url = configuredWsUrl || `${protocol}//${window.location.host}/ws`;
+    const configuredWsUrl = String(import.meta.env.VITE_WS_URL || '');
+    const resolved = resolveWebSocketUrl(configuredWsUrl);
+    this.missingExternalConfig = resolved.missingExternalConfig;
+    this.activeUrl = resolved.url;
+
+    if (!resolved.url) {
+      this.callbacks.onDisconnected?.();
+      return;
+    }
 
     try {
-      const ws = new WebSocket(url);
+      const ws = new WebSocket(resolved.url);
       this.ws = ws;
 
       ws.onmessage = (ev) => {
@@ -58,6 +115,7 @@ export class MultiplayerClient {
 
         switch (msg.type) {
           case 'welcome':
+            this.reconnectAttempt = 0;
             this.clientId = String(msg.clientId || '');
             this.callbacks.onConnected?.(this.clientId);
             if (Array.isArray(msg.rooms)) {
@@ -111,7 +169,9 @@ export class MultiplayerClient {
         this.ws = null;
         this.callbacks.onDisconnected?.();
         if (!this.closedManually) {
-          this.reconnectTimer = window.setTimeout(() => this.connect(), 2500);
+          const delayMs = Math.min(10000, 2500 + this.reconnectAttempt * 1500);
+          this.reconnectAttempt += 1;
+          this.reconnectTimer = window.setTimeout(() => this.connect(), delayMs);
         }
       };
 

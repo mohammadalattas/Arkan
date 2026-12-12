@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: arkan-pvp-ws
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev --no-audit --no-fund
+    startCommand: node server.ts
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.22.0
+      - key: NODE_ENV
+        value: production
+      - key: WS_ONLY
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        sync: false
