@@ -165,8 +165,6 @@ export type TouchFightAction =
   | 'run_toggle'
   | 'stop';
 
-export type MobileCameraHelperAction = 'turn_180' | 'face_nearest' | 'toggle_aim_zone';
-
 const MAX_PARTICLES = 90;
 const _vec3 = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
@@ -264,7 +262,7 @@ export class ArkanEngine {
 
   // Virtual mobile touch controls & 360° camera state
   private mobileCameraMode = false;
-  private touchLookSensitivity = 1.5;
+  private touchAutoAimHeld = false;
   private cameraTurnTargetYaw: number | null = null;
   private cameraPitchTarget: number | null = null;
   private touchMove = { x: 0, y: 0 };
@@ -463,6 +461,7 @@ export class ArkanEngine {
   public setMobileMode(enabled: boolean): void {
     if (this.mobileCameraMode === enabled) return;
     this.mobileCameraMode = enabled;
+    this.touchAutoAimHeld = false;
     this.cameraTurnTargetYaw = null;
     this.cameraPitchTarget = null;
     if (this.cameraMode === 'third') {
@@ -473,11 +472,10 @@ export class ArkanEngine {
     this.emitHud();
   }
 
-  public setTouchLookSensitivity(mult: number): void {
-    this.touchLookSensitivity = THREE.MathUtils.clamp(mult, 0.7, 2.6);
-  }
+  public setTouchAutoAim(active: boolean): void {
+    this.touchAutoAimHeld = active;
+    if (!active) return;
 
-  public triggerMobileCameraHelper(action: MobileCameraHelperAction): void {
     if (this.phase !== 'playing') return;
     if (this.playMode !== 'solo' && this.playMode !== 'pvp') return;
     this.lastTouchActivityAt = this.elapsedTime;
@@ -485,31 +483,11 @@ export class ArkanEngine {
     const player = this.fighters.find((f) => f.isPlayer);
     if (!player || player.state === 'ko') return;
 
-    if (action === 'turn_180') {
-      const baseYaw = this.cameraTurnTargetYaw ?? player.rotY;
-      this.cameraTurnTargetYaw = baseYaw + Math.PI;
-      return;
-    }
-
-    if (action === 'face_nearest') {
-      const enemy = this.findNearestEnemy(player);
-      if (enemy) {
-        this.cameraTurnTargetYaw = Math.atan2(enemy.x - player.x, enemy.z - player.z);
-        if (enemy.state === 'downed') {
-          this.cameraPitchTarget = -0.38;
-        }
-      }
-      return;
-    }
-
-    if (action === 'toggle_aim_zone') {
-      const aimed = this.findAimedEnemy(player);
-      if (this.playerAimZone === 'head') {
-        this.cameraPitchTarget = -0.14;
-      } else if (aimed && aimed.state === 'downed') {
-        this.cameraPitchTarget = -0.42;
-      } else {
-        this.cameraPitchTarget = 0.16;
+    const enemy = this.findNearestEnemy(player);
+    if (enemy) {
+      this.cameraTurnTargetYaw = Math.atan2(enemy.x - player.x, enemy.z - player.z);
+      if (enemy.state === 'downed') {
+        this.cameraPitchTarget = -0.38;
       }
     }
   }
@@ -528,16 +506,15 @@ export class ArkanEngine {
     const player = this.fighters.find((f) => f.isPlayer);
     if (!player || player.state === 'ko') return;
 
-    // Manual swipe immediately takes over from any quick-turn animation
+    // Manual swipe immediately takes over from auto-aim turn
     if (Math.abs(dx) > 0.4) this.cameraTurnTargetYaw = null;
     if (Math.abs(dy) > 0.4) this.cameraPitchTarget = null;
 
     if (this.isFreeLook360Active()) {
-      // Velocity-accelerated 360° aiming: precise on slow slides, fast 180°-360° whip on flicks
       const swipeSpeed = Math.hypot(dx, dy);
-      const accel = 1 + Math.min(1.85, swipeSpeed * 0.055);
-      const yawSens = 0.0068 * this.touchLookSensitivity * accel;
-      const pitchSens = 0.0052 * this.touchLookSensitivity * accel;
+      const accel = 1 + Math.min(1.5, swipeSpeed * 0.045);
+      const yawSens = 0.0075 * accel;
+      const pitchSens = 0.0056 * accel;
       player.rotY -= dx * yawSens;
       this.fpsPitch = THREE.MathUtils.clamp(this.fpsPitch - dy * pitchSens, -0.78, 0.72);
     } else {
@@ -1870,16 +1847,28 @@ export class ArkanEngine {
 
     const touchRecentlyActive = this.elapsedTime - this.lastTouchActivityAt < 2.0;
 
-    // Smooth camera-only quick-turn & pitch presets (cancelled instantly on manual slide)
+    // Auto-aim to nearest target ONLY when the player presses/holds the AIM button
+    if (this.touchAutoAimHeld) {
+      const enemy = this.findNearestEnemy(p);
+      if (enemy) {
+        this.cameraTurnTargetYaw = Math.atan2(enemy.x - p.x, enemy.z - p.z);
+        if (enemy.state === 'downed') {
+          this.cameraPitchTarget = -0.38;
+        }
+      }
+    }
+
     if (this.cameraTurnTargetYaw !== null) {
       let diff = this.cameraTurnTargetYaw - p.rotY;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
       if (Math.abs(diff) < 0.025) {
         p.rotY = this.cameraTurnTargetYaw;
-        this.cameraTurnTargetYaw = null;
+        if (!this.touchAutoAimHeld) {
+          this.cameraTurnTargetYaw = null;
+        }
       } else {
-        p.rotY += diff * (1 - Math.exp(-18 * dt));
+        p.rotY += diff * (1 - Math.exp(-22 * dt));
       }
     }
     if (this.cameraPitchTarget !== null) {
@@ -1888,7 +1877,7 @@ export class ArkanEngine {
         this.fpsPitch = this.cameraPitchTarget;
         this.cameraPitchTarget = null;
       } else {
-        this.fpsPitch += pDiff * (1 - Math.exp(-18 * dt));
+        this.fpsPitch += pDiff * (1 - Math.exp(-20 * dt));
       }
     }
 
@@ -3213,38 +3202,6 @@ export class ArkanEngine {
       limbsBroken: f.limbsBroken,
     }));
 
-    let offscreenThreatDir: 'left' | 'right' | 'behind' | null = null;
-    let offscreenThreatDist: number | undefined;
-    if (
-      player &&
-      player.state !== 'ko' &&
-      this.isFreeLook360Active() &&
-      this.phase === 'playing' &&
-      (this.playMode === 'solo' || this.playMode === 'pvp')
-    ) {
-      const nearest = this.findNearestEnemy(player);
-      if (nearest) {
-        const dx = nearest.x - player.x;
-        const dz = nearest.z - player.z;
-        const dist = Math.hypot(dx, dz);
-        if (dist > 0.3) {
-          const fwdX = Math.sin(player.rotY);
-          const fwdZ = Math.cos(player.rotY);
-          const rightX = -Math.cos(player.rotY);
-          const rightZ = Math.sin(player.rotY);
-          const fwdDot = (dx * fwdX + dz * fwdZ) / dist;
-          const rightDot = (dx * rightX + dz * rightZ) / dist;
-          if (fwdDot < -0.42) {
-            offscreenThreatDir = 'behind';
-            offscreenThreatDist = Math.round(dist * 10) / 10;
-          } else if (Math.abs(rightDot) > 0.56) {
-            offscreenThreatDir = rightDot > 0 ? 'right' : 'left';
-            offscreenThreatDist = Math.round(dist * 10) / 10;
-          }
-        }
-      }
-    }
-
     const replayMaxT =
       this.activeReplay?.replayFrames[this.activeReplay.replayFrames.length - 1]?.t ?? 0;
 
@@ -3258,8 +3215,6 @@ export class ArkanEngine {
       aimScreenY: this.mouseScreen.y,
       lockedTargetName: aimed ? aimed.name : null,
       lockedTargetDowned: aimed ? aimed.state === 'downed' : false,
-      offscreenThreatDir,
-      offscreenThreatDist,
       matchTime: this.matchTime,
       crowdHype: this.crowdHype,
       captureBanner,

@@ -27,12 +27,7 @@ import {
   signOutUser,
 } from './firebase';
 import { soundEngine } from './game/audio';
-import {
-  ArkanEngine,
-  MatchEndSummary,
-  MobileCameraHelperAction,
-  TouchFightAction,
-} from './game/engine';
+import { ArkanEngine, MatchEndSummary, TouchFightAction } from './game/engine';
 import {
   getAllGlbMeta,
   GlbSlotMeta,
@@ -149,7 +144,6 @@ function ArkanAppInner() {
     const narrowMobile = window.innerWidth < 768;
     return uaMobile || coarsePointer || narrowMobile;
   });
-  const [touchLookSensitivity, setTouchLookSensitivity] = useState<number>(1.5);
 
   // Modals
   const [showControls, setShowControls] = useState(false);
@@ -614,21 +608,13 @@ function ArkanAppInner() {
     engineRef.current?.toggleCameraMode();
   };
 
-  // Keep Three.js 360° mobile camera mode & swipe sensitivity synced
+  // Keep Three.js 360° mobile camera mode synced
   useEffect(() => {
     engineRef.current?.setMobileMode(touchControlsEnabled);
   }, [touchControlsEnabled]);
 
-  useEffect(() => {
-    engineRef.current?.setTouchLookSensitivity(touchLookSensitivity);
-  }, [touchLookSensitivity]);
-
   const handleToggleTouchControls = useCallback(() => {
     setTouchControlsEnabled((v) => !v);
-  }, []);
-
-  const handleCycleLookSensitivity = useCallback(() => {
-    setTouchLookSensitivity((prev) => (prev === 1 ? 1.5 : prev === 1.5 ? 2 : 1));
   }, []);
 
   const handleTouchMove = useCallback((x: number, y: number) => {
@@ -643,12 +629,12 @@ function ArkanAppInner() {
     engineRef.current?.setTouchBlock(held);
   }, []);
 
-  const handleTouchAction = useCallback((action: TouchFightAction) => {
-    engineRef.current?.triggerTouchAction(action);
+  const handleTouchAutoAim = useCallback((active: boolean) => {
+    engineRef.current?.setTouchAutoAim(active);
   }, []);
 
-  const handleCameraHelper = useCallback((action: MobileCameraHelperAction) => {
-    engineRef.current?.triggerMobileCameraHelper(action);
+  const handleTouchAction = useCallback((action: TouchFightAction) => {
+    engineRef.current?.triggerTouchAction(action);
   }, []);
 
   const isAccountFrozen = isPlayerAccountFrozen(profile);
@@ -729,14 +715,12 @@ function ArkanAppInner() {
           mode={selectedMode}
           muted={muted}
           touchControlsEnabled={touchControlsEnabled}
-          touchLookSensitivity={touchLookSensitivity}
-          onCycleLookSensitivity={handleCycleLookSensitivity}
           onToggleTouchControls={handleToggleTouchControls}
           onTouchMove={handleTouchMove}
           onTouchLook={handleTouchLook}
           onTouchBlock={handleTouchBlock}
+          onTouchAutoAim={handleTouchAutoAim}
           onTouchAction={handleTouchAction}
-          onCameraHelper={handleCameraHelper}
           onSelectStyle={handleLiveStyleChange}
           onToggleCamera={handleToggleCamera}
           onToggleMute={handleToggleMute}
