@@ -21,12 +21,15 @@ import {
   Home,
 } from 'lucide-react';
 import {
+  AI_DIFFICULTIES,
+  AiDifficultyId,
   ARENAS,
   ArenaId,
   CHARACTERS,
   CharacterId,
   FIGHT_STYLES,
   FightStyleId,
+  getAiDifficultyConfig,
   getCountryOption,
   getFightStyleConfig,
   MATCH_MODES,
@@ -39,6 +42,7 @@ interface TitleScreenProps {
   selectedStyle: FightStyleId;
   selectedArena: ArenaId;
   selectedMode: MatchModeId;
+  selectedDifficulty: AiDifficultyId;
   muted: boolean;
   isSignedIn: boolean;
   isAdmin: boolean;
@@ -52,6 +56,7 @@ interface TitleScreenProps {
   onSelectStyle: (id: FightStyleId) => void;
   onSelectArena: (id: ArenaId) => void;
   onSelectMode: (id: MatchModeId) => void;
+  onSelectDifficulty: (id: AiDifficultyId) => void;
   onStartMatch: () => void;
   onOpenMultiplayer: () => void;
   onOpenRankings: () => void;
@@ -74,6 +79,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   selectedStyle,
   selectedArena,
   selectedMode,
+  selectedDifficulty,
   muted,
   isSignedIn,
   isAdmin,
@@ -87,6 +93,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onSelectStyle,
   onSelectArena,
   onSelectMode,
+  onSelectDifficulty,
   onStartMatch,
   onOpenMultiplayer,
   onOpenRankings,
@@ -110,6 +117,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const activeStyle = getFightStyleConfig(selectedStyle);
   const activeArenaCfg = ARENAS.find((a) => a.id === selectedArena) ?? ARENAS[0];
   const activeModeCfg = MATCH_MODES.find((m) => m.id === selectedMode) ?? MATCH_MODES[0];
+  const activeDiffCfg = getAiDifficultyConfig(selectedDifficulty);
   const userCountry = profile ? getCountryOption(profile.countryCode) : null;
 
   // Dedicated Mobile-Friendly Interface when Mobile Mode is ON
@@ -268,7 +276,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
 
                 <span className="text-[11px] text-slate-300 truncate text-right min-w-0 hidden min-[380px]:inline">
-                  {activeStyle.shortName} · {activeArenaCfg.name} · {activeModeCfg.shortName}
+                  {activeStyle.shortName} · {activeArenaCfg.name} · {activeModeCfg.shortName} · {activeDiffCfg.shortName}
                 </span>
               </div>
 
@@ -383,6 +391,35 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                               }`}
                             >
                               {mode.shortName}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="text-[11px] font-semibold text-slate-400 mb-1">
+                        vs Computer Difficulty
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {AI_DIFFICULTIES.map((diff) => {
+                          const active = diff.id === selectedDifficulty;
+                          const activeClass =
+                            diff.id === 'extreme'
+                              ? 'bg-red-600 text-white border-red-400'
+                              : diff.id === 'hard'
+                                ? 'bg-orange-500 text-slate-950 border-orange-300'
+                                : 'bg-amber-500 text-slate-950 border-amber-300';
+                          return (
+                            <button
+                              key={diff.id}
+                              type="button"
+                              onClick={() => onSelectDifficulty(diff.id)}
+                              className={`min-h-[40px] px-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer truncate ${
+                                active ? activeClass : 'bg-[#181E2A] text-slate-200 border-white/10'
+                              }`}
+                            >
+                              {diff.shortName}
                             </button>
                           );
                         })}
@@ -1000,26 +1037,63 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </div>
               </div>
 
-              <div>
-                <div className="text-xs font-semibold text-slate-300 mb-1.5">Match Mode</div>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {MATCH_MODES.map((mode) => {
-                    const active = mode.id === selectedMode;
-                    return (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        onClick={() => onSelectMode(mode.id)}
-                        className={`px-2.5 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap truncate ${
-                          active
-                            ? 'bg-red-600 text-white border-red-500 font-semibold'
-                            : 'bg-[#181d27] text-slate-300 border-white/10 hover:text-white hover:border-white/25'
-                        }`}
-                      >
-                        {mode.shortName}
-                      </button>
-                    );
-                  })}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <div className="text-xs font-semibold text-slate-300 mb-1.5">Match Mode</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {MATCH_MODES.map((mode) => {
+                      const active = mode.id === selectedMode;
+                      return (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          onClick={() => onSelectMode(mode.id)}
+                          className={`px-2 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap truncate ${
+                            active
+                              ? 'bg-red-600 text-white border-red-500 font-semibold'
+                              : 'bg-[#181d27] text-slate-300 border-white/10 hover:text-white hover:border-white/25'
+                          }`}
+                        >
+                          {mode.shortName}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-baseline justify-between gap-1 mb-1.5">
+                    <span className="text-xs font-semibold text-slate-300">vs Computer</span>
+                    <span className="text-[10px] text-slate-400 truncate max-w-[130px]">
+                      {activeDiffCfg.name} AI
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {AI_DIFFICULTIES.map((diff) => {
+                      const active = diff.id === selectedDifficulty;
+                      const activeClass =
+                        diff.id === 'extreme'
+                          ? 'bg-red-600 text-white border-red-500 font-semibold'
+                          : diff.id === 'hard'
+                            ? 'bg-orange-500 text-slate-950 border-orange-400 font-semibold'
+                            : 'bg-amber-500 text-slate-950 border-amber-400 font-semibold';
+                      return (
+                        <button
+                          key={diff.id}
+                          type="button"
+                          onClick={() => onSelectDifficulty(diff.id)}
+                          title={diff.description}
+                          className={`px-2 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap truncate ${
+                            active
+                              ? activeClass
+                              : 'bg-[#181d27] text-slate-300 border-white/10 hover:text-white hover:border-white/25'
+                          }`}
+                        >
+                          {diff.shortName}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
             </div>

@@ -1,18 +1,17 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
+  setPersistence,
   signInWithPopup,
   signInWithRedirect,
   signOut,
   User,
 } from 'firebase/auth';
-import {
-  doc,
-  getDocFromServer,
-  getFirestore,
-} from 'firebase/firestore';
+import { getFirestore } from 'firebase/firestore';
+
 interface FirebaseAppletConfig {
   apiKey?: string;
   authDomain?: string;
@@ -52,48 +51,168 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-// Handle redirect result if signInWithRedirect was used
-getRedirectResult(auth).catch((err) => {
-  console.warn('Redirect sign-in result error:', err);
-});
-
 export const ADMIN_EMAIL = 'mohammad.attas@gmail.com';
+export const FIRESTORE_UPGRADE_URL =
+  'https://console.firebase.google.com/project/atomic-discovery-0sjh2/firestore/databases/ai-studio-arkan3dmartialar-379d23bc-78dd-4ad1-a2ce-40e443ceca21/data?openUpgradeDialog=true';
 
-export function isAdminUser(user: User | null): boolean {
-  if (!user) return false;
-  return user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase();
+const READ_QUOTA_COOLDOWN_KEY = 'arkan_firestore_read_quota_until_v2';
+const WRITE_QUOTA_COOLDOWN_KEY = 'arkan_firestore_write_quota_until_v2';
+const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+
+export function isQuotaError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    msg.includes('resource-exhausted') ||
+    msg.includes('Quota limit exceeded') ||
+    msg.includes('Quota exceeded') ||
+    msg.includes('Free daily read units') ||
+    msg.includes('Free daily write units')
+  );
 }
 
-export function signInAsAdmin(): User {
-  const mockAdminUser = {
-    uid: 'arkan_admin_dev_uid_734435824617',
-    email: ADMIN_EMAIL,
-    emailVerified: true,
-    displayName: 'Mohammad Attas (Admin)',
-    isAnonymous: false,
-    tenantId: null,
-    providerData: [{ providerId: 'google.com', email: ADMIN_EMAIL }],
-  } as unknown as User;
-  return mockAdminUser;
+function readCooldownFlag(key: string): boolean {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return false;
+    const until = Number(raw);
+    if (!Number.isFinite(until) || Date.now() > until) {
+      localStorage.removeItem(key);
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function writeCooldownFlag(key: string): void {
+  try {
+    localStorage.setItem(key, String(Date.now() + QUOTA_COOLDOWN_MS));
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+function clearCooldownFlag(key: string): void {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+export function isFirestoreReadQuotaExceeded(): boolean {
+  return readCooldownFlag(READ_QUOTA_COOLDOWN_KEY);
+}
+
+export function isFirestoreWriteQuotaExceeded(): boolean {
+  return readCooldownFlag(WRITE_QUOTA_COOLDOWN_KEY);
+}
+
+export function markFirestoreReadQuotaExceeded(): void {
+  writeCooldownFlag(READ_QUOTA_COOLDOWN_KEY);
+}
+
+export function markFirestoreWriteQuotaExceeded(): void {
+  writeCooldownFlag(WRITE_QUOTA_COOLDOWN_KEY);
+}
+
+export function clearFirestoreReadQuotaExceeded(): void {
+  clearCooldownFlag(READ_QUOTA_COOLDOWN_KEY);
+}
+
+export function clearFirestoreWriteQuotaExceeded(): void {
+  clearCooldownFlag(WRITE_QUOTA_COOLDOWN_KEY);
+}
+
+export function markFirestoreQuotaExceededFromError(err: unknown): void {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  const isWrite = msg.includes('Free daily write units') || msg.includes('write units');
+  const isRead = msg.includes('Free daily read units') || msg.includes('read units');
+  if (isWrite) {
+    markFirestoreWriteQuotaExceeded();
+  } else if (isRead) {
+    markFirestoreReadQuotaExceeded();
+  } else {
+    markFirestoreReadQuotaExceeded();
+    markFirestoreWriteQuotaExceeded();
+  }
+}
+
+export function markFirestoreQuotaExceeded(): void {
+  markFirestoreReadQuotaExceeded();
+  markFirestoreWriteQuotaExceeded();
+}
+
+export function clearFirestoreQuotaExceeded(): void {
+  // Only clear read cooldown on successful reads; never clear write cooldown from a read
+  clearFirestoreReadQuotaExceeded();
+}
+
+export function isFirestoreQuotaExceeded(): boolean {
+  return isFirestoreReadQuotaExceeded() || isFirestoreWriteQuotaExceeded();
+}
+
+export function isAdminUser(user: User | null): boolean {
+  if (!user || !user.email || !user.emailVerified) return false;
+  return user.email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+}
+
+function formatAuthError(err: unknown): Error {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+
+  if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+    return new Error('Google sign-in popup was closed before completing.');
+  }
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return new Error(
+      `Domain "${host}" is not authorized in Firebase Authentication > Settings > Authorized domains.`,
+    );
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return new Error('Google Sign-In is not enabled in Firebase Authentication.');
+  }
+  if (code === 'auth/network-request-failed') {
+    return new Error('Network error during Google sign-in. Check your connection and try again.');
+  }
+  return err instanceof Error ? err : new Error('Google sign-in failed.');
+}
+
+export async function resolvePendingRedirectSignIn(): Promise<{
+  user: User | null;
+  errorMessage: string | null;
+}> {
+  try {
+    const result = await getRedirectResult(auth);
+    return { user: result?.user ?? null, errorMessage: null };
+  } catch (err) {
+    return { user: null, errorMessage: formatAuthError(err).message };
+  }
 }
 
 export async function signInWithGoogle(): Promise<User | null> {
   try {
+    await setPersistence(auth, browserLocalPersistence).catch(() => {});
     const result = await signInWithPopup(auth, googleProvider);
     return result.user;
-  } catch (err: unknown) {
-    const code = (err as { code?: string })?.code || '';
+  } catch (err) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code || '')
+        : '';
+
     if (
       code === 'auth/popup-blocked' ||
-      code === 'auth/popup-closed-by-user' ||
-      code === 'auth/cancelled-popup-request' ||
-      code === 'auth/unauthorized-domain'
+      code === 'auth/operation-not-supported-in-this-environment'
     ) {
-      console.warn('Popup blocked or cancelled, falling back to redirect authentication:', code);
       await signInWithRedirect(auth, googleProvider);
       return null;
     }
-    throw err;
+    throw formatAuthError(err);
   }
 }
 
@@ -127,36 +246,16 @@ export interface FirestoreErrorInfo {
   };
 }
 
-let quotaExceededTripped = false;
-
-export function isQuotaExceeded(): boolean {
-  return quotaExceededTripped;
-}
-
-export function setQuotaExceeded(): void {
-  quotaExceededTripped = true;
-}
-
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null,
 ): never {
-  const errStr = error instanceof Error ? error.message : String(error);
-  const isQuotaError =
-    errStr.includes('Quota') ||
-    errStr.includes('quota') ||
-    errStr.includes('resource-exhausted') ||
-    errStr.includes('429');
-
-  if (isQuotaError) {
-    quotaExceededTripped = true;
-    console.warn(`Firestore quota limit exceeded on [${operationType}] ${path}. Continuing using local cache/state.`);
-    throw new Error('Firestore quota exceeded (offline fallback active).');
+  if (isQuotaError(error)) {
+    markFirestoreQuotaExceededFromError(error);
   }
-
   const errInfo: FirestoreErrorInfo = {
-    error: errStr,
+    error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -176,14 +275,3 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function testConnection(): Promise<void> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
-  }
-}
-
-testConnection();

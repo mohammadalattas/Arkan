@@ -219,16 +219,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isReplayExpired(data) {
+      return (('expiresAt' in data) && data.expiresAt is timestamp && data.expiresAt <= request.time)
+        || (('createdAt' in data) && data.createdAt is timestamp && data.createdAt <= request.time - duration.value(1, 'd'));
+    }
+
     function isValidRecordedMatch(data) {
       return data.keys().hasAll([
           'createdByUid', 'arena', 'mode', 'isPvp',
           'winnerName', 'winnerCountry', 'winnerCharacter', 'winnerFlagUrl',
-          'durationSec', 'participants', 'replayFrames', 'createdAt'
+          'durationSec', 'participants', 'replayFrames', 'expiresAt', 'createdAt'
         ])
         && data.keys().hasOnly([
           'createdByUid', 'arena', 'mode', 'isPvp',
           'winnerName', 'winnerCountry', 'winnerCharacter', 'winnerFlagUrl',
-          'durationSec', 'participants', 'replayFrames', 'createdAt'
+          'durationSec', 'participants', 'replayFrames', 'expiresAt', 'createdAt'
         ])
         && isValidId(data.createdByUid)
         && data.arena in ['street', 'ring', 'mall', 'beach']
@@ -243,6 +248,7 @@ service cloud.firestore {
         && data.participants[0] is map
         && data.replayFrames is list && data.replayFrames.size() >= 1 && data.replayFrames.size() <= 260
         && data.replayFrames[0] is map
+        && data.expiresAt is timestamp
         && data.createdAt is timestamp;
     }
 
@@ -626,7 +632,7 @@ service cloud.firestore {
       allow delete: if isValidId(adId) && isAdmin();
     }
 
-    // Recorded Spectator Matches (Publicly watchable by spectators & players)
+    // Recorded Spectator Matches (1-day retention, publicly watchable, auto-purged after 24h)
     match /recordedMatches/{matchId} {
       allow get: if isValidId(matchId);
       allow list: if request.query.limit <= 60;
@@ -635,9 +641,13 @@ service cloud.firestore {
         && isVerifiedUser()
         && isValidRecordedMatch(incoming())
         && incoming().createdByUid == request.auth.uid
-        && incoming().createdAt == request.time;
+        && incoming().createdAt == request.time
+        && incoming().expiresAt >= request.time + duration.value(23, 'h')
+        && incoming().expiresAt <= request.time + duration.value(25, 'h');
 
-      allow update, delete: if isValidId(matchId) && isAdmin();
+      allow update: if isValidId(matchId) && isAdmin();
+      allow delete: if isValidId(matchId)
+        && (isAdmin() || (isVerifiedUser() && isReplayExpired(existing())));
     }
 
     // Content Moderation Reports (Nudity / Bad Language)

@@ -301,6 +301,10 @@
         "replayFrames": {
           "type": "array"
         },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -318,6 +322,7 @@
         "durationSec",
         "participants",
         "replayFrames",
+        "expiresAt",
         "createdAt"
       ]
     },

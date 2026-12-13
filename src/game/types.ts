@@ -61,6 +61,44 @@ export interface MatchModeConfig {
   maxPlayers: number;
 }
 
+export type AiDifficultyId = 'medium' | 'hard' | 'extreme';
+
+export interface AiDifficultyConfig {
+  id: AiDifficultyId;
+  name: string;
+  shortName: string;
+  description: string;
+  accentHex: string;
+}
+
+export const AI_DIFFICULTIES: AiDifficultyConfig[] = [
+  {
+    id: 'medium',
+    name: 'Medium',
+    shortName: 'Medium',
+    description: 'Balanced martial artist — fair reactions and standard aggression.',
+    accentHex: '#F59E0B',
+  },
+  {
+    id: 'hard',
+    name: 'Hard',
+    shortName: 'Hard',
+    description: 'Tactical veteran — sharp blocks, fast combos, and headshots.',
+    accentHex: '#F97316',
+  },
+  {
+    id: 'extreme',
+    name: 'Extreme',
+    shortName: 'Extreme',
+    description: 'Grandmaster — lethal counters, limb breaks, and relentless pressure.',
+    accentHex: '#EF4444',
+  },
+];
+
+export function getAiDifficultyConfig(id?: AiDifficultyId): AiDifficultyConfig {
+  return AI_DIFFICULTIES.find((d) => d.id === id) ?? AI_DIFFICULTIES[0];
+}
+
 export interface CountryOption {
   code: string;
   name: string;
@@ -394,6 +432,7 @@ export interface CombatCallout {
 
 export interface MatchHUDState {
   playMode: EnginePlayMode;
+  difficulty?: AiDifficultyId;
   fighters: FighterHUDState[];
   cameraMode: CameraMode;
   pointerLocked: boolean;
@@ -586,6 +625,9 @@ export interface ReplayFrame {
   f: ReplayFighterPose[];
 }
 
+export const REPLAY_RETENTION_DAYS = 1;
+export const REPLAY_RETENTION_MS = REPLAY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
 export interface RecordedMatch {
   id: string;
   createdByUid: string;
@@ -599,7 +641,40 @@ export interface RecordedMatch {
   durationSec: number;
   participants: RecordedParticipant[];
   replayFrames: ReplayFrame[];
+  expiresAt?: unknown;
   createdAt?: unknown;
+}
+
+export function getRecordedMatchExpiresAtMs(
+  match: Pick<RecordedMatch, 'createdAt' | 'expiresAt'>,
+): number | null {
+  const expMs = timestampToMillis(match.expiresAt);
+  if (expMs !== null) return expMs;
+  const createdMs = timestampToMillis(match.createdAt);
+  if (createdMs !== null) return createdMs + REPLAY_RETENTION_MS;
+  return null;
+}
+
+export function isRecordedMatchExpired(
+  match: Pick<RecordedMatch, 'createdAt' | 'expiresAt'>,
+  nowMs = Date.now(),
+): boolean {
+  const expMs = getRecordedMatchExpiresAtMs(match);
+  return expMs !== null && expMs <= nowMs;
+}
+
+export function getReplayRemainingLabel(
+  match: Pick<RecordedMatch, 'createdAt' | 'expiresAt'>,
+  nowMs = Date.now(),
+): string | null {
+  const expMs = getRecordedMatchExpiresAtMs(match);
+  if (expMs === null) return null;
+  const diff = expMs - nowMs;
+  if (diff <= 0) return 'Expired';
+  const hours = Math.floor(diff / (60 * 60 * 1000));
+  if (hours >= 1) return `${hours}h left`;
+  const mins = Math.max(1, Math.ceil(diff / (60 * 1000)));
+  return `${mins}m left`;
 }
 
 export type ReportTargetType = 'ad' | 'flag' | 'song';

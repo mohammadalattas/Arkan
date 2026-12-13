@@ -10,16 +10,11 @@ import {
   ShieldAlert,
   CloudUpload,
   Database,
-  RotateCw,
-  Wand2,
 } from 'lucide-react';
 import { CHARACTERS, CharacterId } from '../game/types';
 import {
-  clearAllCharacterGlbs,
-  flipCharacterGlbOrientation,
   GlbSlotMeta,
   removeCharacterGlb,
-  reRigCharacterGlb,
   syncCharacterGlbToCloud,
   uploadCharacterGlb,
 } from '../game/glbLoader';
@@ -70,7 +65,6 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
     );
   }
 
-  const hasAnyModels = Object.keys(glbMeta).length > 0;
   const unsyncedIds = CHARACTERS.map((c) => c.id).filter((id) => {
     const m = glbMeta[id];
     return Boolean(m && !m.cloudSynced);
@@ -84,15 +78,19 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
     try {
       const meta = await uploadCharacterGlb(charId, file, (pct) => setProgressPct(pct));
       onModelsChanged();
-      onNotify(
-        meta.autoRigged
-          ? `Saved 3D model (${meta.boneCount} auto-rigged bones) for ${charId.replace('_', ' ')}!`
-          : meta.hasSkeleton
-            ? `Saved rigged 3D model (${meta.boneCount} bones) for ${charId.replace('_', ' ')}!`
-            : `Saved 3D GLB model for ${charId.replace('_', ' ')}!`,
-      );
+      if (meta.cloudSynced) {
+        onNotify(
+          meta.hasSkeleton
+            ? `Saved original rigged 3D model (${meta.boneCount} bones) to shared database for ${charId.replace('_', ' ')}!`
+            : `Saved original 3D GLB model to shared database for ${charId.replace('_', ' ')}!`,
+        );
+      } else {
+        onNotify(
+          `Loaded original 3D model locally for ${charId.replace('_', ' ')} (cloud sync queued until database quota resets).`,
+        );
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save GLB model.');
+      setError(err instanceof Error ? err.message : 'Failed to save GLB model to database.');
     } finally {
       setBusyId(null);
       setProgressPct(0);
@@ -130,7 +128,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
     }
     setBusyId(null);
     setProgressPct(0);
-    onNotify('Local 3D models synced to the shared database!');
+    onNotify('All local 3D models synced to the shared database!');
   };
 
   const handleRemove = async (charId: CharacterId) => {
@@ -139,46 +137,9 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
     try {
       await removeCharacterGlb(charId);
       onModelsChanged();
-      onNotify('Removed custom 3D model and reverted fighter to clean default.');
+      onNotify('Removed custom 3D model from database and reverted fighter.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove model.');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleResetAll = async () => {
-    if (!window.confirm('Remove all previous custom 3D models and reset all fighters to clean default builds?')) {
-      return;
-    }
-    setError(null);
-    setBusyId('asian');
-    try {
-      await clearAllCharacterGlbs();
-      onModelsChanged();
-      onNotify('All previous 3D models removed cleanly. Ready for fresh upload!');
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to clear models.');
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const handleFlip180 = (charId: CharacterId) => {
-    flipCharacterGlbOrientation(charId);
-    onModelsChanged();
-    onNotify(`Flipped ${charId.replace('_', ' ')} orientation 180°!`);
-  };
-
-  const handleReRig = async (charId: CharacterId) => {
-    setError(null);
-    setBusyId(charId);
-    try {
-      const meta = await reRigCharacterGlb(charId);
-      onModelsChanged();
-      onNotify(`Re-rigged ${charId.replace('_', ' ')} cleanly with 17-bone skeleton and bounded skinning!`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to re-rig model.');
     } finally {
       setBusyId(null);
     }
@@ -198,34 +159,19 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
                 Shared 3D Character Models (.GLB)
               </h2>
               <p className="text-xs text-slate-400">
-                Upload original .GLB models — auto-rigged cleanly, facing forward, with flawless skinning
+                Upload once as Admin — original .GLB models stay completely untouched and move by each fighting style
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            {hasAnyModels && (
-              <button
-                type="button"
-                onClick={handleResetAll}
-                disabled={busyId !== null}
-                title="Remove all previous builds and start fresh"
-                className="inline-flex items-center gap-1 rounded-lg border border-red-500/35 bg-red-500/15 px-2.5 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-50 cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-                Reset All Models
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Close 3D models modal"
-              className="rounded-lg bg-[#1A202C] p-2 text-slate-300 hover:bg-[#252D3D] cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close 3D models modal"
+            className="rounded-lg bg-[#1A202C] p-2 text-slate-300 hover:bg-[#252D3D] cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
         {/* Body */}
@@ -233,8 +179,8 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3.5 text-xs text-amber-100">
             <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <div>
-              <strong className="text-white">Clean Auto-Rigging Engine:</strong>{' '}
-              Upload original <code>.glb</code> models (up to 25 MB). Models are auto-rigged cleanly from their original stand: African &amp; Asian characters with hands down, Western &amp; Middle Eastern with hands up (guard up). Forward facing (+Z) is enforced, and chest pecs, chin, and thighs are protected from skin pulling.
+              <strong className="text-white">Original .GLB Preservation:</strong>{' '}
+              Your uploaded <code>.glb</code> model (up to 25 MB) is kept exactly as downloaded with zero geometry, texture, orientation, or bone edits — moving strictly according to your chosen fighting style.
             </div>
           </div>
 
@@ -243,7 +189,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
               <div className="flex items-center gap-2">
                 <Database className="h-4 w-4 shrink-0 text-sky-400" />
                 <span>
-                  <strong>{unsyncedIds.length}</strong> 3D model{unsyncedIds.length > 1 ? 's' : ''} saved locally.
+                  <strong>{unsyncedIds.length}</strong> local 3D model{unsyncedIds.length > 1 ? 's' : ''} waiting to sync to the shared cloud database.
                 </span>
               </div>
               <button
@@ -253,7 +199,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-60 cursor-pointer"
               >
                 <CloudUpload className="h-3.5 w-3.5" />
-                {busyId ? `Syncing ${progressPct}%…` : 'Sync to Cloud DB'}
+                {busyId ? `Syncing ${progressPct}%…` : 'Sync All to DB'}
               </button>
             </div>
           )}
@@ -293,7 +239,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
-                              ACTIVE LOCALLY
+                              LOCAL ONLY
                             </span>
                           )
                         ) : (
@@ -306,11 +252,9 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
                       {meta ? (
                         <div className="mt-1 text-[11px] text-slate-300 truncate">
                           {meta.fileName} ({formatMb(meta.sizeBytes)}) ·{' '}
-                          {meta.autoRigged
-                            ? `Auto-Rigged (${meta.boneCount} bones)`
-                            : meta.hasSkeleton
-                              ? `Rigged (${meta.boneCount} bones)`
-                              : 'Static 3D Sculpt'}
+                          {meta.hasSkeleton
+                            ? `Original Rig (${meta.boneCount} bones)`
+                            : 'Original 3D Model'}
                         </div>
                       ) : (
                         <div className="mt-1 text-[11px] text-slate-400">
@@ -345,7 +289,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
                         <Upload className="h-3.5 w-3.5" />
                         {isBusy
                           ? progressPct > 0
-                            ? `Rigging ${progressPct}%…`
+                            ? `Saving ${progressPct}%…`
                             : 'Uploading…'
                           : meta
                             ? 'Replace .GLB'
@@ -367,32 +311,8 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
                         <button
                           type="button"
                           disabled={busyId !== null}
-                          onClick={() => handleReRig(char.id)}
-                          title="Re-rig model with clean anatomical 17-bone skeleton and bounded skinning"
-                          className="rounded-lg border border-amber-400/30 bg-amber-500/15 p-1.5 text-amber-300 hover:bg-amber-500/25 cursor-pointer"
-                        >
-                          <Wand2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-
-                      {meta && (
-                        <button
-                          type="button"
-                          disabled={busyId !== null}
-                          onClick={() => handleFlip180(char.id)}
-                          title="Flip orientation 180°"
-                          className="rounded-lg border border-white/15 bg-[#1A202C] p-1.5 text-slate-200 hover:bg-[#252D3D] cursor-pointer"
-                        >
-                          <RotateCw className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-
-                      {meta && (
-                        <button
-                          type="button"
-                          disabled={busyId !== null}
                           onClick={() => handleRemove(char.id)}
-                          title="Remove custom 3D model and revert to built-in 3D fighter"
+                          title="Remove from database and revert to built-in 3D fighter"
                           className="rounded-lg border border-red-500/35 bg-red-500/15 p-1.5 text-red-300 hover:bg-red-500/25 cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />

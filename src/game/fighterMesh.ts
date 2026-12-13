@@ -8,7 +8,7 @@ import {
   createTorsoShadingMap,
   PBRMapSet,
 } from './textures';
-import { CharacterConfig, CharacterId, FighterStateKind, FightStyleId } from './types';
+import { CharacterConfig, FighterStateKind, FightStyleId } from './types';
 
 export interface FighterRig {
   root: THREE.Group;
@@ -397,11 +397,11 @@ export function createFighterRig(
   root.add(teamRing);
 
   const bodyPivot = new THREE.Group();
-  bodyPivot.scale.set(...config.buildScale);
   root.add(bodyPivot);
 
-  // Container for procedural anatomy (hidden automatically if user uploaded a Meshy .glb for this fighter)
+  // Container for procedural anatomy (hidden automatically if user uploaded a .glb for this fighter)
   const proceduralGroup = new THREE.Group();
+  proceduralGroup.scale.set(...config.buildScale);
   bodyPivot.add(proceduralGroup);
 
   const glbInstance = instantiateCharacterGlb(config.id);
@@ -1929,30 +1929,20 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
       poseGlbLimbFromDown(glb, glb.bones.rightLeg, _glbPoseQuat);
       resetGlbBoneToRest(glb, glb.bones.rightFoot);
     } else {
-      // Unrigged static sculpt: dynamic whole-body combat lean, lunge, weave & strike rotation
+      // Unrigged original .glb: move whole fighter strictly by fighting style stance, footwork, and strike lunge
       const lungeZ =
         state === 'attack_left' || state === 'attack_right' || state === 'attack_kick'
           ? Math.sin(Math.min(1, t * 1.25) * Math.PI) * 0.28
           : 0;
-      glb.group.position.set(0, 0, lungeZ);
-      glb.group.rotation.set(torsoX * 0.75, torsoY * 0.8, torsoZ * 0.75, 'YXZ');
+      const isDownedOrKo = state === 'downed' || state === 'ko';
+      glb.group.position.set(0, 0, isDownedOrKo ? 0 : lungeZ);
+      glb.group.rotation.set(
+        isDownedOrKo ? 0 : torsoX * 0.65,
+        isDownedOrKo ? 0 : torsoY * 0.85,
+        isDownedOrKo ? 0 : torsoZ * 0.65,
+        'YXZ',
+      );
     }
-  }
-}
-
-export function swapFighterGlb(rig: FighterRig, charId: CharacterId): void {
-  if (rig.glbInstance) {
-    rig.bodyPivot.remove(rig.glbInstance.group);
-    rig.glbInstance.hitFlashMaterials.forEach((rec) => rec.mat.dispose());
-    rig.glbInstance = null;
-  }
-  const newGlb = instantiateCharacterGlb(charId);
-  rig.glbInstance = newGlb;
-  if (newGlb) {
-    rig.proceduralGroup.visible = false;
-    rig.bodyPivot.add(newGlb.group);
-  } else {
-    rig.proceduralGroup.visible = true;
   }
 }
 

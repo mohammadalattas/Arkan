@@ -287,17 +287,24 @@ function leaveCurrentRoom(client: ClientConn): void {
   const seat = room.seats.find((s) => s.clientId === client.clientId);
   if (seat) {
     seat.clientId = null;
-    seat.uid = '';
-    seat.displayName = '';
-    seat.countryCode = 'US';
-    seat.countryName = 'United States';
-    seat.flagImageUrl = '';
-    seat.entranceSongUrl = '';
-    seat.entranceSongTitle = '';
-    seat.characterId = null;
-    seat.styleId = null;
-    seat.isAI = false;
-    cancelCountdown(room);
+    if (room.status === 'playing') {
+      seat.isAI = true;
+      if (!seat.displayName.endsWith(' (AI)')) {
+        seat.displayName = `${seat.displayName || 'Fighter'} (AI)`;
+      }
+    } else {
+      seat.uid = '';
+      seat.displayName = '';
+      seat.countryCode = 'US';
+      seat.countryName = 'United States';
+      seat.flagImageUrl = '';
+      seat.entranceSongUrl = '';
+      seat.entranceSongTitle = '';
+      seat.characterId = null;
+      seat.styleId = null;
+      seat.isAI = false;
+      cancelCountdown(room);
+    }
   }
 
   const remainingHumans = room.seats.filter((s) => s.clientId !== null);

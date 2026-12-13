@@ -253,7 +253,7 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
                 ? 'LIVE'
                 : hud.playMode === 'pvp'
                   ? `PvP · ${hud.cameraMode === 'fps' ? '1P' : '3P'}`
-                  : `${mode === '1v1' ? '1v1' : mode === '2v2' ? '2v2' : 'FFA'} · ${
+                  : `${mode === '1v1' ? '1v1' : mode === '2v2' ? '2v2' : 'FFA'} · ${(hud.difficulty ?? 'medium').toUpperCase()} · ${
                       hud.cameraMode === 'fps' ? '1P' : '3P'
                     }`}
           </span>

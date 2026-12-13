@@ -9,10 +9,10 @@ import {
   createFirstPersonRig,
   FighterRig,
   FirstPersonRig,
-  swapFighterGlb,
 } from './fighterMesh';
 import { createContactShadowTexture } from './textures';
 import {
+  AiDifficultyId,
   AimZone,
   ArenaId,
   CameraMode,
@@ -153,6 +153,7 @@ export interface MatchConfig {
   playerStyle: FightStyleId;
   arena: ArenaId;
   mode: MatchModeId;
+  difficulty?: AiDifficultyId;
 }
 
 export type TouchFightAction =
@@ -216,6 +217,7 @@ export class ArkanEngine {
     playerStyle: 1,
     arena: 'ring',
     mode: '1v1',
+    difficulty: 'medium',
   };
 
   private playMode: EnginePlayMode = 'solo';
@@ -741,11 +743,6 @@ export class ArkanEngine {
   }
 
   public refreshModels(): void {
-    for (const f of this.fighters) {
-      if (f.rig && f.characterId) {
-        swapFighterGlb(f.rig, f.characterId);
-      }
-    }
     if (this.phase === 'title') {
       this.setupSoloScene(this.config, true);
     }
@@ -901,6 +898,20 @@ export class ArkanEngine {
 
   public setPvpHost(isHost: boolean): void {
     this.pvpIsHost = isHost;
+  }
+
+  public syncPvpRoomState(room: RoomState, myClientId: string | null): void {
+    this.pvpIsHost = Boolean(myClientId && room.hostClientId === myClientId);
+    if (this.playMode !== 'pvp') return;
+    for (const seat of room.seats) {
+      if (seat.isAI) {
+        const fighter = this.fighters.find((f) => f.seatIndex === seat.seatIndex);
+        if (fighter && !fighter.isPlayer) {
+          fighter.isRemoteHuman = false;
+          fighter.name = seat.displayName || fighter.name;
+        }
+      }
+    }
   }
 
   public forceRemoteMatchEnd(winnerText: string, winnerReason: string): void {
@@ -1141,10 +1152,19 @@ export class ArkanEngine {
       }
     } else if (ev.type === 'break') {
       const limb = ev.limb ?? 'arm';
+      attacker.state = 'breaking';
+      attacker.stateTime = 0;
+      attacker.stateDuration = 0.55;
+      attacker.capturePartnerId = null;
+      attacker.capturedPart = null;
+      attacker.captureTimer = 0;
+      attacker.limbsBroken += 1;
+
       victim.hp = 0;
       victim.state = 'ko';
       victim.capturePartnerId = null;
       victim.capturedPart = null;
+      victim.captureTimer = 0;
       victim.hitFlash = 1.0;
       soundEngine.playLimbBreak();
       this.spawnBurst(victim.x, 1.1, victim.z, 26, 0xef4444);
@@ -1152,10 +1172,22 @@ export class ArkanEngine {
       if (victimIsLocalAuth) {
         this.forcePvpSyncNow(victim);
       }
-    } else if (ev.type === 'release' && (victimIsLocalAuth || attacker.isPlayer || this.playMode === 'spectate_live')) {
-      this.releaseCapture(victim, true);
-      if (victimIsLocalAuth) {
-        this.forcePvpSyncNow(victim);
+    } else if (ev.type === 'release') {
+      const attackerIsLocalAuth = attacker.isPlayer || (!attacker.isRemoteHuman && this.pvpIsHost);
+      if (victimIsLocalAuth || attackerIsLocalAuth || this.playMode === 'spectate_live') {
+        const releaseTarget =
+          victim.capturePartnerId === attacker.id
+            ? victim
+            : attacker.capturePartnerId === victim.id
+              ? attacker
+              : victim;
+        this.releaseCapture(releaseTarget, true);
+        if (victimIsLocalAuth) {
+          this.forcePvpSyncNow(victim);
+        }
+        if (attackerIsLocalAuth) {
+          this.forcePvpSyncNow(attacker);
+        }
       }
     }
   }
@@ -1442,7 +1474,7 @@ export class ArkanEngine {
     const spawns = this.getSpawnTransforms(room.mode);
 
     if (!isSpectator) {
-      const mySeat = room.seats[localSeatIndex];
+      const mySeat = room.seats.find((s) => s.seatIndex === localSeatIndex) ?? room.seats[localSeatIndex];
       const myChar = getCharacterConfig(mySeat?.characterId ?? 'middle_eastern');
       this.fpRig = createFirstPersonRig(myChar, maxAniso);
       this.fpRig.root.visible = this.cameraMode === 'fps';
@@ -2252,17 +2284,104 @@ export class ArkanEngine {
     }
   }
 
+  private getActiveAiDifficulty(): AiDifficultyId {
+    return this.playMode === 'solo' ? (this.config.difficulty ?? 'medium') : 'medium';
+  }
+
   private updateAI(ai: FighterActor, dt: number): void {
+    const diffLevel = this.getActiveAiDifficulty();
+    const aiTuning =
+      diffLevel === 'extreme'
+        ? {
+            breakDelay: 0.56,
+            standupTime: 1.15,
+            downedCaptureChance: 0.42,
+            downedBlockChance: 0.65,
+            blockChance: 0.54,
+            captureRollMax: 0.78,
+            blockHold: 0.24,
+            styleSwitchChance: 0.2,
+            aimHeadChance: 0.74,
+            headshotFinishAim: 0.92,
+            downedStompAimHead: 0.9,
+            downedStompCooldown: 0.62,
+            attackCooldownMin: 0.13,
+            attackCooldownSpan: 0.18,
+            jumpBackThreshold: 0.93,
+            jumpGapChance: 0.38,
+            jumpGapCooldown: 0.7,
+            downedGroundCaptureChance: 0.26,
+            turnRate: 18,
+            walkSpeed: 5.1,
+            runSpeed: 7.8,
+          }
+        : diffLevel === 'hard'
+          ? {
+              breakDelay: 0.78,
+              standupTime: 1.75,
+              downedCaptureChance: 0.26,
+              downedBlockChance: 0.42,
+              blockChance: 0.38,
+              captureRollMax: 0.52,
+              blockHold: 0.34,
+              styleSwitchChance: 0.13,
+              aimHeadChance: 0.56,
+              headshotFinishAim: 0.78,
+              downedStompAimHead: 0.7,
+              downedStompCooldown: 0.82,
+              attackCooldownMin: 0.26,
+              attackCooldownSpan: 0.28,
+              jumpBackThreshold: 0.9,
+              jumpGapChance: 0.26,
+              jumpGapCooldown: 0.88,
+              downedGroundCaptureChance: 0.12,
+              turnRate: 14,
+              walkSpeed: 4.5,
+              runSpeed: 7.0,
+            }
+          : {
+              breakDelay: 1.05,
+              standupTime: 2.65,
+              downedCaptureChance: 0.12,
+              downedBlockChance: 0.2,
+              blockChance: 0.22,
+              captureRollMax: 0.28,
+              blockHold: 0.44,
+              styleSwitchChance: 0.06,
+              aimHeadChance: 0.34,
+              headshotFinishAim: 0.5,
+              downedStompAimHead: 0.42,
+              downedStompCooldown: 1.1,
+              attackCooldownMin: 0.44,
+              attackCooldownSpan: 0.42,
+              jumpBackThreshold: 0.88,
+              jumpGapChance: 0.16,
+              jumpGapCooldown: 1.15,
+              downedGroundCaptureChance: 0.04,
+              turnRate: 10,
+              walkSpeed: 3.9,
+              runSpeed: 6.2,
+            };
+
     if (ai.state === 'captured') {
       ai.aiEscapeTimer -= dt;
       if (ai.aiEscapeTimer <= 0) {
+        const partner = this.fighters.find((x) => x.id === ai.capturePartnerId);
         this.releaseCapture(ai, true);
+        if (this.playMode === 'pvp' && this.pvpIsHost && partner) {
+          multiplayerClient.sendCombatEvent({
+            type: 'release',
+            attackerSeat: partner.seatIndex,
+            targetSeat: ai.seatIndex,
+          });
+          this.forcePvpSyncNow(ai);
+        }
       }
       return;
     }
 
     if (ai.state === 'capturing') {
-      if (ai.stateTime > 0.95) {
+      if (ai.stateTime > aiTuning.breakDelay) {
         this.executeLimbBreak(ai);
       }
       return;
@@ -2277,13 +2396,13 @@ export class ArkanEngine {
           Math.hypot(other.x - ai.x, other.z - ai.z) < 4.5,
       );
       if (threateningJump && ai.aiDecisionTimer <= 0) {
-        ai.aiDecisionTimer = 0.7;
-        if (Math.random() < 0.14 && this.tryCaptureIncomingAttack(ai)) {
+        ai.aiDecisionTimer = diffLevel === 'extreme' ? 0.35 : diffLevel === 'hard' ? 0.5 : 0.7;
+        if (Math.random() < aiTuning.downedCaptureChance && this.tryCaptureIncomingAttack(ai)) {
           return;
         }
       }
-      ai.isBlocking = threateningJump && Math.random() < 0.22;
-      if (ai.downedTimer > 2.8) {
+      ai.isBlocking = threateningJump && Math.random() < aiTuning.downedBlockChance;
+      if (ai.downedTimer > aiTuning.standupTime) {
         ai.state = 'standup';
         ai.stateTime = 0;
         ai.stateDuration = 0.48;
@@ -2320,24 +2439,25 @@ export class ArkanEngine {
     let diff = desiredAngle - ai.rotY;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    ai.rotY += diff * (1 - Math.exp(-10 * dt));
+    ai.rotY += diff * (1 - Math.exp(-aiTuning.turnRate * dt));
 
     ai.aiDecisionTimer -= dt;
 
     const enemyAttacking =
       (target.state === 'attack_left' ||
         target.state === 'attack_right' ||
-        target.state === 'attack_kick') &&
-      dist < 2.6;
+        target.state === 'attack_kick' ||
+        target.state === 'jump_attack') &&
+      dist < 2.75;
 
-    if (enemyAttacking && ai.aiDecisionTimer <= 0.15) {
+    if (enemyAttacking && ai.aiDecisionTimer <= (diffLevel === 'extreme' ? 0.24 : 0.16)) {
       const roll = Math.random();
-      if (roll < 0.24) {
+      if (roll < aiTuning.blockChance) {
         ai.isBlocking = true;
         ai.state = 'block';
-        ai.aiDecisionTimer = 0.45;
+        ai.aiDecisionTimer = aiTuning.blockHold;
         return;
-      } else if (roll < 0.31) {
+      } else if (roll < aiTuning.captureRollMax) {
         if (this.tryCaptureIncomingAttack(ai)) {
           return;
         }
@@ -2353,41 +2473,70 @@ export class ArkanEngine {
       ai.state = 'idle';
     }
 
-    if (ai.aiDecisionTimer <= 0 && Math.random() < 0.08) {
-      ai.style = (Math.floor(Math.random() * 4) + 1) as FightStyleId;
+    if (ai.aiDecisionTimer <= 0 && Math.random() < aiTuning.styleSwitchChance) {
+      if (diffLevel === 'extreme') {
+        if (target.headshotCount === 1) {
+          ai.style = 4; // Karate for headshot knockdown bonus
+        } else if (target.consecutiveHitsTaken >= 2) {
+          ai.style = 2; // Shaolin for rapid combo speed
+        } else if (dist > 2.8) {
+          ai.style = 3; // Capoeira for leap & reach
+        } else {
+          ai.style = (Math.floor(Math.random() * 4) + 1) as FightStyleId;
+        }
+      } else {
+        ai.style = (Math.floor(Math.random() * 4) + 1) as FightStyleId;
+      }
     }
 
-    if (target.state === 'downed' && dist < 4.2 && dist > 1.0 && ai.aiDecisionTimer <= 0) {
-      this.startJumpAttack(ai, Math.random() < 0.45, target);
-      ai.aiDecisionTimer = 1.1;
+    if (
+      target.state === 'downed' &&
+      dist < 2.15 &&
+      ai.aiDecisionTimer <= 0 &&
+      Math.random() < aiTuning.downedGroundCaptureChance &&
+      this.tryCaptureIncomingAttack(ai)
+    ) {
       return;
     }
 
-    if (dist < 2.15 && ai.aiDecisionTimer <= 0) {
+    if (target.state === 'downed' && dist < 4.5 && dist > 1.0 && ai.aiDecisionTimer <= 0) {
+      this.startJumpAttack(ai, Math.random() < aiTuning.downedStompAimHead, target);
+      ai.aiDecisionTimer = aiTuning.downedStompCooldown;
+      return;
+    }
+
+    if (dist < 2.2 && ai.aiDecisionTimer <= 0) {
       const roll = Math.random();
-      const aimHead = Math.random() < 0.38;
-      if (roll < 0.32) {
+      const aimHeadProb =
+        target.headshotCount === 1 ? aiTuning.headshotFinishAim : aiTuning.aimHeadChance;
+      const aimHead = Math.random() < aimHeadProb;
+      if (roll < 0.34) {
         this.startAttack(ai, 'attack_left', aimHead);
-      } else if (roll < 0.64) {
+      } else if (roll < 0.68) {
         this.startAttack(ai, 'attack_right', aimHead);
-      } else if (roll < 0.88) {
+      } else if (roll < aiTuning.jumpBackThreshold) {
         this.startAttack(ai, 'attack_kick', aimHead);
       } else {
         this.startJumpBack(ai);
       }
-      ai.aiDecisionTimer = 0.42 + Math.random() * 0.42;
+      ai.aiDecisionTimer = aiTuning.attackCooldownMin + Math.random() * aiTuning.attackCooldownSpan;
       return;
     }
 
-    if (dist >= 2.8 && dist <= 4.4 && ai.aiDecisionTimer <= 0 && Math.random() < 0.16) {
-      this.startJumpAttack(ai, false, target);
-      ai.aiDecisionTimer = 1.15;
+    if (dist >= 2.7 && dist <= 4.6 && ai.aiDecisionTimer <= 0 && Math.random() < aiTuning.jumpGapChance) {
+      this.startJumpAttack(ai, diffLevel === 'extreme' && Math.random() < 0.45, target);
+      ai.aiDecisionTimer = aiTuning.jumpGapCooldown;
       return;
     }
 
     if (ai.aiDecisionTimer <= 0) {
       ai.aiStrafeDir = Math.random() > 0.5 ? 1 : -1;
-      ai.aiDecisionTimer = 0.55 + Math.random() * 0.5;
+      ai.aiDecisionTimer =
+        diffLevel === 'extreme'
+          ? 0.25 + Math.random() * 0.25
+          : diffLevel === 'hard'
+            ? 0.38 + Math.random() * 0.35
+            : 0.55 + Math.random() * 0.5;
     }
 
     const dirX = dx / Math.max(dist, 0.001);
@@ -2395,10 +2544,10 @@ export class ArkanEngine {
     const strafeX = -dirZ * ai.aiStrafeDir;
     const strafeZ = dirX * ai.aiStrafeDir;
 
-    const wantRun = dist > 5.0;
+    const wantRun = dist > (diffLevel === 'extreme' ? 3.8 : 5.0);
     ai.isRunning = wantRun;
-    const speed = wantRun ? 6.2 : 3.9;
-    const approachWeight = dist > 1.8 ? 1.0 : -0.15;
+    const speed = wantRun ? aiTuning.runSpeed : aiTuning.walkSpeed;
+    const approachWeight = dist > 1.75 ? 1.0 : -0.15;
     const strafeWeight = dist < 3.5 ? 0.55 : 0.15;
 
     const moveX = dirX * approachWeight + strafeX * strafeWeight;
@@ -2563,7 +2712,10 @@ export class ArkanEngine {
         attacker.attackHitApplied = true;
         attacker.vx = 0;
         attacker.vz = 0;
-        attacker.aiEscapeTimer = 1.15 + Math.random() * 0.65;
+        const diffLevel = this.getActiveAiDifficulty();
+        const escapeBase = diffLevel === 'extreme' ? 0.45 : diffLevel === 'hard' ? 0.82 : 1.2;
+        const escapeSpan = diffLevel === 'extreme' ? 0.32 : diffLevel === 'hard' ? 0.48 : 0.65;
+        attacker.aiEscapeTimer = escapeBase + Math.random() * escapeSpan;
 
         const angle = Math.atan2(attacker.x - defender.x, attacker.z - defender.z);
         defender.rotY = angle;
@@ -2571,7 +2723,9 @@ export class ArkanEngine {
         attacker.x = defender.x + Math.sin(angle) * 1.18;
         attacker.z = defender.z + Math.cos(angle) * 1.18;
 
-        if (this.playMode === 'pvp' && defender.isPlayer && attacker.isRemoteHuman) {
+        const defenderIsLocalAuth = defender.isPlayer || (!defender.isRemoteHuman && this.pvpIsHost);
+        const attackerIsRemoteAuth = attacker.isRemoteHuman || (!attacker.isPlayer && !this.pvpIsHost);
+        if (this.playMode === 'pvp' && defenderIsLocalAuth && attackerIsRemoteAuth) {
           multiplayerClient.sendCombatEvent({
             type: 'capture',
             attackerSeat: defender.seatIndex,
@@ -2668,7 +2822,9 @@ export class ArkanEngine {
     victim.vx = Math.sin(pushAngle) * 5.5;
     victim.vz = Math.cos(pushAngle) * 5.5;
 
-    if (this.playMode === 'pvp' && capturer.isPlayer && victim.isRemoteHuman) {
+    const capturerIsLocalAuth = capturer.isPlayer || (!capturer.isRemoteHuman && this.pvpIsHost);
+    const victimIsRemoteAuth = victim.isRemoteHuman || (!victim.isPlayer && !this.pvpIsHost);
+    if (this.playMode === 'pvp' && capturerIsLocalAuth && victimIsRemoteAuth) {
       multiplayerClient.sendCombatEvent({
         type: 'break',
         attackerSeat: capturer.seatIndex,
@@ -2705,6 +2861,18 @@ export class ArkanEngine {
       }
       if (f.captureTimer <= 0) {
         this.releaseCapture(f, false);
+        const fIsLocalAuth = f.isPlayer || (!f.isRemoteHuman && this.pvpIsHost);
+        const partnerIsRemoteAuth = Boolean(
+          partner && (partner.isRemoteHuman || (!partner.isPlayer && !this.pvpIsHost)),
+        );
+        if (this.playMode === 'pvp' && fIsLocalAuth && partner && partnerIsRemoteAuth) {
+          multiplayerClient.sendCombatEvent({
+            type: 'release',
+            attackerSeat: f.seatIndex,
+            targetSeat: partner.seatIndex,
+          });
+          this.forcePvpSyncNow(f);
+        }
       }
       return;
     }
@@ -2980,7 +3148,9 @@ export class ArkanEngine {
       const dot = (dx * fwdX + dz * fwdZ) / Math.max(dist, 0.001);
       if (dot < minDot) continue;
 
-      if (this.playMode === 'pvp' && victim.isRemoteHuman) {
+      const attackerIsLocalAuth = attacker.isPlayer || (!attacker.isRemoteHuman && this.pvpIsHost);
+      const victimIsRemoteAuth = victim.isRemoteHuman || (!victim.isPlayer && !this.pvpIsHost);
+      if (this.playMode === 'pvp' && attackerIsLocalAuth && victimIsRemoteAuth) {
         multiplayerClient.sendCombatEvent({
           type: 'hit',
           attackerSeat: attacker.seatIndex,
@@ -3006,7 +3176,9 @@ export class ArkanEngine {
       if (dist > 2.2) continue;
 
       const isFace = victim.state === 'downed' && attacker.jumpAimHead;
-      if (this.playMode === 'pvp' && victim.isRemoteHuman) {
+      const attackerIsLocalAuth = attacker.isPlayer || (!attacker.isRemoteHuman && this.pvpIsHost);
+      const victimIsRemoteAuth = victim.isRemoteHuman || (!victim.isPlayer && !this.pvpIsHost);
+      if (this.playMode === 'pvp' && attackerIsLocalAuth && victimIsRemoteAuth) {
         multiplayerClient.sendCombatEvent({
           type: 'hit',
           attackerSeat: attacker.seatIndex,
@@ -3055,11 +3227,13 @@ export class ArkanEngine {
           const push = (minDist - dist) * 0.5;
           const nx = dx / dist;
           const nz = dz / dist;
-          if (!a.isRemoteHuman) {
+          const aLocalAuth = a.isPlayer || (!a.isRemoteHuman && (this.playMode !== 'pvp' || this.pvpIsHost));
+          const bLocalAuth = b.isPlayer || (!b.isRemoteHuman && (this.playMode !== 'pvp' || this.pvpIsHost));
+          if (aLocalAuth) {
             a.x -= nx * push;
             a.z -= nz * push;
           }
-          if (!b.isRemoteHuman) {
+          if (bLocalAuth) {
             b.x += nx * push;
             b.z += nz * push;
           }
@@ -3531,6 +3705,7 @@ export class ArkanEngine {
 
     this.callbacks.onHudUpdate({
       playMode: this.playMode,
+      difficulty: this.playMode === 'solo' ? this.getActiveAiDifficulty() : undefined,
       fighters: hudFighters,
       cameraMode: this.cameraMode,
       pointerLocked: this.pointerLocked,

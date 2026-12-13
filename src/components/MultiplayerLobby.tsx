@@ -204,7 +204,7 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2">
-                  {isHost && currentRoom.seats.length < currentRoom.maxPlayers && (
+                  {isHost && currentRoom.seats.some((s) => s.clientId === null && !s.isAI) && (
                     <button
                       type="button"
                       onClick={onFillAI}
@@ -228,12 +228,14 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
               {/* Seated Players Roster */}
               <div>
                 <h3 className="mb-2.5 text-xs font-semibold tracking-wide text-amber-400">
-                  Seated Fighters ({currentRoom.seats.length}/{currentRoom.maxPlayers})
+                  Seated Fighters (
+                  {currentRoom.seats.filter((s) => s.clientId !== null || s.isAI).length}/
+                  {currentRoom.maxPlayers})
                 </h3>
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                   {Array.from({ length: currentRoom.maxPlayers }).map((_, idx) => {
                     const seat = currentRoom.seats.find((s) => s.seatIndex === idx);
-                    if (!seat) {
+                    if (!seat || (seat.clientId === null && !seat.isAI)) {
                       return (
                         <div
                           key={idx}

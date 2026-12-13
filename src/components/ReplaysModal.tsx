@@ -4,6 +4,7 @@ import {
   getArenaConfig,
   getCharacterConfig,
   getCountryOption,
+  getReplayRemainingLabel,
   RecordedMatch,
 } from '../game/types';
 import { fetchRecordedMatches } from '../services/firestoreService';
@@ -55,7 +56,7 @@ export const ReplaysModal: React.FC<ReplaysModalProps> = ({ onWatchReplay, onClo
                 Recorded Spectator Games
               </h2>
               <p className="text-xs text-slate-400">
-                Every completed match is recorded automatically — watch full 3D replays with timeline scrubbing
+                Completed matches stay available for 24 hours, then are automatically deleted from the database
               </p>
             </div>
           </div>
@@ -158,9 +159,14 @@ export const ReplaysModal: React.FC<ReplaysModalProps> = ({ onWatchReplay, onClo
                     </div>
 
                     <div className="mt-4 flex items-center justify-between border-t border-white/8 pt-3">
-                      <span className="flex items-center gap-1 text-[11px] text-slate-400">
+                      <span className="flex items-center gap-1.5 text-[11px] text-slate-400">
                         <Swords className="h-3.5 w-3.5 text-amber-400" />
-                        {m.replayFrames.length} 3D replay frames
+                        <span>{m.replayFrames.length} frames</span>
+                        {getReplayRemainingLabel(m) && (
+                          <span className="rounded bg-[#0E1117] px-1.5 py-0.5 text-[10px] text-sky-300">
+                            {getReplayRemainingLabel(m)}
+                          </span>
+                        )}
                       </span>
                       <button
                         type="button"

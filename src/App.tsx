@@ -23,7 +23,9 @@ import { TitleScreen } from './components/TitleScreen';
 import {
   auth,
   isAdminUser,
-  signInAsAdmin,
+  isFirestoreQuotaExceeded,
+  isFirestoreWriteQuotaExceeded,
+  resolvePendingRedirectSignIn,
   signInWithGoogle,
   signOutUser,
 } from './firebase';
@@ -36,6 +38,7 @@ import {
   subscribeGlbChanges,
 } from './game/glbLoader';
 import {
+  AiDifficultyId,
   ArenaId,
   CareerStats,
   CharacterId,
@@ -135,6 +138,7 @@ function ArkanAppInner() {
   const [selectedStyle, setSelectedStyle] = useState<FightStyleId>(1);
   const [selectedArena, setSelectedArena] = useState<ArenaId>('ring');
   const [selectedMode, setSelectedMode] = useState<MatchModeId>('1v1');
+  const [selectedDifficulty, setSelectedDifficulty] = useState<AiDifficultyId>('medium');
   const [muted, setMuted] = useState(false);
   const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -231,6 +235,17 @@ function ArkanAppInner() {
     return () => unsub();
   }, []);
 
+  // Complete any redirect-based Google Sign-In on mount
+  useEffect(() => {
+    resolvePendingRedirectSignIn().then(({ user, errorMessage }) => {
+      if (errorMessage) {
+        notify(errorMessage);
+      } else if (user) {
+        notify(`Welcome, ${user.displayName || 'Fighter'}!`);
+      }
+    });
+  }, [notify]);
+
   // Firebase Auth listener
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
@@ -244,8 +259,11 @@ function ArkanAppInner() {
         try {
           const p = await ensurePlayerProfile(user);
           setProfile(p);
+          if (isFirestoreQuotaExceeded()) {
+            notify('Signed in with Google (local profile active while database daily quota resets).');
+          }
         } catch {
-          notify('Signed in, but could not load fighter profile.');
+          notify('Signed in with Google, but could not load fighter profile.');
         }
       } else {
         setIsAdmin(false);
@@ -277,17 +295,10 @@ function ArkanAppInner() {
         setLocalSeatIndex(seatIndex);
         setIsSpectator(spectating);
         setCurrentRoom(room);
-        if (room.status === 'playing' && spectating) {
-          setShowMultiplayer(false);
-          setSelectedArena(room.arena);
-          setSelectedMode(room.mode);
-          setPhase('playing');
-          engineRef.current?.startPvpMatch(room, -1, true, false);
-        }
       },
       onRoomState: (room) => {
         setCurrentRoom(room);
-        engineRef.current?.setPvpHost(room.hostClientId === wsClientIdRef.current);
+        engineRef.current?.syncPvpRoomState(room, wsClientIdRef.current);
       },
       onRoomClosed: (reason) => {
         setCurrentRoom(null);
@@ -388,7 +399,7 @@ function ArkanAppInner() {
         });
 
         const activeProfile = profileRef.current;
-        if (activeProfile) {
+        if (activeProfile && !isFirestoreWriteQuotaExceeded()) {
           // Record cloud champion ranking points + save recorded spectator match
           try {
             const updatedProfile = await recordPlayerMatchStats(activeProfile.uid, {
@@ -403,9 +414,9 @@ function ArkanAppInner() {
             // Non-blocking
           }
 
-          if (summary.replayFrames.length > 0) {
+          if (summary.replayFrames.length > 0 && !isFirestoreWriteQuotaExceeded()) {
             try {
-              await saveRecordedMatch({
+              const savedId = await saveRecordedMatch({
                 createdByUid: activeProfile.uid,
                 arena: summary.arena,
                 mode: summary.mode,
@@ -418,7 +429,9 @@ function ArkanAppInner() {
                 participants: summary.participants,
                 replayFrames: summary.replayFrames,
               });
-              setMatchResult((prev) => (prev ? { ...prev, recordedSaved: true } : prev));
+              if (savedId) {
+                setMatchResult((prev) => (prev ? { ...prev, recordedSaved: true } : prev));
+              }
             } catch {
               // Non-blocking
             }
@@ -459,7 +472,7 @@ function ArkanAppInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handleTogglePause, handleMatchEnd]);
 
-  // Keep 3D title preview synced when user picks character, style, arena, or mode
+  // Keep 3D title preview synced when user picks character, style, arena, mode, or difficulty
   useEffect(() => {
     if (phase === 'title') {
       engineRef.current?.previewConfig({
@@ -467,9 +480,10 @@ function ArkanAppInner() {
         playerStyle: selectedStyle,
         arena: selectedArena,
         mode: selectedMode,
+        difficulty: selectedDifficulty,
       });
     }
-  }, [phase, selectedCharacter, selectedStyle, selectedArena, selectedMode]);
+  }, [phase, selectedCharacter, selectedStyle, selectedArena, selectedMode, selectedDifficulty]);
 
   const anyModalOpen =
     showControls ||
@@ -495,6 +509,12 @@ function ArkanAppInner() {
       openBillingModal();
       return;
     }
+    if (currentRoom) {
+      multiplayerClient.leaveRoom();
+      setCurrentRoom(null);
+      setLocalSeatIndex(-1);
+      setIsSpectator(false);
+    }
     setShowControls(false);
     setShowScoreboard(false);
     setMatchResult(null);
@@ -505,10 +525,20 @@ function ArkanAppInner() {
         playerStyle: selectedStyle,
         arena: selectedArena,
         mode: selectedMode,
+        difficulty: selectedDifficulty,
       },
       profileRef.current,
     );
-  }, [selectedCharacter, selectedStyle, selectedArena, selectedMode, notify, openBillingModal]);
+  }, [
+    currentRoom,
+    selectedCharacter,
+    selectedStyle,
+    selectedArena,
+    selectedMode,
+    selectedDifficulty,
+    notify,
+    openBillingModal,
+  ]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -540,13 +570,8 @@ function ArkanAppInner() {
       if (user) {
         notify(`Welcome, ${user.displayName || 'Fighter'}!`);
       }
-    } catch {
-      // In iframe preview environments where Google OAuth popups/redirects are restricted,
-      // instantly sign in as Admin (Mohammad Attas) so features are never blocked.
-      const adminUser = signInAsAdmin();
-      setFirebaseUser(adminUser);
-      setIsAdmin(true);
-      notify('Signed in as Admin (Mohammad Attas).');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Google sign-in was cancelled or blocked.');
     }
   };
 
@@ -673,6 +698,7 @@ function ArkanAppInner() {
           selectedStyle={selectedStyle}
           selectedArena={selectedArena}
           selectedMode={selectedMode}
+          selectedDifficulty={selectedDifficulty}
           muted={muted}
           isSignedIn={Boolean(firebaseUser)}
           isAdmin={isAdmin}
@@ -686,6 +712,7 @@ function ArkanAppInner() {
           onSelectStyle={setSelectedStyle}
           onSelectArena={setSelectedArena}
           onSelectMode={setSelectedMode}
+          onSelectDifficulty={setSelectedDifficulty}
           onStartMatch={handleStartMatch}
           onOpenMultiplayer={() => {
             multiplayerClient.requestRooms();
