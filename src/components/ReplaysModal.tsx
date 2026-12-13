@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, Film, Play, RefreshCw, Clock, Swords } from 'lucide-react';
+import { isFirestoreReadQuotaExceeded } from '../firebase';
 import {
   getArenaConfig,
   getCharacterConfig,
@@ -95,10 +96,14 @@ export const ReplaysModal: React.FC<ReplaysModalProps> = ({ onWatchReplay, onClo
             <div className="rounded-xl border border-white/10 bg-[#151A24] p-10 text-center">
               <Film className="mx-auto h-8 w-8 text-slate-500" />
               <div className="mt-2 font-display text-lg font-bold text-white">
-                No Recorded Matches Yet
+                {isFirestoreReadQuotaExceeded()
+                  ? 'Replay Archive Resting (Firebase Free Limit)'
+                  : 'No Recorded Matches Yet'}
               </div>
               <p className="mt-1 text-xs text-slate-400">
-                Sign in with Google and finish a solo or PvP fight — it will automatically appear here for all spectators!
+                {isFirestoreReadQuotaExceeded()
+                  ? 'Saved replay reads reset automatically at midnight Pacific under Firebase’s free daily tier. Live PvP Spectating and Solo AI remain active!'
+                  : 'Sign in with Google and finish a solo or PvP fight — it will automatically appear here for all spectators!'}
               </p>
             </div>
           ) : (

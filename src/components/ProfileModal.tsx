@@ -99,8 +99,12 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       onProfileUpdated(updated);
       onNotify('Fighter profile, payment link, flag & entrance song saved!');
       onClose();
-    } catch {
-      setError('Could not save profile changes. Please try again.');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Could not save profile changes. Please try again.',
+      );
     } finally {
       setSaving(false);
     }

@@ -1128,8 +1128,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <span>
               WASD Move · Mouse Aim · Q/E Punch · F Kick · Right-Click Strike · Shift Block · Shift+C Capture · V Break · Space Jump · R Stand · 1–4 Style
             </span>
-            <span className="text-slate-500">
-              {isSignedIn ? 'Matches auto-recorded for spectators' : 'Spectator mode — sign in to save rank & compete PvP'}
+            <span className="text-slate-400">
+              {isSignedIn
+                ? 'Matches auto-recorded · Sponsor Ads & 20% PayPal Platform Fee active'
+                : 'Spectator mode — sign in to save rank, compete PvP & manage Sponsors'}
             </span>
           </div>
         </div>

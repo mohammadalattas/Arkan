@@ -198,45 +198,33 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       const rawData = snap.data() as Partial<PlayerProfile> & { uid: string };
       const profile = normalizeProfile(rawData);
 
-      // Combine any missing-field migration or overdue freeze into at most one write
+      // Only write back on profile load when freezing an overdue unpaid subscription
       const dueMs = timestampToMillis(profile.subscriptionDueAt);
       const shouldFreeze =
         profile.subscriptionStatus === 'due' &&
         profile.subscriptionDueUsd > 0 &&
         dueMs !== null &&
         dueMs < Date.now();
-      const missingSub = !('subscriptionStatus' in rawData);
-      const missingPay = !('paymentLink' in rawData);
 
-      if ((missingSub || missingPay || shouldFreeze) && !isFirestoreWriteQuotaExceeded()) {
-        const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
-        if (missingSub) {
-          patch.subscriptionDueUsd = 0;
-          patch.subscriptionDueAt = null;
-          patch.subscriptionStatus = 'clear';
-          patch.subscriptionPaymentNote = '';
-        }
-        if (missingPay) {
-          patch.paymentLink = '';
-        }
-        if (shouldFreeze) {
-          patch.subscriptionStatus = 'frozen';
-          profile.subscriptionStatus = 'frozen';
-        }
-        await updateDoc(publicRef, patch)
-          .then(() => clearFirestoreWriteQuotaExceeded())
-          .catch((err) => {
-            if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
-          });
-      } else if (shouldFreeze) {
+      if (shouldFreeze) {
         profile.subscriptionStatus = 'frozen';
+        if (!isFirestoreWriteQuotaExceeded()) {
+          await updateDoc(publicRef, {
+            subscriptionStatus: 'frozen',
+            updatedAt: serverTimestamp(),
+          })
+            .then(() => clearFirestoreWriteQuotaExceeded())
+            .catch((err) => {
+              if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
+            });
+        }
       }
 
-      // Sync private doc at most once per browser session unless missing
+      // Sync private doc at most once per browser (persisted in localStorage) unless missing
       const privKey = `${PRIV_SYNC_PREFIX}${user.uid}`;
       let privAlreadySynced = false;
       try {
-        privAlreadySynced = sessionStorage.getItem(privKey) === '1';
+        privAlreadySynced = localStorage.getItem(privKey) === '1';
       } catch {
         privAlreadySynced = false;
       }
@@ -261,7 +249,7 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
         }
         if (privSnap) {
           try {
-            sessionStorage.setItem(privKey, '1');
+            localStorage.setItem(privKey, '1');
           } catch {
             // Ignore storage issues
           }
@@ -317,7 +305,7 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
     });
 
     try {
-      sessionStorage.setItem(`${PRIV_SYNC_PREFIX}${user.uid}`, '1');
+      localStorage.setItem(`${PRIV_SYNC_PREFIX}${user.uid}`, '1');
     } catch {
       // Ignore storage issues
     }
@@ -345,9 +333,6 @@ export async function updatePlayerProfile(
     entranceSongTitle: string;
   },
 ): Promise<PlayerProfile> {
-  if (isFirestoreWriteQuotaExceeded()) {
-    throw new Error('Daily database write quota reached (resets midnight Pacific).');
-  }
   const ref = doc(db, 'players', uid);
   const country = getCountryOption(updates.countryCode);
   const safePaymentLink = sanitizeOptionalHttpsUrl(updates.paymentLink);
@@ -356,6 +341,28 @@ export async function updatePlayerProfile(
   const safePrice = Math.min(100000, Math.max(1, Math.round(Number(updates.adSlotPriceUsd) || 50)));
   const safeName = updates.displayName.trim().slice(0, 40) || 'Arkan Fighter';
   const safeTitle = updates.entranceSongTitle.trim().slice(0, 60) || 'Arkan Arena Walkout';
+
+  const buildLocalUpdated = (): PlayerProfile => {
+    const base = getCachedPlayerProfile(uid) ?? normalizeProfile({ uid });
+    const next = normalizeProfile({
+      ...base,
+      uid,
+      displayName: safeName,
+      countryCode: country.code,
+      countryName: country.name,
+      adSlotPriceUsd: safePrice,
+      paymentLink: safePaymentLink,
+      flagImageUrl: safeFlag,
+      entranceSongUrl: safeSong,
+      entranceSongTitle: safeTitle,
+    });
+    saveCachedPlayerProfile(next);
+    return next;
+  };
+
+  if (isFirestoreWriteQuotaExceeded()) {
+    return buildLocalUpdated();
+  }
 
   try {
     await updateDoc(ref, {
@@ -370,11 +377,18 @@ export async function updatePlayerProfile(
       updatedAt: serverTimestamp(),
     });
     clearFirestoreWriteQuotaExceeded();
-    const updated = await getDoc(ref);
-    const normalized = normalizeProfile(updated.data() as PlayerProfile);
-    saveCachedPlayerProfile(normalized);
-    return normalized;
+    const updated = await getDoc(ref).catch(() => null);
+    if (updated?.exists()) {
+      const normalized = normalizeProfile(updated.data() as PlayerProfile);
+      saveCachedPlayerProfile(normalized);
+      return normalized;
+    }
+    return buildLocalUpdated();
   } catch (err) {
+    if (isQuotaError(err)) {
+      markFirestoreQuotaExceededFromError(err);
+      return buildLocalUpdated();
+    }
     handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
   }
 }
@@ -699,13 +713,21 @@ export async function adminSetAccountFreeze(uid: string, frozen: boolean): Promi
 }
 
 export async function fetchBillingAccounts(): Promise<PlayerProfile[]> {
+  if (isFirestoreReadQuotaExceeded()) {
+    return [];
+  }
   try {
     const q = query(collection(db, 'players'), limit(100));
     const snap = await getDocs(q);
+    clearFirestoreReadQuotaExceeded();
     return snap.docs
       .map((d) => normalizeProfile(d.data() as PlayerProfile))
       .filter((p) => p.subscriptionDueUsd > 0 || p.subscriptionStatus !== 'clear');
   } catch (err) {
+    if (isQuotaError(err)) {
+      markFirestoreQuotaExceededFromError(err);
+      return [];
+    }
     handleFirestoreError(err, OperationType.LIST, 'players');
   }
 }
@@ -713,8 +735,8 @@ export async function fetchBillingAccounts(): Promise<PlayerProfile[]> {
 // --- Recorded Spectator Matches (1-Day / 24-Hour Auto-Expiry & Cleanup) ---
 
 const REPLAY_CLEANUP_LAST_RUN_KEY = 'arkan_replay_cleanup_last_ms_v1';
-const REPLAY_CLEANUP_THROTTLE_MS = 10 * 60 * 1000;
-const MAX_REPLAY_KEYFRAMES = 90;
+const REPLAY_CLEANUP_THROTTLE_MS = 30 * 60 * 1000;
+const MAX_REPLAY_KEYFRAMES = 45;
 
 function compactReplayFrames(frames: RecordedMatch['replayFrames']): RecordedMatch['replayFrames'] {
   if (frames.length === 0) return [{ t: 0, f: [] }];
@@ -774,7 +796,7 @@ async function deleteExpiredReplayIds(matchIds: string[]): Promise<number> {
   if (!user || !user.emailVerified) return 0;
 
   let deleted = 0;
-  for (const id of matchIds.slice(0, 5)) {
+  for (const id of matchIds.slice(0, 3)) {
     if (isFirestoreWriteQuotaExceeded()) break;
     try {
       await deleteDoc(doc(db, 'recordedMatches', id));
@@ -804,7 +826,7 @@ export async function deleteExpiredRecordedMatches(): Promise<number> {
     const q = query(
       collection(db, 'recordedMatches'),
       where('createdAt', '<=', Timestamp.fromMillis(cutoffMs)),
-      limit(10),
+      limit(6),
     );
     const snap = await getDocs(q);
     clearFirestoreReadQuotaExceeded();
@@ -827,7 +849,7 @@ export async function deleteExpiredRecordedMatches(): Promise<number> {
 export async function saveRecordedMatch(
   match: Omit<RecordedMatch, 'id' | 'createdAt' | 'expiresAt'>,
 ): Promise<string> {
-  if (isFirestoreWriteQuotaExceeded()) {
+  if (isFirestoreWriteQuotaExceeded() || match.durationSec < 6) {
     return '';
   }
   try {
@@ -849,7 +871,6 @@ export async function saveRecordedMatch(
       createdAt: serverTimestamp(),
     });
     clearFirestoreWriteQuotaExceeded();
-    void deleteExpiredRecordedMatches();
     return ref.id;
   } catch (err) {
     if (isQuotaError(err)) {
@@ -950,11 +971,19 @@ export async function submitContentReport(params: {
 }
 
 export async function fetchAdminReports(): Promise<ContentReport[]> {
+  if (isFirestoreReadQuotaExceeded()) {
+    return [];
+  }
   try {
     const q = query(collection(db, 'reports'), orderBy('createdAt', 'desc'), limit(60));
     const snap = await getDocs(q);
+    clearFirestoreReadQuotaExceeded();
     return snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<ContentReport, 'id'>) }));
   } catch (err) {
+    if (isQuotaError(err)) {
+      markFirestoreQuotaExceededFromError(err);
+      return [];
+    }
     handleFirestoreError(err, OperationType.LIST, 'reports');
   }
 }
@@ -1033,9 +1062,13 @@ export async function checkUserIsAdmin(user: User | null): Promise<boolean> {
 }
 
 export async function fetchAdminEmails(): Promise<AdminEmailEntry[]> {
+  if (isFirestoreReadQuotaExceeded()) {
+    return [];
+  }
   try {
     const q = query(collection(db, 'adminEmails'), orderBy('createdAt', 'desc'), limit(100));
     const snap = await getDocs(q);
+    clearFirestoreReadQuotaExceeded();
     return snap.docs.map((d) => {
       const raw = d.data() as Partial<AdminEmailEntry>;
       return {
@@ -1047,6 +1080,10 @@ export async function fetchAdminEmails(): Promise<AdminEmailEntry[]> {
       };
     });
   } catch (err) {
+    if (isQuotaError(err)) {
+      markFirestoreQuotaExceededFromError(err);
+      return [];
+    }
     handleFirestoreError(err, OperationType.LIST, 'adminEmails');
   }
 }

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, Trophy, Megaphone, Flag, Music, RefreshCw, AlertOctagon } from 'lucide-react';
+import { isFirestoreReadQuotaExceeded } from '../firebase';
 import { getCountryOption, PlayerProfile } from '../game/types';
 import { fetchChampionRankings } from '../services/firestoreService';
 
@@ -93,7 +94,9 @@ export const RankingsModal: React.FC<RankingsModalProps> = ({
             </div>
           ) : players.length === 0 ? (
             <div className="py-12 text-center text-xs text-slate-400">
-              No ranked fighters yet. Sign in with Google and win a match to claim #1!
+              {isFirestoreReadQuotaExceeded()
+                ? 'Leaderboard reads are temporarily paused under Firebase’s free daily quota (resets automatically at midnight Pacific). Solo AI & Online PvP remain active!'
+                : 'No ranked fighters yet. Sign in with Google and win a match to claim #1!'}
             </div>
           ) : (
             <div className="overflow-x-auto rounded-lg border border-white/10">

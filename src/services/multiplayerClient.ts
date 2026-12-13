@@ -10,17 +10,31 @@ import {
   RoomSummary,
 } from '../game/types';
 
+export interface ServerGlbModelSummary {
+  characterId: CharacterId;
+  fileName: string;
+  sizeBytes: number;
+  version: number;
+  hasSkeleton: boolean;
+  boneCount: number;
+  updatedByUid?: string;
+  updatedByName: string;
+  updatedAt: number;
+  url: string;
+}
+
 export interface MultiplayerCallbacks {
   onConnected?: (clientId: string) => void;
   onDisconnected?: () => void;
   onRoomsList?: (rooms: RoomSummary[]) => void;
   onRoomJoined?: (seatIndex: number, isSpectator: boolean, room: RoomState) => void;
   onRoomState?: (room: RoomState) => void;
-  onRoomClosed?: (reason: string) => void;
+  onRoomClosed?: (reason: string, finished?: boolean) => void;
   onMatchStart?: (room: RoomState) => void;
   onPvpSnapshot?: (fighters: PvpFighterSyncState[]) => void;
   onPvpEvent?: (event: PvpCombatEvent) => void;
   onMatchEnded?: (winnerText: string, winnerReason: string) => void;
+  onGlbModelsUpdated?: (models: ServerGlbModelSummary[]) => void;
   onError?: (message: string) => void;
 }
 
@@ -62,6 +76,29 @@ function resolveWebSocketUrl(rawConfigured: string): {
     url: `${protocol}//${window.location.host}/ws`,
     missingExternalConfig: false,
   };
+}
+
+export function resolveServerHttpUrl(apiPath: string): string | null {
+  const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`;
+  const rawConfigured = String(import.meta.env.VITE_WS_URL || '').trim();
+  if (rawConfigured) {
+    const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawConfigured)
+      ? rawConfigured
+      : `https://${rawConfigured}`;
+    try {
+      const parsed = new URL(withScheme);
+      if (parsed.protocol === 'wss:') parsed.protocol = 'https:';
+      else if (parsed.protocol === 'ws:') parsed.protocol = 'http:';
+      return `${parsed.origin}${normalizedPath}`;
+    } catch {
+      return null;
+    }
+  }
+  if (typeof window === 'undefined') return null;
+  if (window.location.hostname.toLowerCase().endsWith('.github.io')) {
+    return null;
+  }
+  return `${window.location.origin}${normalizedPath}`;
 }
 
 export class MultiplayerClient {
@@ -121,10 +158,18 @@ export class MultiplayerClient {
             if (Array.isArray(msg.rooms)) {
               this.callbacks.onRoomsList?.(msg.rooms as RoomSummary[]);
             }
+            if (Array.isArray(msg.glbModels)) {
+              this.callbacks.onGlbModelsUpdated?.(msg.glbModels as ServerGlbModelSummary[]);
+            }
             break;
           case 'rooms:list':
             if (Array.isArray(msg.rooms)) {
               this.callbacks.onRoomsList?.(msg.rooms as RoomSummary[]);
+            }
+            break;
+          case 'glb:updated':
+            if (Array.isArray(msg.models)) {
+              this.callbacks.onGlbModelsUpdated?.(msg.models as ServerGlbModelSummary[]);
             }
             break;
           case 'room:joined':
@@ -138,7 +183,10 @@ export class MultiplayerClient {
             this.callbacks.onRoomState?.(msg.room as RoomState);
             break;
           case 'room:closed':
-            this.callbacks.onRoomClosed?.(String(msg.reason || 'Room closed'));
+            this.callbacks.onRoomClosed?.(
+              String(msg.reason || 'Room closed'),
+              Boolean(msg.finished),
+            );
             break;
           case 'match:start':
             this.callbacks.onMatchStart?.(msg.room as RoomState);

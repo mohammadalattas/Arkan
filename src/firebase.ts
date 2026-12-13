@@ -52,12 +52,33 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const ADMIN_EMAIL = 'mohammad.attas@gmail.com';
-export const FIRESTORE_UPGRADE_URL =
-  'https://console.firebase.google.com/project/atomic-discovery-0sjh2/firestore/databases/ai-studio-arkan3dmartialar-379d23bc-78dd-4ad1-a2ce-40e443ceca21/data?openUpgradeDialog=true';
 
 const READ_QUOTA_COOLDOWN_KEY = 'arkan_firestore_read_quota_until_v2';
 const WRITE_QUOTA_COOLDOWN_KEY = 'arkan_firestore_write_quota_until_v2';
-const QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+const READ_QUOTA_COOLDOWN_MS = 15 * 60 * 1000;
+
+function getNextPacificMidnightMs(nowMs = Date.now()): number {
+  try {
+    // Determine current date/time parts in America/Los_Angeles (Pacific)
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(new Date(nowMs));
+    const map = Object.fromEntries(parts.map((p) => [p.type, Number(p.value)]));
+    const hour = map.hour === 24 ? 0 : map.hour;
+    const elapsedTodayMs = ((hour * 60 + map.minute) * 60 + map.second) * 1000;
+    const msUntilMidnight = Math.max(60_000, 24 * 60 * 60 * 1000 - elapsedTodayMs + 60_000);
+    return nowMs + msUntilMidnight;
+  } catch {
+    return nowMs + 60 * 60 * 1000;
+  }
+}
 
 export function isQuotaError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '');
@@ -85,9 +106,9 @@ function readCooldownFlag(key: string): boolean {
   }
 }
 
-function writeCooldownFlag(key: string): void {
+function writeCooldownFlag(key: string, untilMs: number): void {
   try {
-    localStorage.setItem(key, String(Date.now() + QUOTA_COOLDOWN_MS));
+    localStorage.setItem(key, String(untilMs));
   } catch {
     // Ignore storage issues
   }
@@ -110,11 +131,11 @@ export function isFirestoreWriteQuotaExceeded(): boolean {
 }
 
 export function markFirestoreReadQuotaExceeded(): void {
-  writeCooldownFlag(READ_QUOTA_COOLDOWN_KEY);
+  writeCooldownFlag(READ_QUOTA_COOLDOWN_KEY, Date.now() + READ_QUOTA_COOLDOWN_MS);
 }
 
 export function markFirestoreWriteQuotaExceeded(): void {
-  writeCooldownFlag(WRITE_QUOTA_COOLDOWN_KEY);
+  writeCooldownFlag(WRITE_QUOTA_COOLDOWN_KEY, getNextPacificMidnightMs());
 }
 
 export function clearFirestoreReadQuotaExceeded(): void {
@@ -272,6 +293,9 @@ export function handleFirestoreError(
     path,
   };
   console.error('Firestore Error:', JSON.stringify(errInfo));
+  if (isQuotaError(error)) {
+    throw new Error('Firebase free-tier daily quota reached (resets midnight Pacific; no Firebase billing required).');
+  }
   throw new Error(JSON.stringify(errInfo));
 }
 

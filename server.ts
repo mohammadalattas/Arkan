@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import dns from 'dns/promises';
 import fs from 'fs';
@@ -156,6 +157,264 @@ function getMaxPlayersForMode(mode: MatchModeId): number {
   return mode === '1v1' ? 2 : 4;
 }
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ADMIN_EMAIL = 'mohammad.attas@gmail.com';
+const MAX_GLB_BYTES = 25 * 1024 * 1024;
+const GLB_STORAGE_DIR = path.resolve(__dirname, 'data', 'glb');
+
+function loadFirebaseServerConfig(): { projectId: string; databaseId: string } {
+  let projectId = process.env.FIREBASE_PROJECT_ID || 'atomic-discovery-0sjh2';
+  let databaseId = process.env.FIREBASE_DATABASE_ID || '(default)';
+  try {
+    const cfgPath = path.resolve(__dirname, 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        projectId?: unknown;
+        firestoreDatabaseId?: unknown;
+      };
+      if (typeof parsed.projectId === 'string' && parsed.projectId) {
+        projectId = parsed.projectId;
+      }
+      if (typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId) {
+        databaseId = parsed.firestoreDatabaseId;
+      }
+    }
+  } catch {
+    // Use env/default config
+  }
+  return { projectId, databaseId };
+}
+
+const { projectId: FIREBASE_PROJECT_ID, databaseId: FIREBASE_DATABASE_ID } = loadFirebaseServerConfig();
+
+interface ServerGlbMeta {
+  characterId: CharacterId;
+  fileName: string;
+  sizeBytes: number;
+  version: number;
+  hasSkeleton: boolean;
+  boneCount: number;
+  updatedByUid: string;
+  updatedByName: string;
+  updatedAt: number;
+}
+
+const serverGlbModels = new Map<CharacterId, ServerGlbMeta>();
+
+function resolveSafeGlbPaths(characterId: string): {
+  characterId: CharacterId;
+  glbPath: string;
+  metaPath: string;
+} | null {
+  if (!VALID_CHARACTERS.includes(characterId as CharacterId)) {
+    return null;
+  }
+  const safeId = characterId as CharacterId;
+  const glbPath = path.resolve(GLB_STORAGE_DIR, `${safeId}.glb`);
+  const metaPath = path.resolve(GLB_STORAGE_DIR, `${safeId}.meta.json`);
+  const prefix = GLB_STORAGE_DIR + path.sep;
+  if (!glbPath.startsWith(prefix) || !metaPath.startsWith(prefix)) {
+    return null;
+  }
+  return { characterId: safeId, glbPath, metaPath };
+}
+
+function loadServerGlbIndex(): void {
+  try {
+    fs.mkdirSync(GLB_STORAGE_DIR, { recursive: true });
+    for (const charId of VALID_CHARACTERS) {
+      const paths = resolveSafeGlbPaths(charId);
+      if (!paths || !fs.existsSync(paths.glbPath)) continue;
+      const stat = fs.statSync(paths.glbPath);
+      if (!stat.isFile() || stat.size < 12 || stat.size > MAX_GLB_BYTES) continue;
+
+      let meta: ServerGlbMeta = {
+        characterId: charId,
+        fileName: `${charId}.glb`,
+        sizeBytes: stat.size,
+        version: Math.round(stat.mtimeMs) || Date.now(),
+        hasSkeleton: true,
+        boneCount: 0,
+        updatedByUid: '',
+        updatedByName: 'Admin',
+        updatedAt: Math.round(stat.mtimeMs) || Date.now(),
+      };
+      if (fs.existsSync(paths.metaPath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(paths.metaPath, 'utf8')) as Partial<ServerGlbMeta>;
+          meta = {
+            characterId: charId,
+            fileName: sanitizeStr(parsed.fileName, 140, `${charId}.glb`),
+            sizeBytes: stat.size,
+            version: Number(parsed.version) || meta.version,
+            hasSkeleton: Boolean(parsed.hasSkeleton),
+            boneCount: Math.max(0, Math.min(500, Number(parsed.boneCount) || 0)),
+            updatedByUid: sanitizeStr(parsed.updatedByUid, 128, ''),
+            updatedByName: sanitizeStr(parsed.updatedByName, 60, 'Admin'),
+            updatedAt: Number(parsed.updatedAt) || meta.updatedAt,
+          };
+        } catch {
+          // Use stat fallback
+        }
+      }
+      serverGlbModels.set(charId, meta);
+    }
+  } catch (err) {
+    console.warn('Could not initialize GLB storage directory:', err);
+  }
+}
+
+function getServerGlbList(): Array<ServerGlbMeta & { url: string }> {
+  return Array.from(serverGlbModels.values()).map((m) => ({
+    ...m,
+    url: `/api/glb/${m.characterId}?v=${m.version}`,
+  }));
+}
+
+function isValidGlbOrGltfBuffer(buf: Buffer, fileName: string): boolean {
+  if (buf.byteLength < 12 || buf.byteLength > MAX_GLB_BYTES) return false;
+  // Binary glTF (.glb) starts with magic 0x46546C67 ('glTF')
+  if (buf.readUInt32LE(0) === 0x46546c67) {
+    return true;
+  }
+  if (fileName.toLowerCase().endsWith('.gltf')) {
+    try {
+      const parsed = JSON.parse(buf.toString('utf8')) as { asset?: unknown };
+      return Boolean(parsed && typeof parsed === 'object' && parsed.asset);
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+// --- Firebase ID Token Verification (RS256 via Google Public X.509 Certs, Zero IAM Required) ---
+let firebaseCertsCache: Record<string, string> = {};
+let firebaseCertsExpiresAt = 0;
+const verifiedAdminCache = new Map<string, number>();
+
+async function getFirebasePublicCerts(forceRefresh = false): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (!forceRefresh && now < firebaseCertsExpiresAt && Object.keys(firebaseCertsCache).length > 0) {
+    return firebaseCertsCache;
+  }
+  const resp = await fetch(
+    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
+    { signal: AbortSignal.timeout(7000) },
+  );
+  if (!resp.ok) {
+    throw new Error('Failed to fetch Firebase token verification certificates');
+  }
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const maxAgeSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
+  firebaseCertsCache = (await resp.json()) as Record<string, string>;
+  firebaseCertsExpiresAt = Date.now() + maxAgeSec * 1000;
+  return firebaseCertsCache;
+}
+
+function decodeBase64UrlJson<T>(b64url: string): T | null {
+  try {
+    const json = Buffer.from(b64url, 'base64url').toString('utf8');
+    return JSON.parse(json) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyFirebaseIdToken(
+  token: string,
+): Promise<{ uid: string; email: string; name: string } | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
+  const payload = decodeBase64UrlJson<{
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    auth_time?: number;
+    email?: string;
+    email_verified?: boolean;
+    name?: string;
+  }>(payloadB64);
+
+  if (!header || !payload || header.alg !== 'RS256' || typeof header.kid !== 'string') {
+    return null;
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (
+    payload.aud !== FIREBASE_PROJECT_ID ||
+    payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}` ||
+    typeof payload.sub !== 'string' ||
+    !payload.sub ||
+    payload.sub.length > 128 ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    typeof payload.iat !== 'number' ||
+    payload.iat > nowSec + 60 ||
+    typeof payload.auth_time !== 'number' ||
+    payload.auth_time > nowSec + 60 ||
+    payload.email_verified !== true ||
+    typeof payload.email !== 'string' ||
+    !payload.email
+  ) {
+    return null;
+  }
+
+  let certs = await getFirebasePublicCerts(false);
+  let certPem = certs[header.kid];
+  if (!certPem) {
+    certs = await getFirebasePublicCerts(true);
+    certPem = certs[header.kid];
+  }
+  if (!certPem) return null;
+
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const validSig = verifier.verify(certPem, Buffer.from(sigB64, 'base64url'));
+  if (!validSig) return null;
+
+  return {
+    uid: payload.sub,
+    email: payload.email.trim().toLowerCase(),
+    name: sanitizeStr(payload.name, 60, payload.email),
+  };
+}
+
+async function isVerifiedServerAdmin(
+  authUser: { uid: string; email: string },
+  rawIdToken: string,
+): Promise<boolean> {
+  if (authUser.email === ADMIN_EMAIL) return true;
+  const cachedUntil = verifiedAdminCache.get(authUser.email);
+  if (cachedUntil && Date.now() < cachedUntil) return true;
+
+  const checkDoc = async (docPath: string): Promise<boolean> => {
+    try {
+      const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIREBASE_PROJECT_ID)}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/${docPath}`;
+      const resp = await fetch(url, {
+        headers: { Authorization: `Bearer ${rawIdToken}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      return resp.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const ok =
+    (await checkDoc(`adminEmails/${encodeURIComponent(authUser.email)}`)) ||
+    (await checkDoc(`admins/${encodeURIComponent(authUser.uid)}`));
+  if (ok) {
+    verifiedAdminCache.set(authUser.email, Date.now() + 5 * 60 * 1000);
+  }
+  return ok;
+}
+
 const clients = new Map<string, ClientConn>();
 const rooms = new Map<string, Room>();
 let nextId = 1;
@@ -200,6 +459,15 @@ function broadcastRoomList(): void {
     .map(serializeRoomSummary);
 
   const msg = JSON.stringify({ type: 'rooms:list', rooms: list });
+  for (const client of clients.values()) {
+    if (client.ws.readyState === WebSocket.OPEN) {
+      client.ws.send(msg);
+    }
+  }
+}
+
+function broadcastGlbUpdated(): void {
+  const msg = JSON.stringify({ type: 'glb:updated', models: getServerGlbList() });
   for (const client of clients.values()) {
     if (client.ws.readyState === WebSocket.OPEN) {
       client.ws.send(msg);
@@ -310,7 +578,12 @@ function leaveCurrentRoom(client: ClientConn): void {
   const remainingHumans = room.seats.filter((s) => s.clientId !== null);
   if (remainingHumans.length === 0) {
     cancelCountdown(room);
-    broadcastToRoom(room, { type: 'room:closed', reason: 'All fighters left the arena.' });
+    broadcastToRoom(room, {
+      type: 'room:closed',
+      finished: room.status === 'finished',
+      reason:
+        room.status === 'finished' ? 'Match finished.' : 'All fighters left the arena.',
+    });
     for (const specId of room.spectators) {
       const sc = clients.get(specId);
       if (sc) {
@@ -331,6 +604,7 @@ function leaveCurrentRoom(client: ClientConn): void {
 }
 
 async function startServer() {
+  loadServerGlbIndex();
   const app = express();
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '256kb' }));
@@ -346,8 +620,191 @@ async function startServer() {
       service: 'arkan-pvp-ws',
       rooms: rooms.size,
       clients: clients.size,
+      glbModels: serverGlbModels.size,
       uptimeSec: Math.round(process.uptime()),
     });
+  });
+
+  // --- Shared Cross-Server 3D Character Models (.GLB) API (Free · Zero Firestore Quota) ---
+  const applyGlbCors = (
+    req: express.Request,
+    res: express.Response,
+    allowCredentialsOrAuth: boolean,
+  ): boolean => {
+    const origin = req.headers.origin;
+    if (origin && !isOriginAllowed(origin)) {
+      res.status(403).json({ error: 'Origin not allowed' });
+      return false;
+    }
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    } else if (!allowCredentialsOrAuth && allowedOrigins.size === 0) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      'Authorization, Content-Type, X-Glb-Filename, X-Glb-Skeleton, X-Glb-Bones, X-Glb-Version',
+    );
+    return true;
+  };
+
+  app.options(['/api/glb', '/api/glb/:characterId'], (req, res) => {
+    if (!applyGlbCors(req, res, true)) return;
+    res.status(204).end();
+  });
+
+  app.get('/api/glb', (req, res) => {
+    if (!applyGlbCors(req, res, false)) return;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ models: getServerGlbList() });
+  });
+
+  app.get('/api/glb/:characterId', (req, res) => {
+    if (!applyGlbCors(req, res, false)) return;
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    const paths = resolveSafeGlbPaths(req.params.characterId);
+    if (!paths) {
+      res.status(400).end('Invalid character slot');
+      return;
+    }
+    const meta = serverGlbModels.get(paths.characterId);
+    if (!meta || !fs.existsSync(paths.glbPath)) {
+      res.status(404).end('Model not found');
+      return;
+    }
+    const isGltf = meta.fileName.toLowerCase().endsWith('.gltf');
+    const contentType = isGltf ? 'model/gltf+json' : 'model/gltf-binary';
+    res.setHeader('ETag', `"v${meta.version}-${meta.sizeBytes}"`);
+    const reqVersion = typeof req.query.v === 'string' ? req.query.v : '';
+    res.setHeader(
+      'Cache-Control',
+      reqVersion === String(meta.version) ? 'public, max-age=31536000, immutable' : 'no-cache',
+    );
+    res.sendFile(paths.glbPath, { headers: { 'Content-Type': contentType } });
+  });
+
+  app.post(
+    '/api/glb/:characterId',
+    express.raw({ type: 'application/octet-stream', limit: '26mb' }),
+    async (req, res) => {
+      if (!applyGlbCors(req, res, true)) return;
+      const paths = resolveSafeGlbPaths(req.params.characterId);
+      if (!paths) {
+        res.status(400).json({ error: 'Invalid character slot' });
+        return;
+      }
+
+      const authHeader = req.headers.authorization || '';
+      const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!token) {
+        res.status(401).json({ error: 'Admin sign-in token required' });
+        return;
+      }
+
+      try {
+        const authUser = await verifyFirebaseIdToken(token);
+        if (!authUser) {
+          res.status(401).json({ error: 'Invalid or expired Google session token' });
+          return;
+        }
+        const adminOk = await isVerifiedServerAdmin(authUser, token);
+        if (!adminOk) {
+          res.status(403).json({ error: 'Admin permission required to update shared 3D models' });
+          return;
+        }
+
+        const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        let rawHeaderName = `${paths.characterId}.glb`;
+        if (typeof req.headers['x-glb-filename'] === 'string') {
+          try {
+            rawHeaderName = decodeURIComponent(req.headers['x-glb-filename']);
+          } catch {
+            rawHeaderName = req.headers['x-glb-filename'];
+          }
+        }
+        const fileName = sanitizeStr(path.basename(rawHeaderName), 140, `${paths.characterId}.glb`);
+
+        if (!isValidGlbOrGltfBuffer(buf, fileName)) {
+          res.status(400).json({ error: 'Invalid .glb/.gltf model file or size exceeds 25 MB' });
+          return;
+        }
+
+        const hasSkeleton = req.headers['x-glb-skeleton'] === 'true';
+        const boneCount = Math.max(0, Math.min(500, Number(req.headers['x-glb-bones']) || 0));
+        const requestedVersion = Number(req.headers['x-glb-version']);
+        const version =
+          Number.isFinite(requestedVersion) && requestedVersion > 0
+            ? Math.round(requestedVersion)
+            : Date.now();
+
+        fs.mkdirSync(GLB_STORAGE_DIR, { recursive: true });
+        const glbTmp = `${paths.glbPath}.tmp`;
+        const metaTmp = `${paths.metaPath}.tmp`;
+        const meta: ServerGlbMeta = {
+          characterId: paths.characterId,
+          fileName,
+          sizeBytes: buf.byteLength,
+          version,
+          hasSkeleton,
+          boneCount,
+          updatedByUid: authUser.uid,
+          updatedByName: authUser.name,
+          updatedAt: Date.now(),
+        };
+
+        await fs.promises.writeFile(glbTmp, buf);
+        await fs.promises.rename(glbTmp, paths.glbPath);
+        await fs.promises.writeFile(metaTmp, JSON.stringify(meta, null, 2), 'utf8');
+        await fs.promises.rename(metaTmp, paths.metaPath);
+
+        serverGlbModels.set(paths.characterId, meta);
+        broadcastGlbUpdated();
+        res.json({ ok: true, model: { ...meta, url: `/api/glb/${paths.characterId}?v=${meta.version}` } });
+      } catch (err) {
+        console.error('Failed to store uploaded GLB on server:', err);
+        res.status(500).json({ error: 'Failed to save 3D model on server' });
+      }
+    },
+  );
+
+  app.delete('/api/glb/:characterId', async (req, res) => {
+    if (!applyGlbCors(req, res, true)) return;
+    const paths = resolveSafeGlbPaths(req.params.characterId);
+    if (!paths) {
+      res.status(400).json({ error: 'Invalid character slot' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!token) {
+      res.status(401).json({ error: 'Admin sign-in token required' });
+      return;
+    }
+
+    try {
+      const authUser = await verifyFirebaseIdToken(token);
+      if (!authUser) {
+        res.status(401).json({ error: 'Invalid or expired Google session token' });
+        return;
+      }
+      const adminOk = await isVerifiedServerAdmin(authUser, token);
+      if (!adminOk) {
+        res.status(403).json({ error: 'Admin permission required' });
+        return;
+      }
+
+      serverGlbModels.delete(paths.characterId);
+      await fs.promises.rm(paths.glbPath, { force: true });
+      await fs.promises.rm(paths.metaPath, { force: true });
+      broadcastGlbUpdated();
+      res.json({ ok: true });
+    } catch (err) {
+      console.error('Failed to delete server GLB:', err);
+      res.status(500).json({ error: 'Failed to remove 3D model from server' });
+    }
   });
 
   app.get('/api/image-proxy', async (req, res) => {
@@ -513,6 +970,7 @@ async function startServer() {
       rooms: Array.from(rooms.values())
         .filter((r) => r.status !== 'finished')
         .map(serializeRoomSummary),
+      glbModels: getServerGlbList(),
     });
 
     ws.on('message', (rawBuf) => {
@@ -818,7 +1276,6 @@ async function startServer() {
   });
 
   // Vite middleware in dev, static SPA if dist/ exists, or standalone WebSocket status endpoint
-  const __dirname = path.dirname(fileURLToPath(import.meta.url));
   const wsOnly = process.env.WS_ONLY === 'true';
 
   if (process.env.NODE_ENV !== 'production' && !wsOnly) {

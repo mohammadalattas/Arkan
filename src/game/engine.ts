@@ -222,6 +222,7 @@ export class ArkanEngine {
 
   private playMode: EnginePlayMode = 'solo';
   private pvpIsHost = false;
+  private pvpHostClientId: string | null = null;
   private pvpSyncAccum = 0;
   private pvpSeq = 0;
   private remoteLastSeq = new Map<number, number>();
@@ -745,7 +746,28 @@ export class ArkanEngine {
   public refreshModels(): void {
     if (this.phase === 'title') {
       this.setupSoloScene(this.config, true);
+      return;
     }
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    for (const f of this.fighters) {
+      const charCfg = getCharacterConfig(f.characterId);
+      const teamRingColor = f.isPlayer
+        ? 0xf59e0b
+        : this.config.mode === '2v2' && f.team === 0
+          ? 0x10b981
+          : this.config.mode === 'ffa'
+            ? [0xf59e0b, 0xef4444, 0x38bdf8, 0xa855f7][f.team % 4]
+            : 0xef4444;
+      const oldRig = f.rig;
+      this.scene.remove(oldRig.root);
+      oldRig.dispose();
+      const nextRig = createFighterRig(charCfg, teamRingColor, this.shadowTexture, maxAniso);
+      nextRig.root.position.set(f.x, 0, f.z);
+      nextRig.root.rotation.y = f.rotY;
+      this.scene.add(nextRig.root);
+      f.rig = nextRig;
+    }
+    this.syncFirstPersonVisibility();
   }
 
   private resetMatchCounters(): void {
@@ -778,6 +800,7 @@ export class ArkanEngine {
     this.replaySpeed = 1;
     this.pvpSyncAccum = 0;
     this.pvpSeq = 0;
+    this.pvpHostClientId = null;
     this.remoteLastSeq.clear();
   }
 
@@ -826,6 +849,7 @@ export class ArkanEngine {
     };
     this.phase = 'playing';
     this.resetMatchCounters();
+    this.pvpHostClientId = room.hostClientId;
     this.setupPvpScene(room, localSeatIndex, isSpectator);
 
     if (isSpectator) {
@@ -901,10 +925,17 @@ export class ArkanEngine {
   }
 
   public syncPvpRoomState(room: RoomState, myClientId: string | null): void {
+    const hostChanged =
+      this.pvpHostClientId !== null && this.pvpHostClientId !== room.hostClientId;
+    this.pvpHostClientId = room.hostClientId;
     this.pvpIsHost = Boolean(myClientId && room.hostClientId === myClientId);
-    if (this.playMode !== 'pvp') return;
+    if (this.playMode !== 'pvp' && this.playMode !== 'spectate_live') return;
+    if (hostChanged) {
+      this.remoteLastSeq.clear();
+    }
     for (const seat of room.seats) {
       if (seat.isAI) {
+        this.remoteLastSeq.delete(seat.seatIndex);
         const fighter = this.fighters.find((f) => f.seatIndex === seat.seatIndex);
         if (fighter && !fighter.isPlayer) {
           fighter.isRemoteHuman = false;
@@ -1127,6 +1158,8 @@ export class ArkanEngine {
     } else if (ev.type === 'capture') {
       const limb = ev.limb ?? 'arm';
       attacker.state = 'capturing';
+      attacker.stateTime = 0;
+      attacker.stateDuration = 2.0;
       attacker.capturePartnerId = victim.id;
       attacker.capturedPart = limb;
       attacker.captureTimer = 2.0;
@@ -3357,7 +3390,7 @@ export class ArkanEngine {
         soundEngine.playEntranceMusic(champ.entranceSongUrl, champ.entranceSongTitle, 7000);
       }
 
-      if (this.playMode === 'pvp' && this.pvpIsHost) {
+      if (this.playMode === 'pvp') {
         multiplayerClient.sendMatchFinish(this.winnerText, this.winnerReason);
       }
 

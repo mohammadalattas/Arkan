@@ -36,6 +36,7 @@ import {
   GlbSlotMeta,
   hydrateStoredGlbs,
   subscribeGlbChanges,
+  syncPendingGlbsToServer,
 } from './game/glbLoader';
 import {
   AiDifficultyId,
@@ -218,22 +219,34 @@ function ArkanAppInner() {
     }
   }, []);
 
-  // Hydrate any locally saved Meshy .glb models from IndexedDB & live-swap into 3D scene
+  // Hydrate shared server + IndexedDB .glb models & auto-publish any local uploads if Admin
   useEffect(() => {
     const unsub = subscribeGlbChanges(() => {
       setGlbMeta(getAllGlbMeta());
       engineRef.current?.refreshModels();
     });
     hydrateStoredGlbs()
-      .then(() => {
+      .then(async () => {
         setGlbMeta(getAllGlbMeta());
         engineRef.current?.refreshModels();
+        const user = auth.currentUser;
+        if (user && user.emailVerified) {
+          const adminOk = isAdminUser(user) || (await checkUserIsAdmin(user).catch(() => false));
+          if (adminOk) {
+            const synced = await syncPendingGlbsToServer().catch(() => 0);
+            if (synced > 0) {
+              setGlbMeta(getAllGlbMeta());
+              engineRef.current?.refreshModels();
+              notify(`Synced ${synced} 3D model${synced > 1 ? 's' : ''} across the server for all players.`);
+            }
+          }
+        }
       })
       .catch(() => {
         // Non-blocking if IndexedDB unavailable
       });
     return () => unsub();
-  }, []);
+  }, [notify]);
 
   // Complete any redirect-based Google Sign-In on mount
   useEffect(() => {
@@ -252,15 +265,27 @@ function ArkanAppInner() {
       setFirebaseUser(user);
       if (user) {
         // Immediate check for root owner, then verify dynamic /adminEmails registry
-        setIsAdmin(isAdminUser(user));
+        const rootAdmin = isAdminUser(user);
+        setIsAdmin(rootAdmin);
         checkUserIsAdmin(user)
-          .then((adminOk) => setIsAdmin(adminOk))
+          .then(async (adminOk) => {
+            setIsAdmin(adminOk);
+            if (adminOk) {
+              await hydrateStoredGlbs().catch(() => {});
+              const synced = await syncPendingGlbsToServer().catch(() => 0);
+              if (synced > 0) {
+                setGlbMeta(getAllGlbMeta());
+                engineRef.current?.refreshModels();
+                notify(`Synced ${synced} 3D model${synced > 1 ? 's' : ''} across the server for all players.`);
+              }
+            }
+          })
           .catch(() => {});
         try {
           const p = await ensurePlayerProfile(user);
           setProfile(p);
           if (isFirestoreQuotaExceeded()) {
-            notify('Signed in with Google (local profile active while database daily quota resets).');
+            notify('Signed in with Google — PvP & arena ready (local cache active during Firebase free-tier limit).');
           }
         } catch {
           notify('Signed in with Google, but could not load fighter profile.');
@@ -278,20 +303,31 @@ function ArkanAppInner() {
     refreshActiveAds();
   }, [refreshActiveAds]);
 
-  // Connect WebSocket PvP & Live Spectator client
+  // Connect WebSocket PvP, Live Spectator & Shared 3D Model Sync client
   useEffect(() => {
     multiplayerClient.setCallbacks({
       onConnected: (cid) => {
+        wsClientIdRef.current = cid;
         setWsConnected(true);
         setWsClientId(cid);
       },
       onDisconnected: () => {
         setWsConnected(false);
       },
+      onGlbModelsUpdated: (models) => {
+        hydrateStoredGlbs(models)
+          .then(() => {
+            setGlbMeta(getAllGlbMeta());
+            engineRef.current?.refreshModels();
+          })
+          .catch(() => {});
+      },
       onRoomsList: (list) => {
         setRooms(list);
       },
       onRoomJoined: (seatIndex, spectating, room) => {
+        localSeatRef.current = seatIndex;
+        isSpectatorRef.current = spectating;
         setLocalSeatIndex(seatIndex);
         setIsSpectator(spectating);
         setCurrentRoom(room);
@@ -300,10 +336,15 @@ function ArkanAppInner() {
         setCurrentRoom(room);
         engineRef.current?.syncPvpRoomState(room, wsClientIdRef.current);
       },
-      onRoomClosed: (reason) => {
+      onRoomClosed: (reason, finished) => {
+        localSeatRef.current = -1;
+        isSpectatorRef.current = false;
         setCurrentRoom(null);
         setLocalSeatIndex(-1);
         setIsSpectator(false);
+        if (finished || phaseRef.current === 'gameover') {
+          return;
+        }
         notify(reason);
         if (phaseRef.current !== 'title') {
           setPhase('title');
@@ -311,6 +352,15 @@ function ArkanAppInner() {
         }
       },
       onMatchStart: (room) => {
+        const myCid = wsClientIdRef.current;
+        const matchedSeat = myCid ? room.seats.find((s) => s.clientId === myCid) : undefined;
+        const resolvedSeat = myCid ? (matchedSeat ? matchedSeat.seatIndex : -1) : localSeatRef.current;
+        const resolvedSpectating = myCid ? !matchedSeat : isSpectatorRef.current;
+        localSeatRef.current = resolvedSeat;
+        isSpectatorRef.current = resolvedSpectating;
+        setLocalSeatIndex(resolvedSeat);
+        setIsSpectator(resolvedSpectating);
+
         setCurrentRoom(room);
         setShowMultiplayer(false);
         setShowControls(false);
@@ -319,13 +369,8 @@ function ArkanAppInner() {
         setSelectedArena(room.arena);
         setSelectedMode(room.mode);
         setPhase('playing');
-        const isHost = room.hostClientId === wsClientIdRef.current;
-        engineRef.current?.startPvpMatch(
-          room,
-          localSeatRef.current,
-          isSpectatorRef.current,
-          isHost,
-        );
+        const isHost = Boolean(myCid && room.hostClientId === myCid);
+        engineRef.current?.startPvpMatch(room, resolvedSeat, resolvedSpectating, isHost);
       },
       onPvpSnapshot: (fighters) => {
         engineRef.current?.applyPvpSnapshot(fighters);
@@ -580,7 +625,11 @@ function ArkanAppInner() {
       await signOutUser();
       if (currentRoom) {
         multiplayerClient.leaveRoom();
+        localSeatRef.current = -1;
+        isSpectatorRef.current = false;
         setCurrentRoom(null);
+        setLocalSeatIndex(-1);
+        setIsSpectator(false);
       }
       notify('Signed out — browsing as Spectator.');
     } catch {
@@ -597,6 +646,8 @@ function ArkanAppInner() {
   const handleReturnToTitle = () => {
     if (currentRoom) {
       multiplayerClient.leaveRoom();
+      localSeatRef.current = -1;
+      isSpectatorRef.current = false;
       setCurrentRoom(null);
       setLocalSeatIndex(-1);
       setIsSpectator(false);
@@ -794,6 +845,11 @@ function ArkanAppInner() {
           isPvpOrSpectate={matchResult.isPvpOrSpectate}
           fighters={hud.fighters}
           onRematch={handleStartMatch}
+          onOpenMultiplayer={() => {
+            handleReturnToTitle();
+            multiplayerClient.requestRooms();
+            setShowMultiplayer(true);
+          }}
           onReturnTitle={handleReturnToTitle}
         />
       )}
@@ -804,7 +860,7 @@ function ArkanAppInner() {
           connected={wsConnected}
           clientId={wsClientId}
           profile={profile}
-          isSignedIn={Boolean(firebaseUser && profile)}
+          isSignedIn={Boolean(firebaseUser)}
           rooms={rooms}
           currentRoom={currentRoom}
           localSeatIndex={localSeatIndex}
@@ -838,6 +894,8 @@ function ArkanAppInner() {
           onFillAI={() => multiplayerClient.fillEmptySeatsWithAI()}
           onLeaveRoom={() => {
             multiplayerClient.leaveRoom();
+            localSeatRef.current = -1;
+            isSpectatorRef.current = false;
             setCurrentRoom(null);
             setLocalSeatIndex(-1);
             setIsSpectator(false);

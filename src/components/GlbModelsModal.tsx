@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Box,
@@ -9,13 +9,14 @@ import {
   Sparkles,
   ShieldAlert,
   CloudUpload,
-  Database,
+  Server,
 } from 'lucide-react';
 import { CHARACTERS, CharacterId } from '../game/types';
 import {
   GlbSlotMeta,
   removeCharacterGlb,
-  syncCharacterGlbToCloud,
+  syncCharacterGlbToServer,
+  syncPendingGlbsToServer,
   uploadCharacterGlb,
 } from '../game/glbLoader';
 
@@ -41,6 +42,18 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
   const [busyId, setBusyId] = useState<CharacterId | null>(null);
   const [progressPct, setProgressPct] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    syncPendingGlbsToServer()
+      .then((count) => {
+        if (count > 0) {
+          onModelsChanged();
+          onNotify(`Published ${count} local 3D model${count > 1 ? 's' : ''} across the server for all players!`);
+        }
+      })
+      .catch(() => {});
+  }, [isAdmin, onModelsChanged, onNotify]);
 
   if (!isAdmin) {
     return (
@@ -81,16 +94,16 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
       if (meta.cloudSynced) {
         onNotify(
           meta.hasSkeleton
-            ? `Saved original rigged 3D model (${meta.boneCount} bones) to shared database for ${charId.replace('_', ' ')}!`
-            : `Saved original 3D GLB model to shared database for ${charId.replace('_', ' ')}!`,
+            ? `Saved original rigged 3D model (${meta.boneCount} bones) to shared server for all players!`
+            : `Saved original 3D GLB model to shared server for all players!`,
         );
       } else {
         onNotify(
-          `Loaded original 3D model locally for ${charId.replace('_', ' ')} (cloud sync queued until database quota resets).`,
+          `Loaded original 3D model locally for ${charId.replace('_', ' ')} — tap Sync to Server when connected.`,
         );
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to save GLB model to database.');
+      setError(err instanceof Error ? err.message : 'Failed to save GLB model to server.');
     } finally {
       setBusyId(null);
       setProgressPct(0);
@@ -102,11 +115,11 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
     setBusyId(charId);
     setProgressPct(0);
     try {
-      await syncCharacterGlbToCloud(charId, (pct) => setProgressPct(pct));
+      await syncCharacterGlbToServer(charId, (pct) => setProgressPct(pct));
       onModelsChanged();
-      onNotify(`Synced ${charId.replace('_', ' ')} 3D model to shared database!`);
+      onNotify(`Published ${charId.replace('_', ' ')} 3D model across the server for all players!`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to sync model to database.');
+      setError(err instanceof Error ? err.message : 'Failed to sync model to server.');
     } finally {
       setBusyId(null);
       setProgressPct(0);
@@ -119,16 +132,18 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
       setBusyId(id);
       setProgressPct(0);
       try {
-        await syncCharacterGlbToCloud(id, (pct) => setProgressPct(pct));
+        await syncCharacterGlbToServer(id, (pct) => setProgressPct(pct));
         onModelsChanged();
       } catch (err) {
-        setError(err instanceof Error ? err.message : `Failed to sync ${id} to database.`);
-        break;
+        setError(err instanceof Error ? err.message : `Failed to publish ${id} to server.`);
+        setBusyId(null);
+        setProgressPct(0);
+        return;
       }
     }
     setBusyId(null);
     setProgressPct(0);
-    onNotify('All local 3D models synced to the shared database!');
+    onNotify('All 3D models saved & populated across the server for all players!');
   };
 
   const handleRemove = async (charId: CharacterId) => {
@@ -137,7 +152,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
     try {
       await removeCharacterGlb(charId);
       onModelsChanged();
-      onNotify('Removed custom 3D model from database and reverted fighter.');
+      onNotify('Removed custom 3D model from server and reverted fighter.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove model.');
     } finally {
@@ -159,7 +174,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
                 Shared 3D Character Models (.GLB)
               </h2>
               <p className="text-xs text-slate-400">
-                Upload once as Admin — original .GLB models stay completely untouched and move by each fighting style
+                Upload once as Admin — saved directly on the game server and populated live to all players
               </p>
             </div>
           </div>
@@ -179,17 +194,17 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3.5 text-xs text-amber-100">
             <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <div>
-              <strong className="text-white">Original .GLB Preservation:</strong>{' '}
-              Your uploaded <code>.glb</code> model (up to 25 MB) is kept exactly as downloaded with zero geometry, texture, orientation, or bone edits — moving strictly according to your chosen fighting style.
+              <strong className="text-white">Original .GLB Preservation · Direct Server Sync (Zero Firebase Quota):</strong>{' '}
+              Your uploaded <code>.glb</code> model (up to 25 MB) is kept exactly as downloaded with zero geometry, texture, orientation, or bone edits — stored on the game server and pushed live to every player.
             </div>
           </div>
 
           {unsyncedIds.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-400/35 bg-sky-500/10 p-3.5 text-xs text-sky-100">
               <div className="flex items-center gap-2">
-                <Database className="h-4 w-4 shrink-0 text-sky-400" />
+                <Server className="h-4 w-4 shrink-0 text-sky-400" />
                 <span>
-                  <strong>{unsyncedIds.length}</strong> local 3D model{unsyncedIds.length > 1 ? 's' : ''} waiting to sync to the shared cloud database.
+                  <strong>{unsyncedIds.length}</strong> local 3D model{unsyncedIds.length > 1 ? 's' : ''} ready to publish across the server for all players.
                 </span>
               </div>
               <button
@@ -199,7 +214,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-sky-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-60 cursor-pointer"
               >
                 <CloudUpload className="h-3.5 w-3.5" />
-                {busyId ? `Syncing ${progressPct}%…` : 'Sync All to DB'}
+                {busyId ? `Publishing ${progressPct}%…` : 'Publish All to Server'}
               </button>
             </div>
           )}
@@ -235,7 +250,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
                         {meta ? (
                           meta.cloudSynced ? (
                             <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                              <CheckCircle2 className="h-3 w-3" /> IN DATABASE
+                              <CheckCircle2 className="h-3 w-3" /> SERVER SYNCED
                             </span>
                           ) : (
                             <span className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
@@ -281,7 +296,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
                           className="inline-flex items-center justify-center gap-1 rounded-lg bg-sky-500 px-2.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-60 cursor-pointer"
                         >
                           <CloudUpload className="h-3.5 w-3.5" />
-                          {isBusy ? `${progressPct}%` : 'Sync DB'}
+                          {isBusy ? `${progressPct}%` : 'Sync Server'}
                         </button>
                       )}
 

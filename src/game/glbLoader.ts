@@ -5,16 +5,14 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import {
   auth,
   isFirestoreReadQuotaExceeded,
-  isFirestoreWriteQuotaExceeded,
-  isQuotaError,
 } from '../firebase';
 import {
   deleteCloudCharacterModel,
   fetchCloudCharacterModelBuffer,
   fetchCloudCharacterModelsMeta,
   MAX_GLB_CLOUD_BYTES,
-  saveCloudCharacterModel,
 } from '../services/firestoreService';
+import { resolveServerHttpUrl, ServerGlbModelSummary } from '../services/multiplayerClient';
 import { CharacterId } from './types';
 
 export interface HumanoidBoneMap {
@@ -780,6 +778,108 @@ function parseGlbBuffer(
   });
 }
 
+async function uploadGlbToServer(params: {
+  characterId: CharacterId;
+  fileName: string;
+  buffer: ArrayBuffer;
+  hasSkeleton: boolean;
+  boneCount: number;
+  version: number;
+  idToken: string;
+  onProgress?: (pct: number) => void;
+}): Promise<ServerGlbModelSummary> {
+  const endpoint = resolveServerHttpUrl(`/api/glb/${params.characterId}`);
+  if (!endpoint) {
+    throw new Error('Shared game server URL is not configured for 3D model hosting.');
+  }
+
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', endpoint, true);
+    xhr.setRequestHeader('Authorization', `Bearer ${params.idToken}`);
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.setRequestHeader('X-Glb-Filename', encodeURIComponent(params.fileName.slice(0, 140)));
+    xhr.setRequestHeader('X-Glb-Skeleton', params.hasSkeleton ? 'true' : 'false');
+    xhr.setRequestHeader('X-Glb-Bones', String(Math.max(0, Math.round(params.boneCount))));
+    xhr.setRequestHeader('X-Glb-Version', String(params.version));
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && ev.total > 0) {
+        const pct = Math.min(95, Math.max(5, Math.round((ev.loaded / ev.total) * 95)));
+        params.onProgress?.(pct);
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        params.onProgress?.(100);
+        try {
+          const parsed = JSON.parse(xhr.responseText) as { model?: ServerGlbModelSummary };
+          if (parsed?.model) {
+            resolve(parsed.model);
+            return;
+          }
+        } catch {
+          // Fall through
+        }
+        resolve({
+          characterId: params.characterId,
+          fileName: params.fileName,
+          sizeBytes: params.buffer.byteLength,
+          version: params.version,
+          hasSkeleton: params.hasSkeleton,
+          boneCount: params.boneCount,
+          updatedByName: 'Admin',
+          updatedAt: Date.now(),
+          url: `/api/glb/${params.characterId}?v=${params.version}`,
+        });
+      } else {
+        let msg = `Server upload failed (${xhr.status}).`;
+        try {
+          const errJson = JSON.parse(xhr.responseText) as { error?: string };
+          if (errJson?.error) msg = errJson.error;
+        } catch {
+          // Use status message
+        }
+        reject(new Error(msg));
+      }
+    };
+
+    xhr.onerror = () => reject(new Error('Network error while uploading 3D model to server.'));
+    xhr.ontimeout = () => reject(new Error('Upload timed out while sending 3D model to server.'));
+    xhr.timeout = 120000;
+    params.onProgress?.(5);
+    xhr.send(params.buffer);
+  });
+}
+
+async function fetchServerGlbList(): Promise<ServerGlbModelSummary[] | null> {
+  const endpoint = resolveServerHttpUrl('/api/glb');
+  if (!endpoint) return null;
+  try {
+    const resp = await fetch(endpoint, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { models?: ServerGlbModelSummary[] };
+    return Array.isArray(data.models) ? data.models : [];
+  } catch {
+    return null;
+  }
+}
+
+async function fetchServerGlbBuffer(model: ServerGlbModelSummary): Promise<ArrayBuffer> {
+  const endpoint = resolveServerHttpUrl(
+    model.url || `/api/glb/${model.characterId}?v=${model.version}`,
+  );
+  if (!endpoint) {
+    throw new Error('Shared game server URL unavailable.');
+  }
+  const resp = await fetch(endpoint, { signal: AbortSignal.timeout(45000) });
+  if (!resp.ok) {
+    throw new Error(`Failed to download ${model.characterId} 3D model (${resp.status}).`);
+  }
+  return await resp.arrayBuffer();
+}
+
 export async function uploadCharacterGlb(
   characterId: CharacterId,
   file: File,
@@ -789,12 +889,12 @@ export async function uploadCharacterGlb(
     throw new Error('Please upload a .glb 3D model downloaded from Meshy.');
   }
   if (file.size > MAX_GLB_CLOUD_BYTES) {
-    throw new Error('GLB file is too large for shared cloud sync (max 25 MB).');
+    throw new Error('GLB file is too large for shared server sync (max 25 MB).');
   }
 
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
-    throw new Error('Sign in with your verified Admin Google account to save 3D models to the database.');
+    throw new Error('Sign in with your verified Admin Google account to publish 3D models.');
   }
 
   const buffer = await file.arrayBuffer();
@@ -809,7 +909,7 @@ export async function uploadCharacterGlb(
       bones.hips,
   );
 
-  // Save original .glb directly to local cache first
+  // Save original .glb directly to local IndexedDB cache first
   const localVersion = Date.now();
   const initialMeta: GlbSlotMeta = {
     characterId,
@@ -827,35 +927,39 @@ export async function uploadCharacterGlb(
   notifyListeners();
 
   try {
-    const cloudMeta = await saveCloudCharacterModel({
+    const idToken = await user.getIdToken();
+    const serverMeta = await uploadGlbToServer({
       characterId,
       fileName: file.name,
       buffer,
       hasSkeleton,
       boneCount,
-      updatedByUid: user.uid,
-      updatedByName: user.displayName || user.email || 'Admin',
+      version: localVersion,
+      idToken,
       onProgress,
     });
 
     const syncedMeta: GlbSlotMeta = {
       ...initialMeta,
-      version: cloudMeta.version,
+      version: serverMeta.version,
       cloudSynced: true,
+      updatedAt: serverMeta.updatedAt || Date.now(),
     };
     modelCache.set(characterId, { template: parsed.template, meta: syncedMeta, buffer });
-    await saveBufferToDb(characterId, file.name, buffer, cloudMeta.version, true).catch(() => {});
+    await saveBufferToDb(characterId, file.name, buffer, syncedMeta.version, true).catch(() => {});
     notifyListeners();
     return syncedMeta;
   } catch (err) {
-    if (isQuotaError(err) || isFirestoreWriteQuotaExceeded()) {
-      return initialMeta;
+    // Keep cached locally if offline or transient network failure; surface auth/validation errors
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('Admin') || msg.includes('Invalid') || msg.includes('token')) {
+      throw err;
     }
-    throw err;
+    return initialMeta;
   }
 }
 
-export async function syncCharacterGlbToCloud(
+export async function syncCharacterGlbToServer(
   characterId: CharacterId,
   onProgress?: (pct: number) => void,
 ): Promise<GlbSlotMeta> {
@@ -865,52 +969,150 @@ export async function syncCharacterGlbToCloud(
   }
   const user = auth.currentUser;
   if (!user || !user.emailVerified) {
-    throw new Error('Sign in with your verified Admin Google account to sync 3D models.');
+    throw new Error('Sign in with your verified Admin Google account to publish 3D models.');
   }
 
-  const cloudMeta = await saveCloudCharacterModel({
+  const idToken = await user.getIdToken();
+  const serverMeta = await uploadGlbToServer({
     characterId,
     fileName: entry.meta.fileName,
     buffer: entry.buffer,
     hasSkeleton: entry.meta.hasSkeleton,
     boneCount: entry.meta.boneCount,
-    updatedByUid: user.uid,
-    updatedByName: user.displayName || user.email || 'Admin',
+    version: entry.meta.version || Date.now(),
+    idToken,
     onProgress,
   });
 
   const syncedMeta: GlbSlotMeta = {
     ...entry.meta,
-    version: cloudMeta.version,
+    version: serverMeta.version,
     cloudSynced: true,
-    updatedAt: Date.now(),
+    updatedAt: serverMeta.updatedAt || Date.now(),
   };
   modelCache.set(characterId, { ...entry, meta: syncedMeta });
-  await saveBufferToDb(characterId, syncedMeta.fileName, entry.buffer, cloudMeta.version, true).catch(
+  await saveBufferToDb(characterId, syncedMeta.fileName, entry.buffer, syncedMeta.version, true).catch(
     () => {},
   );
   notifyListeners();
   return syncedMeta;
 }
 
+export const syncCharacterGlbToCloud = syncCharacterGlbToServer;
+
+let pendingSyncPromise: Promise<number> | null = null;
+
+/**
+ * Auto-populates any locally cached (LOCAL ONLY / unsynced) .GLB models from an Admin browser
+ * onto the shared game server so all players receive them immediately with zero Firestore writes.
+ */
+export async function syncPendingGlbsToServer(): Promise<number> {
+  if (pendingSyncPromise) return pendingSyncPromise;
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return 0;
+
+  pendingSyncPromise = (async () => {
+    let syncedCount = 0;
+    try {
+      const serverList = await fetchServerGlbList();
+      if (!serverList) return 0;
+      const serverMap = new Map(serverList.map((m) => [m.characterId, m]));
+
+      for (const [charId, entry] of Array.from(modelCache.entries())) {
+        const serverEntry = serverMap.get(charId);
+        const needsUpload =
+          !entry.meta.cloudSynced ||
+          !serverEntry ||
+          entry.meta.version > serverEntry.version;
+
+        if (!needsUpload) continue;
+        // Only auto-upload if not already synced elsewhere OR if locally unsynced
+        if (entry.meta.cloudSynced && serverEntry) continue;
+
+        try {
+          await syncCharacterGlbToServer(charId);
+          syncedCount += 1;
+        } catch {
+          // Non-admin or transient offline — stop auto-sync without interrupting UX
+          break;
+        }
+      }
+    } finally {
+      pendingSyncPromise = null;
+    }
+    return syncedCount;
+  })();
+
+  return pendingSyncPromise;
+}
+
 export async function removeCharacterGlb(characterId: CharacterId): Promise<void> {
-  const entry = modelCache.get(characterId);
+  const user = auth.currentUser;
   modelCache.delete(characterId);
   await deleteBufferFromDb(characterId).catch(() => {});
   notifyListeners();
-  if (entry?.meta.cloudSynced || auth.currentUser?.emailVerified) {
+
+  const endpoint = resolveServerHttpUrl(`/api/glb/${characterId}`);
+  if (endpoint && user?.emailVerified) {
+    try {
+      const idToken = await user.getIdToken();
+      await fetch(endpoint, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+    } catch {
+      // Non-blocking
+    }
+  }
+
+  // Best-effort cleanup of legacy Firestore model record if present
+  if (user?.emailVerified) {
     await deleteCloudCharacterModel(characterId).catch(() => {});
   }
 }
 
-export async function hydrateStoredGlbs(): Promise<void> {
-  // 1. Instant local IndexedDB cache hydration
-  let hadLocal = false;
-  try {
-    const records = await loadAllBuffersFromDb();
-    for (const rec of records) {
+let activeHydration: Promise<void> | null = null;
+let localDbHydrated = false;
+
+async function applyServerModelsList(serverList: ServerGlbModelSummary[]): Promise<boolean> {
+  const serverMap = new Map(serverList.map((m) => [m.characterId, m]));
+  let changed = false;
+
+  // Remove previously server-synced models if an Admin deleted them from the server
+  for (const [charId, entry] of Array.from(modelCache.entries())) {
+    if (entry.meta.cloudSynced && !serverMap.has(charId)) {
+      modelCache.delete(charId);
+      await deleteBufferFromDb(charId).catch(() => {});
+      changed = true;
+    }
+  }
+
+  await Promise.all(
+    serverList.map(async (sm) => {
+      const existing = modelCache.get(sm.characterId);
+      if (
+        existing &&
+        existing.meta.version === sm.version &&
+        existing.meta.sizeBytes === sm.sizeBytes
+      ) {
+        if (!existing.meta.cloudSynced) {
+          existing.meta.cloudSynced = true;
+          await saveBufferToDb(sm.characterId, sm.fileName, existing.buffer, sm.version, true).catch(
+            () => {},
+          );
+          changed = true;
+        }
+        return;
+      }
+
+      // Preserve a newer unsynced local Admin upload so it can auto-populate to the server
+      if (existing && !existing.meta.cloudSynced && existing.meta.version > sm.version) {
+        return;
+      }
+
       try {
-        const { template } = await parseGlbBuffer(rec.buffer);
+        const buffer = await fetchServerGlbBuffer(sm);
+        const { template } = await parseGlbBuffer(buffer);
         const { bones, boneCount } = extractHumanoidBones(template);
         const hasSkeleton = Boolean(
           bones.leftArm ||
@@ -920,114 +1122,158 @@ export async function hydrateStoredGlbs(): Promise<void> {
             bones.spine ||
             bones.hips,
         );
-        modelCache.set(rec.characterId, {
+
+        modelCache.set(sm.characterId, {
           template,
-          buffer: rec.buffer,
+          buffer,
           meta: {
-            characterId: rec.characterId,
-            fileName: rec.fileName,
-            sizeBytes: rec.sizeBytes,
+            characterId: sm.characterId,
+            fileName: sm.fileName,
+            sizeBytes: buffer.byteLength,
             hasSkeleton,
             autoRigged: false,
             boneCount,
-            updatedAt: rec.updatedAt,
-            version: rec.version ?? 0,
-            cloudSynced: Boolean(rec.cloudSynced),
+            updatedAt: sm.updatedAt || Date.now(),
+            version: sm.version,
+            cloudSynced: true,
           },
         });
-        hadLocal = true;
-      } catch {
-        // Skip corrupt entry
-      }
-    }
-    if (hadLocal) {
-      notifyListeners();
-    }
-  } catch {
-    // IndexedDB unavailable
-  }
-
-  // 2. Sync shared Admin-uploaded 3D models from Firestore database (skip if read quota exceeded)
-  if (isFirestoreReadQuotaExceeded()) {
-    return;
-  }
-  try {
-    const cloudList = await fetchCloudCharacterModelsMeta();
-    if (cloudList.length === 0 && isFirestoreReadQuotaExceeded()) {
-      return;
-    }
-    const cloudMap = new Map(cloudList.map((m) => [m.characterId, m]));
-    let changed = false;
-
-    // Remove locally cached cloud models if an admin deleted them in Firestore
-    for (const [charId, entry] of Array.from(modelCache.entries())) {
-      if (entry.meta.cloudSynced && !cloudMap.has(charId)) {
-        modelCache.delete(charId);
-        await deleteBufferFromDb(charId).catch(() => {});
+        await saveBufferToDb(sm.characterId, sm.fileName, buffer, sm.version, true).catch(
+          () => {},
+        );
         changed = true;
+      } catch (err) {
+        console.error(`Failed to load shared 3D model ${sm.characterId} from server:`, err);
+      }
+    }),
+  );
+
+  return changed;
+}
+
+export async function hydrateStoredGlbs(serverModelsHint?: ServerGlbModelSummary[]): Promise<void> {
+  if (activeHydration && !serverModelsHint) {
+    return activeHydration;
+  }
+
+  const run = async () => {
+    // 1. Instant local IndexedDB cache hydration once on startup
+    if (!localDbHydrated) {
+      localDbHydrated = true;
+      let hadLocal = false;
+      try {
+        const records = await loadAllBuffersFromDb();
+        for (const rec of records) {
+          try {
+            const { template } = await parseGlbBuffer(rec.buffer);
+            const { bones, boneCount } = extractHumanoidBones(template);
+            const hasSkeleton = Boolean(
+              bones.leftArm ||
+                bones.rightArm ||
+                bones.leftUpLeg ||
+                bones.rightUpLeg ||
+                bones.spine ||
+                bones.hips,
+            );
+            modelCache.set(rec.characterId, {
+              template,
+              buffer: rec.buffer,
+              meta: {
+                characterId: rec.characterId,
+                fileName: rec.fileName,
+                sizeBytes: rec.sizeBytes,
+                hasSkeleton,
+                autoRigged: false,
+                boneCount,
+                updatedAt: rec.updatedAt,
+                version: rec.version ?? 0,
+                cloudSynced: Boolean(rec.cloudSynced),
+              },
+            });
+            hadLocal = true;
+          } catch {
+            // Skip corrupt entry
+          }
+        }
+        if (hadLocal) {
+          notifyListeners();
+        }
+      } catch {
+        // IndexedDB unavailable
       }
     }
 
-    // Download missing or updated models in parallel
-    await Promise.all(
-      cloudList.map(async (cm) => {
-        const existing = modelCache.get(cm.characterId);
-        if (
-          existing &&
-          existing.meta.version === cm.version &&
-          existing.meta.sizeBytes === cm.sizeBytes
-        ) {
-          if (!existing.meta.cloudSynced) {
-            existing.meta.cloudSynced = true;
+    // 2. Fetch shared Admin-uploaded .GLB models directly from game server (free, zero Firestore quota)
+    const serverList = serverModelsHint ?? (await fetchServerGlbList());
+    let changed = false;
+    if (serverList) {
+      changed = await applyServerModelsList(serverList);
+    }
+
+    // 3. Fallback: if a slot is not on the server yet, check legacy Firestore storage (read-only)
+    // and stage with cloudSynced: false so an Admin automatically promotes it to the server
+    if (!isFirestoreReadQuotaExceeded()) {
+      try {
+        const serverSlotSet = new Set((serverList ?? []).map((m) => m.characterId));
+        const cloudList = await fetchCloudCharacterModelsMeta();
+        for (const cm of cloudList) {
+          if (serverSlotSet.has(cm.characterId)) continue;
+          const existing = modelCache.get(cm.characterId);
+          if (existing && existing.meta.version >= cm.version) continue;
+          try {
+            const buffer = await fetchCloudCharacterModelBuffer(cm);
+            const { template } = await parseGlbBuffer(buffer);
+            const { bones, boneCount } = extractHumanoidBones(template);
+            const hasSkeleton = Boolean(
+              bones.leftArm ||
+                bones.rightArm ||
+                bones.leftUpLeg ||
+                bones.rightUpLeg ||
+                bones.spine ||
+                bones.hips,
+            );
+            modelCache.set(cm.characterId, {
+              template,
+              buffer,
+              meta: {
+                characterId: cm.characterId,
+                fileName: cm.fileName,
+                sizeBytes: cm.sizeBytes,
+                hasSkeleton,
+                autoRigged: false,
+                boneCount,
+                updatedAt: Date.now(),
+                version: cm.version,
+                cloudSynced: false,
+              },
+            });
+            await saveBufferToDb(cm.characterId, cm.fileName, buffer, cm.version, false).catch(
+              () => {},
+            );
             changed = true;
+          } catch {
+            // Non-blocking fallback
           }
-          return;
         }
-
-        try {
-          const buffer = await fetchCloudCharacterModelBuffer(cm);
-          const { template } = await parseGlbBuffer(buffer);
-          const { bones, boneCount } = extractHumanoidBones(template);
-          const hasSkeleton = Boolean(
-            bones.leftArm ||
-              bones.rightArm ||
-              bones.leftUpLeg ||
-              bones.rightUpLeg ||
-              bones.spine ||
-              bones.hips,
-          );
-
-          modelCache.set(cm.characterId, {
-            template,
-            buffer,
-            meta: {
-              characterId: cm.characterId,
-              fileName: cm.fileName,
-              sizeBytes: cm.sizeBytes,
-              hasSkeleton,
-              autoRigged: false,
-              boneCount,
-              updatedAt: Date.now(),
-              version: cm.version,
-              cloudSynced: true,
-            },
-          });
-          await saveBufferToDb(cm.characterId, cm.fileName, buffer, cm.version, true).catch(
-            () => {},
-          );
-          changed = true;
-        } catch (err) {
-          console.error(`Failed to load cloud 3D model ${cm.characterId}:`, err);
-        }
-      }),
-    );
+      } catch {
+        // Offline or Firestore quota reached — server & IndexedDB cache remain active
+      }
+    }
 
     if (changed) {
       notifyListeners();
     }
-  } catch {
-    // Offline or Firestore temporarily unreachable — local cache remains active
+  };
+
+  if (serverModelsHint) {
+    await run();
+    return;
   }
+
+  activeHydration = run().finally(() => {
+    activeHydration = null;
+  });
+  return activeHydration;
 }
 
 export function getAllGlbMeta(): Partial<Record<CharacterId, GlbSlotMeta>> {

@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, RotateCcw, Home, Play, Film, Flag, Music } from 'lucide-react';
+import { X, RotateCcw, Home, Play, Film, Flag, Music, Swords } from 'lucide-react';
 import { CareerStats, FighterHUDState, getCountryOption } from '../game/types';
 
 const CONTROL_ROWS: Array<{ key: string; action: string }> = [
@@ -268,6 +268,7 @@ export const GameOverModal: React.FC<{
   isPvpOrSpectate?: boolean;
   fighters: FighterHUDState[];
   onRematch: () => void;
+  onOpenMultiplayer?: () => void;
   onReturnTitle: () => void;
 }> = ({
   playerWon,
@@ -280,6 +281,7 @@ export const GameOverModal: React.FC<{
   isPvpOrSpectate,
   fighters,
   onRematch,
+  onOpenMultiplayer,
   onReturnTitle,
 }) => {
   const player = fighters.find((f) => f.isPlayer);
@@ -359,6 +361,15 @@ export const GameOverModal: React.FC<{
               className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display text-xl font-extrabold tracking-wider cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" /> REMATCH
+            </button>
+          )}
+          {isPvpOrSpectate && onOpenMultiplayer && (
+            <button
+              type="button"
+              onClick={onOpenMultiplayer}
+              className="flex-1 flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-red-600 hover:bg-red-500 text-white font-semibold text-sm cursor-pointer"
+            >
+              <Swords className="w-4 h-4" /> PvP Lobby
             </button>
           )}
           <button
