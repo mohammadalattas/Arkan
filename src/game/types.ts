@@ -551,8 +551,28 @@ export const PLATFORM_FEE_RATE = 0.2;
 export const AD_DISPLAY_DAYS = 30;
 export const AD_DISPLAY_MS = AD_DISPLAY_DAYS * 24 * 60 * 60 * 1000;
 
+export function roundUsdCents(amountUsd: number): number {
+  if (!Number.isFinite(amountUsd)) return 0;
+  return Math.max(0, Math.round(amountUsd * 100));
+}
+
+export function roundUsd(amountUsd: number): number {
+  return roundUsdCents(amountUsd) / 100;
+}
+
 export function calculatePlatformFeeUsd(priceUsd: number): number {
-  return Math.round(Math.max(0, priceUsd) * 20) / 100;
+  const grossCents = roundUsdCents(priceUsd);
+  return Math.round(grossCents * PLATFORM_FEE_RATE) / 100;
+}
+
+export function calculateFighterNetUsd(priceUsd: number): number {
+  const grossCents = roundUsdCents(priceUsd);
+  const feeCents = Math.round(grossCents * PLATFORM_FEE_RATE);
+  return Math.max(0, grossCents - feeCents) / 100;
+}
+
+export function formatUsd(amountUsd: number): string {
+  return roundUsd(amountUsd).toFixed(2);
 }
 
 export function timestampToMillis(ts: unknown): number | null {
@@ -736,8 +756,9 @@ export function buildPayPalCheckoutUrl(
   amount: number,
   fighterName?: string,
 ): string | null {
-  if (!settings.enabled || !Number.isFinite(amount) || amount <= 0) return null;
-  const formattedAmount = amount.toFixed(2);
+  const cents = roundUsdCents(amount);
+  if (!settings.enabled || cents <= 0) return null;
+  const formattedAmount = (cents / 100).toFixed(2);
   const handle = settings.paypalMeHandle.trim().replace(/^@/, '').replace(/^\/+|\/+$/g, '');
   if (handle && /^[a-zA-Z0-9._-]+$/.test(handle)) {
     return `https://www.paypal.me/${encodeURIComponent(handle)}/${formattedAmount}${settings.currency}`;

@@ -905,19 +905,34 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
   const crowd = createCheeringCrowd(crowdSlots, trackGeo, trackMat);
   group.add(crowd.group);
 
+  const billboardTextures = new Set<THREE.Texture>();
+  const flagTextures = new Set<THREE.Texture>();
+  dynamicTextures.forEach((tex, idx) => {
+    if (idx < billboardSlots.length) {
+      billboardTextures.add(tex);
+    } else {
+      flagTextures.add(tex);
+    }
+  });
+
   const setSponsoredAds = (ads: SponsoredAd[]) => {
     const active = ads.filter((a) => a.status === 'active');
+    const prevList = Array.from(billboardTextures);
+    billboardTextures.clear();
     billboardSlots.forEach((slot, idx) => {
       const ad = active.length > 0 ? active[idx % active.length] : null;
       const newTex = createSponsorBillboardTexture(ad, slot.label, maxAnisotropy);
-      dynamicTextures.push(newTex);
+      billboardTextures.add(newTex);
       slot.mat.map = newTex;
       slot.mat.needsUpdate = true;
     });
+    prevList.forEach((t) => t.dispose());
   };
 
   const setFighterFlags = (flags: ArenaFlagDescriptor[]) => {
     if (flags.length === 0) return;
+    const prevList = Array.from(flagTextures);
+    flagTextures.clear();
     flagPoles.forEach((pole, idx) => {
       const desc = flags[idx % flags.length];
       if (!desc) return;
@@ -928,11 +943,12 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
         desc.portraitUrl || '',
         maxAnisotropy,
       );
-      dynamicTextures.push(newTex);
+      flagTextures.add(newTex);
       pole.mat.map = newTex;
       pole.mat.emissiveMap = newTex;
       pole.mat.needsUpdate = true;
     });
+    prevList.forEach((t) => t.dispose());
   };
 
   return {
@@ -950,7 +966,8 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
       mapSets.forEach((ms) => ms.dispose());
-      dynamicTextures.forEach((t) => t.dispose());
+      billboardTextures.forEach((t) => t.dispose());
+      flagTextures.forEach((t) => t.dispose());
     },
     backgroundHex,
     fogColorHex,

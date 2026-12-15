@@ -8,6 +8,7 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -28,6 +29,7 @@ import {
   markFirestoreQuotaExceededFromError,
   OperationType,
 } from '../firebase';
+import { isSafeHttpsMediaUrl, normalizeMediaUrl } from '../game/mediaUrl';
 import {
   AD_DISPLAY_MS,
   AdminEmailEntry,
@@ -47,26 +49,20 @@ import {
   RecordedMatch,
   ReportReason,
   ReportTargetType,
+  roundUsd,
+  roundUsdCents,
   SponsoredAd,
   timestampToMillis,
 } from '../game/types';
 
 export function isSafeHttpsUrl(url: string): boolean {
-  const trimmed = url.trim();
-  if (!trimmed) return false;
-  if (trimmed.length > 500) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
+  return isSafeHttpsMediaUrl(url);
 }
 
 export function sanitizeOptionalHttpsUrl(url: string): string {
-  const trimmed = url.trim();
-  if (!trimmed) return '';
-  return isSafeHttpsUrl(trimmed) ? trimmed : '';
+  const normalized = normalizeMediaUrl(url || '');
+  if (!normalized) return '';
+  return isSafeHttpsMediaUrl(normalized) ? normalized : '';
 }
 
 function normalizeProfile(raw: Partial<PlayerProfile> & { uid: string }): PlayerProfile {
@@ -81,14 +77,14 @@ function normalizeProfile(raw: Partial<PlayerProfile> & { uid: string }): Player
     kos: raw.kos ?? 0,
     limbsBroken: raw.limbsBroken ?? 0,
     headshotsLanded: raw.headshotsLanded ?? 0,
-    adSlotPriceUsd: raw.adSlotPriceUsd ?? 50,
+    adSlotPriceUsd: roundUsd(raw.adSlotPriceUsd ?? 50) || 50,
     paymentLink: raw.paymentLink || '',
     flagImageUrl: raw.flagImageUrl || '',
     flagStatus: raw.flagStatus || 'active',
     entranceSongUrl: raw.entranceSongUrl || '',
     entranceSongTitle: raw.entranceSongTitle || 'Arkan Arena Walkout',
     songStatus: raw.songStatus || 'active',
-    subscriptionDueUsd: raw.subscriptionDueUsd ?? 0,
+    subscriptionDueUsd: roundUsd(raw.subscriptionDueUsd ?? 0),
     subscriptionDueAt: raw.subscriptionDueAt ?? null,
     subscriptionStatus: raw.subscriptionStatus || 'clear',
     subscriptionPaymentNote: raw.subscriptionPaymentNote || '',
@@ -98,7 +94,7 @@ function normalizeProfile(raw: Partial<PlayerProfile> & { uid: string }): Player
 }
 
 function normalizeAd(id: string, raw: Partial<SponsoredAd>): SponsoredAd {
-  const priceUsd = Number(raw.priceUsd || 50);
+  const priceUsd = roundUsd(Number(raw.priceUsd || 50)) || 50;
   return {
     id,
     sponsorId: raw.sponsorId || '',
@@ -111,8 +107,8 @@ function normalizeAd(id: string, raw: Partial<SponsoredAd>): SponsoredAd {
     linkUrl: raw.linkUrl || '',
     priceUsd,
     platformFeeUsd:
-      typeof raw.platformFeeUsd === 'number'
-        ? raw.platformFeeUsd
+      typeof raw.platformFeeUsd === 'number' && Number.isFinite(raw.platformFeeUsd)
+        ? roundUsd(raw.platformFeeUsd)
         : calculatePlatformFeeUsd(priceUsd),
     paymentNote: raw.paymentNote || '',
     status: raw.status || 'pending_player_approval',
@@ -338,7 +334,10 @@ export async function updatePlayerProfile(
   const safePaymentLink = sanitizeOptionalHttpsUrl(updates.paymentLink);
   const safeFlag = sanitizeOptionalHttpsUrl(updates.flagImageUrl);
   const safeSong = sanitizeOptionalHttpsUrl(updates.entranceSongUrl);
-  const safePrice = Math.min(100000, Math.max(1, Math.round(Number(updates.adSlotPriceUsd) || 50)));
+  const rawPrice = Number(updates.adSlotPriceUsd);
+  const safePrice = Number.isFinite(rawPrice)
+    ? Math.min(100000, Math.max(1, roundUsd(rawPrice)))
+    : 50;
   const safeName = updates.displayName.trim().slice(0, 40) || 'Arkan Fighter';
   const safeTitle = updates.entranceSongTitle.trim().slice(0, 60) || 'Arkan Arena Walkout';
 
@@ -521,9 +520,9 @@ export async function fetchUserAds(
   try {
     const [inSnap, outSnap] = await Promise.all([
       getDocs(
-        query(collection(db, 'sponsoredAds'), where('targetPlayerId', '==', uid), limit(30)),
+        query(collection(db, 'sponsoredAds'), where('targetPlayerId', '==', uid), limit(50)),
       ),
-      getDocs(query(collection(db, 'sponsoredAds'), where('sponsorId', '==', uid), limit(30))),
+      getDocs(query(collection(db, 'sponsoredAds'), where('sponsorId', '==', uid), limit(50))),
     ]);
     clearFirestoreReadQuotaExceeded();
     return {
@@ -548,28 +547,41 @@ export async function createAdProposal(params: {
   imageUrl: string;
   linkUrl: string;
 }): Promise<string> {
-  if (!isSafeHttpsUrl(params.imageUrl)) {
-    throw new Error('Ad picture URL must be a valid https:// link.');
+  const safeImageUrl = sanitizeOptionalHttpsUrl(params.imageUrl);
+  const safeLinkUrl = sanitizeOptionalHttpsUrl(params.linkUrl);
+  if (!safeImageUrl) {
+    throw new Error('Ad picture URL must be a valid https:// link (under 500 chars).');
   }
-  if (!isSafeHttpsUrl(params.linkUrl)) {
+  if (!safeLinkUrl) {
     throw new Error('Ad destination link must be a valid https:// URL.');
   }
-  if (isPlayerAccountFrozen(params.targetPlayer)) {
+
+  let authoritativeTarget = params.targetPlayer;
+  try {
+    const freshSnap = await getDoc(doc(db, 'players', params.targetPlayer.uid));
+    if (freshSnap.exists()) {
+      authoritativeTarget = normalizeProfile(freshSnap.data() as PlayerProfile);
+    }
+  } catch {
+    // Fallback to passed target profile if read fails
+  }
+
+  if (isPlayerAccountFrozen(authoritativeTarget)) {
     throw new Error('This fighter account is currently frozen pending monthly subscription payment.');
   }
-  const priceUsd = params.targetPlayer.adSlotPriceUsd;
+  const priceUsd = Math.min(100000, Math.max(1, roundUsd(authoritativeTarget.adSlotPriceUsd || 50)));
   const platformFeeUsd = calculatePlatformFeeUsd(priceUsd);
 
   try {
     const ref = await addDoc(collection(db, 'sponsoredAds'), {
       sponsorId: params.sponsorId,
       sponsorName: params.sponsorName.trim().slice(0, 48) || 'Sponsor',
-      targetPlayerId: params.targetPlayer.uid,
-      targetPlayerName: params.targetPlayer.displayName.trim().slice(0, 48) || 'Fighter',
+      targetPlayerId: authoritativeTarget.uid,
+      targetPlayerName: authoritativeTarget.displayName.trim().slice(0, 48) || 'Fighter',
       brandName: params.brandName.trim().slice(0, 40) || 'Brand',
       tagline: params.tagline.trim().slice(0, 80),
-      imageUrl: params.imageUrl.trim().slice(0, 500),
-      linkUrl: params.linkUrl.trim().slice(0, 500),
+      imageUrl: safeImageUrl,
+      linkUrl: safeLinkUrl,
       priceUsd,
       platformFeeUsd,
       paymentNote: '',
@@ -625,40 +637,74 @@ export async function playerConfirmAdPayment(
   ad: SponsoredAd,
   playerUid: string,
 ): Promise<PlayerProfile> {
-  const feeUsd = calculatePlatformFeeUsd(ad.priceUsd);
-  const nowMs = Date.now();
-  const expiresAt = Timestamp.fromMillis(nowMs + AD_DISPLAY_MS);
+  const adRef = doc(db, 'sponsoredAds', ad.id);
+  const playerRef = doc(db, 'players', playerUid);
 
   try {
-    await updateDoc(doc(db, 'sponsoredAds', ad.id), {
-      status: 'active',
-      platformFeeUsd: feeUsd,
-      confirmedAt: serverTimestamp(),
-      expiresAt,
-      updatedAt: serverTimestamp(),
+    const nextProfile = await runTransaction(db, async (tx) => {
+      const [adSnap, playerSnap] = await Promise.all([tx.get(adRef), tx.get(playerRef)]);
+      if (!adSnap.exists()) {
+        throw new Error('Sponsored ad deal could not be found.');
+      }
+      if (!playerSnap.exists()) {
+        throw new Error('Fighter profile could not be found.');
+      }
+
+      const latestAd = normalizeAd(adSnap.id, adSnap.data() as Partial<SponsoredAd>);
+      if (latestAd.targetPlayerId !== playerUid) {
+        throw new Error('Only the target fighter can confirm this sponsorship.');
+      }
+      if (latestAd.status !== 'payment_sent') {
+        throw new Error('This sponsorship was already confirmed or is not awaiting confirmation.');
+      }
+
+      const cur = normalizeProfile(playerSnap.data() as PlayerProfile);
+      if (isPlayerAccountFrozen(cur)) {
+        throw new Error('Account is frozen until monthly 20% subscription balance is paid.');
+      }
+
+      const feeUsd = calculatePlatformFeeUsd(latestAd.priceUsd);
+      const nextDueCents = roundUsdCents(cur.subscriptionDueUsd || 0) + roundUsdCents(feeUsd);
+      const nextDueUsd = nextDueCents / 100;
+
+      const nowMs = Date.now();
+      const expiresAt = Timestamp.fromMillis(nowMs + AD_DISPLAY_MS);
+      const existingDueMs = timestampToMillis(cur.subscriptionDueAt);
+      const nextDueAt =
+        existingDueMs !== null && existingDueMs > nowMs + 5 * 60 * 1000
+          ? Timestamp.fromMillis(existingDueMs)
+          : Timestamp.fromMillis(nowMs + AD_DISPLAY_MS);
+
+      tx.update(adRef, {
+        status: 'active',
+        platformFeeUsd: feeUsd,
+        confirmedAt: serverTimestamp(),
+        expiresAt,
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(playerRef, {
+        subscriptionDueUsd: nextDueUsd,
+        subscriptionDueAt: nextDueAt,
+        subscriptionStatus: 'due',
+        updatedAt: serverTimestamp(),
+      });
+
+      return normalizeProfile({
+        ...cur,
+        subscriptionDueUsd: nextDueUsd,
+        subscriptionDueAt: nextDueAt,
+        subscriptionStatus: 'due',
+      });
     });
 
-    const playerRef = doc(db, 'players', playerUid);
-    const snap = await getDoc(playerRef);
-    const cur = normalizeProfile(snap.data() as PlayerProfile);
-
-    const nextDueUsd = Math.round(((cur.subscriptionDueUsd || 0) + feeUsd) * 100) / 100;
-    const existingDueMs = timestampToMillis(cur.subscriptionDueAt);
-    const nextDueAt =
-      existingDueMs !== null && existingDueMs > nowMs
-        ? Timestamp.fromMillis(existingDueMs)
-        : Timestamp.fromMillis(nowMs + AD_DISPLAY_MS);
-
-    await updateDoc(playerRef, {
-      subscriptionDueUsd: nextDueUsd,
-      subscriptionDueAt: nextDueAt,
-      subscriptionStatus: 'due',
-      updatedAt: serverTimestamp(),
-    });
-
-    const refreshed = await getDoc(playerRef);
-    return normalizeProfile(refreshed.data() as PlayerProfile);
+    clearFirestoreWriteQuotaExceeded();
+    saveCachedPlayerProfile(nextProfile);
+    return nextProfile;
   } catch (err) {
+    if (isQuotaError(err)) {
+      markFirestoreQuotaExceededFromError(err);
+    }
     handleFirestoreError(err, OperationType.UPDATE, `sponsoredAds/${ad.id}`);
   }
 }

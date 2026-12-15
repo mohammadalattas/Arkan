@@ -16,9 +16,11 @@ import {
   COUNTRIES,
   ENTRANCE_ANTHEM_PRESETS,
   PlayerProfile,
+  roundUsd,
 } from '../game/types';
-import { soundEngine } from '../game/audio';
+import { EntranceAudioStatus, soundEngine } from '../game/audio';
 import { isSafeHttpsUrl, updatePlayerProfile } from '../services/firestoreService';
+import { SafeMediaImage } from './SafeMediaImage';
 
 interface ProfileModalProps {
   profile: PlayerProfile;
@@ -45,20 +47,40 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
+  const [previewStatusNote, setPreviewStatusNote] = useState<string | null>(null);
 
   const handlePreviewAudio = () => {
     if (previewPlaying) {
       soundEngine.stopEntranceMusic();
       setPreviewPlaying(false);
+      setPreviewStatusNote(null);
       return;
     }
     setPreviewPlaying(true);
+    setPreviewStatusNote('Loading audio…');
     soundEngine.playEntranceMusic(
       isSafeHttpsUrl(entranceSongUrl) ? entranceSongUrl : '',
       entranceSongTitle,
-      6500,
+      7500,
+      {
+        onStatus: (status: EntranceAudioStatus) => {
+          if (status === 'direct') {
+            setPreviewStatusNote('Playing custom entrance audio link.');
+          } else if (status === 'proxy') {
+            setPreviewStatusNote('Playing custom audio cleanly via ARKAN media proxy.');
+          } else if (status === 'synth') {
+            setPreviewStatusNote(
+              isSafeHttpsUrl(entranceSongUrl)
+                ? 'External link blocked or unsupported in browser — playing built-in championship anthem.'
+                : 'Playing built-in championship anthem.',
+            );
+          } else if (status === 'ended') {
+            setPreviewPlaying(false);
+            setPreviewStatusNote(null);
+          }
+        },
+      },
     );
-    window.setTimeout(() => setPreviewPlaying(false), 6600);
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -70,17 +92,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       return;
     }
     if (flagImageUrl.trim() && !isSafeHttpsUrl(flagImageUrl)) {
-      setError('Custom flag picture URL must start with https://');
+      setError('Custom flag picture URL must be a valid https:// link (under 500 chars).');
       return;
     }
     if (entranceSongUrl.trim() && !isSafeHttpsUrl(entranceSongUrl)) {
-      setError('Custom entrance song URL must start with https://');
+      setError('Custom entrance song URL must be a valid https:// link (under 500 chars).');
       return;
     }
 
-    const numericPrice = Math.round(Number(adSlotPriceUsd));
+    const numericPrice = roundUsd(Number(adSlotPriceUsd));
     if (!Number.isFinite(numericPrice) || numericPrice < 1 || numericPrice > 100000) {
-      setError('Ad slot price must be between $1 and $100,000 USD.');
+      setError('Ad slot price must be between $1.00 and $100,000.00 USD.');
       return;
     }
 
@@ -191,6 +213,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 type="number"
                 min={1}
                 max={100000}
+                step="0.01"
                 required
                 value={adSlotPriceUsd}
                 onChange={(e) => setAdSlotPriceUsd(e.target.value)}
@@ -239,7 +262,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               )}
             </div>
             <p className="mt-1 text-[11px] text-slate-400">
-              Paste an https:// image link for your personal or country flag banner. Must not contain nudity or bad language (other users can report).
+              Paste any https:// image link (.png, .jpg, .webp, .svg, .gif, Dropbox, Google Drive) for your personal or country flag banner. Must not contain nudity or bad language.
             </p>
             <input
               type="url"
@@ -250,10 +273,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             />
             {isSafeHttpsUrl(flagImageUrl) && (
               <div className="mt-2.5 flex items-center gap-3">
-                <img
+                <SafeMediaImage
                   src={flagImageUrl}
                   alt="Custom flag preview"
-                  referrerPolicy="no-referrer"
                   className="h-14 w-24 rounded-md border border-white/15 object-cover bg-[#0E1117]"
                 />
                 <span className="text-[11px] text-slate-400">
@@ -322,7 +344,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </div>
               <div>
                 <label className="mb-1 block text-[11px] text-slate-400">
-                  Custom Audio File URL (https:// .mp3 / .ogg)
+                  Custom Audio File URL (https:// .mp3 / .ogg / .wav / .m4a / .aac / .flac / Dropbox / Drive)
                 </label>
                 <input
                   type="url"
@@ -334,21 +356,26 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={handlePreviewAudio}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
-            >
-              {previewPlaying ? (
-                <>
-                  <Square className="h-3.5 w-3.5" /> Stop Preview
-                </>
-              ) : (
-                <>
-                  <Volume2 className="h-3.5 w-3.5" /> Test Entrance Audio
-                </>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={handlePreviewAudio}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-sky-400/35 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 cursor-pointer"
+              >
+                {previewPlaying ? (
+                  <>
+                    <Square className="h-3.5 w-3.5" /> Stop Preview
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-3.5 w-3.5" /> Test Entrance Audio
+                  </>
+                )}
+              </button>
+              {previewStatusNote && (
+                <span className="text-[11px] text-slate-300">{previewStatusNote}</span>
               )}
-            </button>
+            </div>
           </div>
 
           {error && (

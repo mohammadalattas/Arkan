@@ -1,6 +1,7 @@
 import React from 'react';
 import { X, RotateCcw, Home, Play, Film, Flag, Music, Swords } from 'lucide-react';
 import { CareerStats, FighterHUDState, getCountryOption } from '../game/types';
+import { SafeMediaImage } from './SafeMediaImage';
 
 const CONTROL_ROWS: Array<{ key: string; action: string }> = [
   { key: 'W / S / A / D', action: 'First-person movement Forward / Back / Strafe Left & Right' },
@@ -293,11 +294,16 @@ export const GameOverModal: React.FC<{
         {/* Winner Flag Banner */}
         <div className="mb-3 flex flex-col items-center gap-2">
           {winnerFlagUrl ? (
-            <img
+            <SafeMediaImage
               src={winnerFlagUrl}
               alt="Winner custom flag"
-              referrerPolicy="no-referrer"
               className="h-16 w-28 rounded-lg border border-amber-400/50 object-cover bg-[#0E1117]"
+              fallback={
+                <div className="flex items-center gap-2 rounded-lg border border-white/12 bg-[#161B25] px-3 py-1.5 text-sm text-white">
+                  <span className="text-xl">{country.flag}</span>
+                  <span className="font-semibold">{country.name}</span>
+                </div>
+              }
             />
           ) : (
             <div className="flex items-center gap-2 rounded-lg border border-white/12 bg-[#161B25] px-3 py-1.5 text-sm text-white">

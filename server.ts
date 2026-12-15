@@ -77,10 +77,54 @@ function sanitizeStr(input: unknown, maxLen: number, fallback = ''): string {
   return input.trim().slice(0, maxLen) || fallback;
 }
 
+function normalizePublicMediaUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim().replace(/\s+/g, '%20');
+  if (!trimmed || !trimmed.toLowerCase().startsWith('https://')) return trimmed;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return trimmed;
+  }
+  if (parsed.protocol !== 'https:') return '';
+  const host = parsed.hostname.toLowerCase();
+
+  if (host === 'www.dropbox.com' || host === 'dropbox.com') {
+    if (
+      parsed.pathname.startsWith('/s/') ||
+      parsed.pathname.startsWith('/scl/') ||
+      parsed.pathname.startsWith('/sh/')
+    ) {
+      parsed.searchParams.delete('dl');
+      parsed.searchParams.set('raw', '1');
+      return parsed.toString();
+    }
+  }
+
+  if (host === 'drive.google.com') {
+    const fileMatch = parsed.pathname.match(/^\/file\/d\/([a-zA-Z0-9_-]+)/);
+    const idParam = parsed.searchParams.get('id');
+    const fileId = fileMatch?.[1] || idParam;
+    if (fileId && (fileMatch || parsed.pathname === '/open' || parsed.pathname === '/uc')) {
+      return `https://drive.google.com/uc?export=download&id=${encodeURIComponent(fileId)}`;
+    }
+  }
+
+  if (host === 'github.com') {
+    const blobMatch = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/(.+)$/);
+    if (blobMatch) {
+      const [, owner, repo, rest] = blobMatch;
+      return `https://raw.githubusercontent.com/${owner}/${repo}/${rest}`;
+    }
+  }
+
+  return parsed.toString();
+}
+
 function sanitizeHttpsUrl(input: unknown): string {
   if (typeof input !== 'string') return '';
-  const trimmed = input.trim().slice(0, 500);
-  if (trimmed.startsWith('https://')) return trimmed;
+  const normalized = normalizePublicMediaUrl(input).slice(0, 500);
+  if (normalized.startsWith('https://')) return normalized;
   return '';
 }
 
@@ -114,11 +158,12 @@ function isDisallowedIpAddress(ip: string): boolean {
   return true;
 }
 
-async function validatePublicImageTarget(rawUrl: string): Promise<URL | null> {
-  if (!rawUrl || rawUrl.length > 600) return null;
+async function validatePublicMediaTarget(rawUrl: string): Promise<URL | null> {
+  const normalized = normalizePublicMediaUrl(rawUrl);
+  if (!normalized || normalized.length > 700) return null;
   let parsed: URL;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(normalized);
   } catch {
     return null;
   }
@@ -146,6 +191,112 @@ async function validatePublicImageTarget(rawUrl: string): Promise<URL | null> {
   } catch {
     return null;
   }
+}
+
+function detectImageMimeFromBuffer(buf: Buffer): string | null {
+  if (buf.byteLength >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return 'image/png';
+  }
+  if (buf.byteLength >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (buf.byteLength >= 6 && (buf.subarray(0, 6).toString('ascii') === 'GIF87a' || buf.subarray(0, 6).toString('ascii') === 'GIF89a')) {
+    return 'image/gif';
+  }
+  if (
+    buf.byteLength >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  if (buf.byteLength >= 2 && buf[0] === 0x42 && buf[1] === 0x4d) {
+    return 'image/bmp';
+  }
+  if (buf.byteLength >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00) {
+    return 'image/x-icon';
+  }
+  if (buf.byteLength >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
+    if (brand === 'avif' || brand === 'avis') return 'image/avif';
+    if (brand === 'heic' || brand === 'heix' || brand === 'mif1') return 'image/heic';
+  }
+  const headText = buf.subarray(0, Math.min(buf.byteLength, 512)).toString('utf8').trimStart();
+  if (/^(<\?xml[^>]*>\s*)?(<!DOCTYPE\s+svg[^>]*>\s*)?<svg[\s>]/i.test(headText)) {
+    return 'image/svg+xml';
+  }
+  return null;
+}
+
+function detectAudioMimeFromBuffer(buf: Buffer, urlPath: string): string | null {
+  if (buf.byteLength >= 3 && buf.subarray(0, 3).toString('ascii') === 'ID3') {
+    return 'audio/mpeg';
+  }
+  if (buf.byteLength >= 2 && buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0) {
+    const layerBits = (buf[1] >> 1) & 0x03;
+    if (layerBits === 0) return 'audio/aac';
+    return 'audio/mpeg';
+  }
+  if (buf.byteLength >= 4 && buf.subarray(0, 4).toString('ascii') === 'OggS') {
+    return 'audio/ogg';
+  }
+  if (
+    buf.byteLength >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WAVE'
+  ) {
+    return 'audio/wav';
+  }
+  if (buf.byteLength >= 4 && buf.subarray(0, 4).toString('ascii') === 'fLaC') {
+    return 'audio/flac';
+  }
+  if (buf.byteLength >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    return 'audio/mp4';
+  }
+  if (buf.byteLength >= 4 && buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
+    return 'audio/webm';
+  }
+  const lower = urlPath.toLowerCase();
+  if (lower.endsWith('.mp3')) return 'audio/mpeg';
+  if (lower.endsWith('.ogg') || lower.endsWith('.oga')) return 'audio/ogg';
+  if (lower.endsWith('.opus')) return 'audio/opus';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.m4a') || lower.endsWith('.mp4')) return 'audio/mp4';
+  if (lower.endsWith('.aac')) return 'audio/aac';
+  if (lower.endsWith('.flac')) return 'audio/flac';
+  if (lower.endsWith('.webm') || lower.endsWith('.weba')) return 'audio/webm';
+  return null;
+}
+
+async function fetchValidatedUpstream(
+  initialTarget: URL,
+  headers: Record<string, string>,
+  timeoutMs: number,
+): Promise<{ response: Response; finalUrl: URL } | { errorStatus: number; errorMessage: string }> {
+  let currentTarget = initialTarget;
+  for (let hop = 0; hop < 5; hop += 1) {
+    const resp = await fetch(currentTarget.toString(), {
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers,
+    });
+    if (resp.status >= 300 && resp.status < 400) {
+      const location = resp.headers.get('location');
+      await resp.body?.cancel().catch(() => {});
+      if (!location) {
+        return { errorStatus: 400, errorMessage: 'Invalid redirect' };
+      }
+      const redirected = new URL(location, currentTarget).toString();
+      const checked = await validatePublicMediaTarget(redirected);
+      if (!checked) {
+        return { errorStatus: 403, errorMessage: 'Blocked redirect target' };
+      }
+      currentTarget = checked;
+      continue;
+    }
+    return { response: resp, finalUrl: currentTarget };
+  }
+  return { errorStatus: 502, errorMessage: 'Too many redirects' };
 }
 
 function getTeamForSeat(mode: MatchModeId, seatIndex: number): number {
@@ -820,57 +971,57 @@ async function startServer() {
       res.setHeader('Access-Control-Allow-Origin', '*');
     }
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'; style-src 'unsafe-inline'");
 
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
-    let target = await validatePublicImageTarget(rawUrl);
+    const target = await validatePublicMediaTarget(rawUrl);
     if (!target) {
       res.status(400).end('Invalid image URL');
       return;
     }
 
-    const MAX_BYTES = 4 * 1024 * 1024;
+    const MAX_BYTES = 8 * 1024 * 1024;
     try {
-      let currentTarget = target;
-      let upstream: Response | null = null;
-      for (let hop = 0; hop < 3; hop += 1) {
-        const resp = await fetch(currentTarget.toString(), {
-          redirect: 'manual',
-          signal: AbortSignal.timeout(7000),
-          headers: {
-            Accept: 'image/png,image/jpeg,image/webp,image/gif,image/avif,image/*;q=0.8',
-            'User-Agent': 'ArkanArenaImageProxy/1.0',
-          },
-        });
-        if (resp.status >= 300 && resp.status < 400) {
-          const location = resp.headers.get('location');
-          await resp.body?.cancel().catch(() => {});
-          if (!location) {
-            res.status(400).end('Invalid redirect');
-            return;
-          }
-          const redirected = new URL(location, currentTarget).toString();
-          const checked = await validatePublicImageTarget(redirected);
-          if (!checked) {
-            res.status(403).end('Blocked redirect target');
-            return;
-          }
-          currentTarget = checked;
-          continue;
-        }
-        upstream = resp;
-        break;
+      const result = await fetchValidatedUpstream(
+        target,
+        {
+          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8,*/*;q=0.5',
+          'User-Agent': 'Mozilla/5.0 (compatible; ArkanArenaMedia/1.0)',
+        },
+        9000,
+      );
+      if ('errorStatus' in result) {
+        res.status(result.errorStatus).end(result.errorMessage);
+        return;
       }
 
-      if (!upstream || !upstream.ok) {
+      const upstream = result.response;
+      if (!upstream.ok) {
+        await upstream.body?.cancel().catch(() => {});
         res.status(502).end('Failed to fetch upstream image');
         return;
       }
-      const contentType = (upstream.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-      if (!/^image\/(png|jpe?g|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon)$/.test(contentType)) {
+
+      const declaredType = (upstream.headers.get('content-type') || '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      const isAllowedDeclared =
+        /^image\/(png|jpe?g|webp|gif|avif|bmp|svg\+xml|x-icon|vnd\.microsoft\.icon|heic|heif)$/.test(
+          declaredType,
+        );
+      const isGenericBinary =
+        !declaredType ||
+        declaredType === 'application/octet-stream' ||
+        declaredType === 'binary/octet-stream';
+
+      if (!isAllowedDeclared && !isGenericBinary) {
         await upstream.body?.cancel().catch(() => {});
         res.status(415).end('Unsupported image content type');
         return;
       }
+
       const contentLen = Number(upstream.headers.get('content-length') || '0');
       if (contentLen > MAX_BYTES) {
         await upstream.body?.cancel().catch(() => {});
@@ -884,11 +1035,128 @@ async function startServer() {
         return;
       }
 
-      res.setHeader('Content-Type', contentType);
+      const resolvedType = isAllowedDeclared ? declaredType : detectImageMimeFromBuffer(buf);
+      if (!resolvedType) {
+        res.status(415).end('Payload is not a supported image format');
+        return;
+      }
+
+      res.setHeader('Content-Type', resolvedType);
       res.setHeader('Cache-Control', 'public, max-age=3600');
       res.status(200).send(buf);
     } catch {
       res.status(504).end('Image fetch error');
+    }
+  });
+
+  app.get('/api/audio-proxy', async (req, res) => {
+    const origin = req.headers.origin;
+    if (origin && !isOriginAllowed(origin)) {
+      res.status(403).end('Origin not allowed');
+      return;
+    }
+    if (origin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+    } else if (allowedOrigins.size === 0) {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+    }
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
+
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const target = await validatePublicMediaTarget(rawUrl);
+    if (!target) {
+      res.status(400).end('Invalid audio URL');
+      return;
+    }
+
+    const MAX_AUDIO_BYTES = 16 * 1024 * 1024;
+    const reqHeaders: Record<string, string> = {
+      Accept: 'audio/mpeg,audio/ogg,audio/wav,audio/mp4,audio/aac,audio/flac,audio/webm,audio/*;q=0.9,*/*;q=0.5',
+      'User-Agent': 'Mozilla/5.0 (compatible; ArkanArenaMedia/1.0)',
+    };
+    const rawRange = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+    if (/^bytes=\d+-\d*$/.test(rawRange)) {
+      reqHeaders.Range = rawRange;
+    }
+
+    try {
+      const result = await fetchValidatedUpstream(target, reqHeaders, 12000);
+      if ('errorStatus' in result) {
+        res.status(result.errorStatus).end(result.errorMessage);
+        return;
+      }
+
+      const upstream = result.response;
+      if (!upstream.ok && upstream.status !== 206) {
+        await upstream.body?.cancel().catch(() => {});
+        res.status(502).end('Failed to fetch upstream audio');
+        return;
+      }
+
+      const declaredType = (upstream.headers.get('content-type') || '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase();
+      const isAllowedDeclared =
+        /^audio\/(mpeg|mp3|ogg|opus|wav|x-wav|wave|vnd\.wave|mp4|m4a|x-m4a|aac|aacp|flac|x-flac|webm|3gpp|basic)$/.test(
+          declaredType,
+        ) ||
+        declaredType === 'application/ogg' ||
+        declaredType === 'application/x-ogg' ||
+        declaredType === 'video/mp4' ||
+        declaredType === 'video/webm';
+      const isGenericBinary =
+        !declaredType ||
+        declaredType === 'application/octet-stream' ||
+        declaredType === 'binary/octet-stream';
+
+      if (!isAllowedDeclared && !isGenericBinary) {
+        await upstream.body?.cancel().catch(() => {});
+        res.status(415).end('Unsupported audio content type');
+        return;
+      }
+
+      const contentLen = Number(upstream.headers.get('content-length') || '0');
+      if (contentLen > MAX_AUDIO_BYTES) {
+        await upstream.body?.cancel().catch(() => {});
+        res.status(413).end('Audio file too large');
+        return;
+      }
+
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      if (buf.byteLength === 0 || buf.byteLength > MAX_AUDIO_BYTES) {
+        res.status(413).end('Invalid audio payload size');
+        return;
+      }
+
+      const resolvedType = isAllowedDeclared
+        ? declaredType
+        : detectAudioMimeFromBuffer(buf, result.finalUrl.pathname);
+      if (!resolvedType) {
+        res.status(415).end('Payload is not a supported audio format');
+        return;
+      }
+
+      res.setHeader('Content-Type', resolvedType);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      const acceptRanges = upstream.headers.get('accept-ranges');
+      if (acceptRanges) {
+        res.setHeader('Accept-Ranges', acceptRanges);
+      } else {
+        res.setHeader('Accept-Ranges', 'bytes');
+      }
+      const contentRange = upstream.headers.get('content-range');
+      if (upstream.status === 206 && contentRange) {
+        res.setHeader('Content-Range', contentRange);
+        res.status(206).send(buf);
+        return;
+      }
+      res.status(200).send(buf);
+    } catch {
+      res.status(504).end('Audio fetch error');
     }
   });
 

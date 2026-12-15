@@ -16,16 +16,20 @@ import {
 } from 'lucide-react';
 import {
   buildPayPalCheckoutUrl,
+  calculateFighterNetUsd,
   calculatePlatformFeeUsd,
   DEFAULT_PAYPAL_SETTINGS,
+  formatUsd,
   getAdRemainingDays,
   isAdExpired,
   isPlayerAccountFrozen,
   PayPalSettings,
   PlayerProfile,
+  roundUsdCents,
   SponsoredAd,
   timestampToMillis,
 } from '../game/types';
+import { SafeMediaImage } from './SafeMediaImage';
 import {
   createAdProposal,
   fetchActiveAds,
@@ -183,7 +187,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
       return;
     }
     if (!isSafeHttpsUrl(imageUrl)) {
-      setFormError('Ad picture URL must start with https://');
+      setFormError('Ad picture URL must be a valid https:// image link (under 500 chars).');
       return;
     }
     if (!isSafeHttpsUrl(linkUrl)) {
@@ -407,10 +411,9 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                         className="flex flex-col overflow-hidden rounded-xl border border-white/12 bg-[#151A24]"
                       >
                         <div className="aspect-[16/9] w-full bg-[#0E1117] overflow-hidden relative">
-                          <img
+                          <SafeMediaImage
                             src={ad.imageUrl}
                             alt={ad.brandName}
-                            referrerPolicy="no-referrer"
                             className="h-full w-full object-cover"
                           />
                           {daysLeft !== null && (
@@ -427,7 +430,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                                 {ad.brandName}
                               </span>
                               <span className="font-mono-nums text-xs font-bold text-emerald-400">
-                                ${ad.priceUsd}
+                                ${formatUsd(ad.priceUsd)}
                               </span>
                             </div>
                             {ad.tagline && (
@@ -510,7 +513,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                     >
                       {players.map((p) => (
                         <option key={p.uid} value={p.uid}>
-                          {p.displayName} ({p.countryName}) — ${p.adSlotPriceUsd} USD
+                          {p.displayName} ({p.countryName}) — ${formatUsd(p.adSlotPriceUsd)} USD
                           {isPlayerAccountFrozen(p) ? ' [FROZEN]' : ''}
                         </option>
                       ))}
@@ -524,12 +527,12 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                           1-Month Ad Price for{' '}
                           <strong className="text-white">{selectedTarget.displayName}</strong>:
                         </span>
-                        <div className="flex items-center gap-3 font-mono-nums">
+                        <div className="flex flex-wrap items-center gap-2.5 font-mono-nums">
                           <span className="text-base font-bold text-emerald-400">
-                            ${selectedTarget.adSlotPriceUsd} USD
+                            ${formatUsd(selectedTarget.adSlotPriceUsd)} USD
                           </span>
                           <span className="text-[11px] text-slate-300">
-                            (20% platform fee: $
+                            (Fighter 80%: ${calculateFighterNetUsd(selectedTarget.adSlotPriceUsd).toFixed(2)} · 20% fee: $
                             {calculatePlatformFeeUsd(selectedTarget.adSlotPriceUsd).toFixed(2)})
                           </span>
                         </div>
@@ -616,10 +619,9 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                   {isSafeHttpsUrl(imageUrl) && (
                     <div className="overflow-hidden rounded-lg border border-white/12 bg-[#0E1117]">
                       <div className="px-3 py-1.5 text-[11px] text-slate-400">Banner Preview</div>
-                      <img
+                      <SafeMediaImage
                         src={imageUrl}
                         alt="Ad banner preview"
-                        referrerPolicy="no-referrer"
                         className="h-36 w-full object-cover"
                       />
                     </div>
@@ -685,10 +687,9 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                               key={ad.id}
                               className="flex flex-col gap-3 rounded-xl border border-white/12 bg-[#151A24] p-4 sm:flex-row sm:items-center"
                             >
-                              <img
+                              <SafeMediaImage
                                 src={ad.imageUrl}
                                 alt={ad.brandName}
-                                referrerPolicy="no-referrer"
                                 className="h-20 w-36 shrink-0 rounded-lg border border-white/10 object-cover bg-[#0E1117]"
                               />
                               <div className="flex-1 min-w-0">
@@ -697,10 +698,10 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                                     {ad.brandName}
                                   </span>
                                   <span className="font-mono-nums text-xs font-bold text-emerald-400">
-                                    ${ad.priceUsd} USD
+                                    ${formatUsd(ad.priceUsd)} USD
                                   </span>
                                   <span className="font-mono-nums text-[11px] text-amber-300">
-                                    (20% fee: ${fee.toFixed(2)})
+                                    (Net ${calculateFighterNetUsd(ad.priceUsd).toFixed(2)} · 20% fee: ${fee.toFixed(2)})
                                   </span>
                                   <span className={`rounded px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
                                     {badge.label}
@@ -815,10 +816,9 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                               key={ad.id}
                               className="flex flex-col gap-3 rounded-xl border border-white/12 bg-[#151A24] p-4 sm:flex-row sm:items-center"
                             >
-                              <img
+                              <SafeMediaImage
                                 src={ad.imageUrl}
                                 alt={ad.brandName}
-                                referrerPolicy="no-referrer"
                                 className="h-20 w-36 shrink-0 rounded-lg border border-white/10 object-cover bg-[#0E1117]"
                               />
                               <div className="flex-1 min-w-0">
@@ -827,7 +827,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                                     {ad.brandName}
                                   </span>
                                   <span className="font-mono-nums text-xs font-bold text-emerald-400">
-                                    ${ad.priceUsd} USD
+                                    ${formatUsd(ad.priceUsd)} USD
                                   </span>
                                   <span className={`rounded px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}>
                                     {badge.label}
@@ -869,7 +869,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                                         className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
                                       >
                                         <ExternalLink className="h-3.5 w-3.5" />
-                                        Pay Fighter (${ad.priceUsd})
+                                        Pay Fighter (${formatUsd(ad.priceUsd)})
                                       </a>
                                     )}
                                     <input
@@ -892,7 +892,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                                       className="flex items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-400 cursor-pointer"
                                     >
                                       <DollarSign className="h-3.5 w-3.5" />
-                                      Paid (${ad.priceUsd})
+                                      Paid (${formatUsd(ad.priceUsd)})
                                     </button>
                                   </div>
                                 )}
@@ -1072,6 +1072,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                             <tr>
                               <th className="px-3 py-2">Brand</th>
                               <th className="px-3 py-2 text-right">Confirmed Price</th>
+                              <th className="px-3 py-2 text-right">Fighter 80%</th>
                               <th className="px-3 py-2 text-right">20% Platform Fee</th>
                               <th className="px-3 py-2">Confirmed</th>
                               <th className="px-3 py-2">1-Month Expiry</th>
@@ -1080,16 +1081,21 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                           <tbody className="divide-y divide-white/8 bg-[#12161F]">
                             {confirmedIncoming.map((ad) => {
                               const expired = isAdExpired(ad);
+                              const feeUsd = calculatePlatformFeeUsd(ad.priceUsd);
+                              const netUsd = calculateFighterNetUsd(ad.priceUsd);
                               return (
                                 <tr key={ad.id}>
                                   <td className="px-3 py-2 font-semibold text-white">
                                     {ad.brandName}
                                   </td>
                                   <td className="px-3 py-2 text-right font-mono-nums text-emerald-400">
-                                    ${ad.priceUsd.toFixed(2)}
+                                    ${formatUsd(ad.priceUsd)}
+                                  </td>
+                                  <td className="px-3 py-2 text-right font-mono-nums text-slate-200">
+                                    ${netUsd.toFixed(2)}
                                   </td>
                                   <td className="px-3 py-2 text-right font-mono-nums font-bold text-amber-300">
-                                    ${calculatePlatformFeeUsd(ad.priceUsd).toFixed(2)}
+                                    ${feeUsd.toFixed(2)}
                                   </td>
                                   <td className="px-3 py-2 text-slate-300">
                                     {formatDateShort(ad.confirmedAt)}
@@ -1104,6 +1110,38 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                               );
                             })}
                           </tbody>
+                          {(() => {
+                            const grossCents = confirmedIncoming.reduce(
+                              (sum, ad) => sum + roundUsdCents(ad.priceUsd),
+                              0,
+                            );
+                            const feeCents = confirmedIncoming.reduce(
+                              (sum, ad) => sum + roundUsdCents(calculatePlatformFeeUsd(ad.priceUsd)),
+                              0,
+                            );
+                            const netCents = Math.max(0, grossCents - feeCents);
+                            return (
+                              <tfoot className="border-t border-white/15 bg-[#171C26] text-xs font-bold">
+                                <tr>
+                                  <td className="px-3 py-2.5 text-slate-300">
+                                    All Confirmed Total ({confirmedIncoming.length})
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right font-mono-nums text-emerald-400">
+                                    ${(grossCents / 100).toFixed(2)}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right font-mono-nums text-white">
+                                    ${(netCents / 100).toFixed(2)}
+                                  </td>
+                                  <td className="px-3 py-2.5 text-right font-mono-nums text-amber-400">
+                                    ${(feeCents / 100).toFixed(2)}
+                                  </td>
+                                  <td colSpan={2} className="px-3 py-2.5 text-right font-normal text-slate-400">
+                                    Unpaid balance due: <strong className="text-amber-300 font-mono-nums">${formatUsd(currentProfile.subscriptionDueUsd)}</strong>
+                                  </td>
+                                </tr>
+                              </tfoot>
+                            );
+                          })()}
                         </table>
                       </div>
                     )}

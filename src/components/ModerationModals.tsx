@@ -23,6 +23,7 @@ import {
   buildPayPalCheckoutUrl,
   ContentReport,
   DEFAULT_PAYPAL_SETTINGS,
+  formatUsd,
   getCountryOption,
   isPlayerAccountFrozen,
   PayPalCurrency,
@@ -31,8 +32,10 @@ import {
   PlayerProfile,
   ReportReason,
   ReportTargetType,
+  roundUsdCents,
   timestampToMillis,
 } from '../game/types';
+import { SafeMediaImage } from './SafeMediaImage';
 import {
   addAdminByEmail,
   adminConfirmSubscriptionPaid,
@@ -532,10 +535,9 @@ export const AdminModerationModal: React.FC<{
                         className="flex flex-col gap-3 rounded-xl border border-red-500/30 bg-[#161B25] p-4 sm:flex-row sm:items-center"
                       >
                         {rep.targetType !== 'song' && isSafeHttpsUrl(rep.previewUrl) ? (
-                          <img
+                          <SafeMediaImage
                             src={rep.previewUrl}
                             alt="Reported content preview"
-                            referrerPolicy="no-referrer"
                             className="h-20 w-32 shrink-0 rounded-lg border border-white/12 object-cover bg-[#0E1117]"
                           />
                         ) : (
@@ -637,6 +639,38 @@ export const AdminModerationModal: React.FC<{
             </>
           ) : tab === 'subscriptions' ? (
             <div>
+              {billingAccounts.length > 0 && (() => {
+                const totalDueCents = billingAccounts.reduce(
+                  (acc, p) => acc + roundUsdCents(p.subscriptionDueUsd || 0),
+                  0,
+                );
+                const pendingVerifyCount = billingAccounts.filter(
+                  (p) => p.subscriptionStatus === 'payment_sent',
+                ).length;
+                const frozenCount = billingAccounts.filter((p) => isPlayerAccountFrozen(p)).length;
+                return (
+                  <div className="mb-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div className="rounded-lg border border-white/10 bg-[#151A24] px-3.5 py-2.5">
+                      <div className="text-[11px] text-slate-400">Total 20% Fees Receivable</div>
+                      <div className="font-mono-nums text-lg font-bold text-amber-400">
+                        ${(totalDueCents / 100).toFixed(2)}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-[#151A24] px-3.5 py-2.5">
+                      <div className="text-[11px] text-slate-400">Payments Awaiting Verify</div>
+                      <div className="font-mono-nums text-lg font-bold text-purple-300">
+                        {pendingVerifyCount}
+                      </div>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-[#151A24] px-3.5 py-2.5">
+                      <div className="text-[11px] text-slate-400">Frozen / Overdue Accounts</div>
+                      <div className="font-mono-nums text-lg font-bold text-red-400">
+                        {frozenCount}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
               <h3 className="mb-2.5 text-xs font-semibold tracking-wide text-amber-400">
                 Player Monthly 20% Subscription Balances &amp; Account Freezes ({billingAccounts.length})
               </h3>
@@ -646,29 +680,40 @@ export const AdminModerationModal: React.FC<{
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {billingAccounts.map((p) => {
-                    const country = getCountryOption(p.countryCode);
-                    const frozen = isPlayerAccountFrozen(p);
-                    return (
-                      <div
-                        key={p.uid}
-                        className={`flex flex-col gap-3 rounded-xl border p-4 sm:flex-row sm:items-center ${
-                          frozen
-                            ? 'border-red-500/45 bg-red-500/10'
-                            : p.subscriptionStatus === 'payment_sent'
-                              ? 'border-purple-400/45 bg-purple-500/10'
-                              : 'border-white/12 bg-[#161B25]'
-                        }`}
-                      >
-                        <div className="flex-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-base">{country.flag}</span>
-                            <span className="font-display text-lg font-bold text-white">
-                              {p.displayName}
-                            </span>
-                            <span className="font-mono-nums text-sm font-bold text-amber-400">
-                              ${p.subscriptionDueUsd.toFixed(2)} Due
-                            </span>
+                  {[...billingAccounts]
+                    .sort((a, b) => {
+                      const rank = (p: PlayerProfile) =>
+                        p.subscriptionStatus === 'payment_sent'
+                          ? 0
+                          : isPlayerAccountFrozen(p)
+                            ? 1
+                            : 2;
+                      const diff = rank(a) - rank(b);
+                      return diff !== 0 ? diff : b.subscriptionDueUsd - a.subscriptionDueUsd;
+                    })
+                    .map((p) => {
+                      const country = getCountryOption(p.countryCode);
+                      const frozen = isPlayerAccountFrozen(p);
+                      return (
+                        <div
+                          key={p.uid}
+                          className={`flex flex-col gap-3 rounded-xl border p-4 sm:flex-row sm:items-center ${
+                            frozen
+                              ? 'border-red-500/45 bg-red-500/10'
+                              : p.subscriptionStatus === 'payment_sent'
+                                ? 'border-purple-400/45 bg-purple-500/10'
+                                : 'border-white/12 bg-[#161B25]'
+                          }`}
+                        >
+                          <div className="flex-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-base">{country.flag}</span>
+                              <span className="font-display text-lg font-bold text-white">
+                                {p.displayName}
+                              </span>
+                              <span className="font-mono-nums text-sm font-bold text-amber-400">
+                                ${formatUsd(p.subscriptionDueUsd)} Due
+                              </span>
                             <span
                               className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
                                 frozen

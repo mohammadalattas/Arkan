@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { X, Trophy, Megaphone, Flag, Music, RefreshCw, AlertOctagon } from 'lucide-react';
 import { isFirestoreReadQuotaExceeded } from '../firebase';
-import { getCountryOption, PlayerProfile } from '../game/types';
+import { formatUsd, getCountryOption, PlayerProfile } from '../game/types';
 import { fetchChampionRankings } from '../services/firestoreService';
+import { SafeMediaImage } from './SafeMediaImage';
 
 interface RankingsModalProps {
   currentUid: string | null;
@@ -128,11 +129,11 @@ export const RankingsModal: React.FC<RankingsModalProps> = ({
                         <td className="px-3 py-2.5">
                           <div className="flex items-center gap-2">
                             {hasCustomFlag ? (
-                              <img
+                              <SafeMediaImage
                                 src={p.flagImageUrl}
                                 alt={`${p.displayName} custom flag`}
-                                referrerPolicy="no-referrer"
                                 className="h-5 w-8 rounded border border-white/15 object-cover bg-[#181D27]"
+                                fallback={<span className="text-base">{country.flag}</span>}
                               />
                             ) : (
                               <span className="text-base">{country.flag}</span>
@@ -169,7 +170,7 @@ export const RankingsModal: React.FC<RankingsModalProps> = ({
                           {p.limbsBroken}
                         </td>
                         <td className="px-3 py-2.5 text-right font-mono-nums text-emerald-400">
-                          ${p.adSlotPriceUsd}
+                          ${formatUsd(p.adSlotPriceUsd)}
                         </td>
                         <td className="px-3 py-2.5 text-right">
                           <div className="flex items-center justify-end gap-1.5">

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getImageProxyUrl, isSafeHttpsMediaUrl, normalizeMediaUrl } from './mediaUrl';
 import { CharacterConfig, SponsoredAd } from './types';
 
 function createCanvas(width = 512, height = width): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -28,48 +29,58 @@ function finalizeTexture(
   return tex;
 }
 
-function getProxyBaseOrigin(): string | null {
-  const configured = String(import.meta.env.VITE_WS_URL || '').trim();
-  if (configured) {
-    try {
-      const normalized = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(configured)
-        ? configured
-        : `https://${configured}`;
-      const u = new URL(normalized);
-      if (u.protocol === 'wss:') u.protocol = 'https:';
-      if (u.protocol === 'ws:') u.protocol = 'http:';
-      return u.origin;
-    } catch {
-      // ignore invalid URL
-    }
-  }
-  if (typeof window !== 'undefined' && !window.location.hostname.toLowerCase().endsWith('.github.io')) {
-    return window.location.origin;
-  }
-  return null;
-}
-
 function loadCanvasSafeImage(rawUrl: string, onLoad: (img: HTMLImageElement) => void): void {
-  const trimmed = rawUrl.trim();
-  if (!trimmed) return;
-  const isHttps = trimmed.startsWith('https://');
-  const isLocal = trimmed.startsWith('/') || trimmed.startsWith('./');
+  const normalized = normalizeMediaUrl(rawUrl || '');
+  if (!normalized) return;
+  const isHttps = isSafeHttpsMediaUrl(normalized);
+  const isLocal = normalized.startsWith('/') || normalized.startsWith('./');
   if (!isHttps && !isLocal) return;
 
   const img = new Image();
   img.crossOrigin = 'anonymous';
+  img.referrerPolicy = 'no-referrer';
   let triedProxy = false;
   img.onload = () => onLoad(img);
   img.onerror = () => {
     if (!triedProxy && isHttps) {
       triedProxy = true;
-      const proxyOrigin = getProxyBaseOrigin();
-      if (proxyOrigin) {
-        img.src = `${proxyOrigin}/api/image-proxy?url=${encodeURIComponent(trimmed)}`;
+      const proxyUrl = getImageProxyUrl(normalized);
+      if (proxyUrl) {
+        img.src = proxyUrl;
       }
     }
   };
-  img.src = trimmed;
+  img.src = normalized;
+}
+
+function drawImageCover(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+): void {
+  const iw = img.naturalWidth || img.width;
+  const ih = img.naturalHeight || img.height;
+  if (!iw || !ih) {
+    ctx.drawImage(img, dx, dy, dw, dh);
+    return;
+  }
+  const srcRatio = iw / ih;
+  const dstRatio = dw / dh;
+  let sx = 0;
+  let sy = 0;
+  let sw = iw;
+  let sh = ih;
+  if (srcRatio > dstRatio) {
+    sw = ih * dstRatio;
+    sx = (iw - sw) / 2;
+  } else if (srcRatio < dstRatio) {
+    sh = iw / dstRatio;
+    sy = (ih - sh) / 2;
+  }
+  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
 }
 
 export interface PBRMapSet {
@@ -514,11 +525,14 @@ export function createSponsorBillboardTexture(
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, 512, 256);
 
-    // Optional sponsor artwork on left or full bleed
+    // Optional sponsor artwork on left with aspect-preserving crop
     if (loadedImg) {
       ctx.save();
-      ctx.globalAlpha = 0.88;
-      ctx.drawImage(loadedImg, 16, 16, 220, 224);
+      ctx.beginPath();
+      ctx.rect(16, 16, 220, 224);
+      ctx.clip();
+      ctx.globalAlpha = 0.94;
+      drawImageCover(ctx, loadedImg, 16, 16, 220, 224);
       ctx.restore();
     }
 
@@ -575,7 +589,7 @@ export function createSponsorBillboardTexture(
 
   drawBase();
 
-  if (ad?.imageUrl && ad.imageUrl.startsWith('https://')) {
+  if (ad?.imageUrl && isSafeHttpsMediaUrl(ad.imageUrl)) {
     loadCanvasSafeImage(ad.imageUrl, (img) => drawBase(img));
   }
 
@@ -607,8 +621,13 @@ export function createFlagBannerTexture(
     ctx.fillRect(0, 0, 512, 320);
 
     if (loadedFlag) {
-      ctx.drawImage(loadedFlag, 0, 0, 512, 320);
-      ctx.fillStyle = 'rgba(8, 10, 16, 0.42)';
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, 512, 240);
+      ctx.clip();
+      drawImageCover(ctx, loadedFlag, 0, 0, 512, 240);
+      ctx.restore();
+      ctx.fillStyle = 'rgba(8, 10, 16, 0.36)';
       ctx.fillRect(0, 0, 512, 240);
     } else {
       ctx.fillStyle = '#f59e0b';
@@ -692,7 +711,7 @@ export function createFlagBannerTexture(
 
   drawFlag();
 
-  if (customFlagUrl && customFlagUrl.startsWith('https://')) {
+  if (customFlagUrl && isSafeHttpsMediaUrl(customFlagUrl)) {
     loadCanvasSafeImage(customFlagUrl, (img) => {
       loadedFlag = img;
       drawFlag();

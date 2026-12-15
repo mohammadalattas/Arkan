@@ -9,6 +9,7 @@ import {
   RoomState,
   RoomSummary,
 } from '../game/types';
+import { normalizeMediaUrl } from '../game/mediaUrl';
 
 export interface ServerGlbModelSummary {
   characterId: CharacterId;
@@ -267,8 +268,14 @@ export class MultiplayerClient {
         displayName: params.profile.displayName,
         countryCode: params.profile.countryCode,
         countryName: params.profile.countryName,
-        flagImageUrl: params.profile.flagStatus === 'active' ? params.profile.flagImageUrl : '',
-        entranceSongUrl: params.profile.songStatus === 'active' ? params.profile.entranceSongUrl : '',
+        flagImageUrl:
+          params.profile.flagStatus === 'active'
+            ? normalizeMediaUrl(params.profile.flagImageUrl)
+            : '',
+        entranceSongUrl:
+          params.profile.songStatus === 'active'
+            ? normalizeMediaUrl(params.profile.entranceSongUrl)
+            : '',
         entranceSongTitle:
           params.profile.songStatus === 'active'
             ? params.profile.entranceSongTitle
@@ -286,8 +293,10 @@ export class MultiplayerClient {
         displayName: profile.displayName,
         countryCode: profile.countryCode,
         countryName: profile.countryName,
-        flagImageUrl: profile.flagStatus === 'active' ? profile.flagImageUrl : '',
-        entranceSongUrl: profile.songStatus === 'active' ? profile.entranceSongUrl : '',
+        flagImageUrl:
+          profile.flagStatus === 'active' ? normalizeMediaUrl(profile.flagImageUrl) : '',
+        entranceSongUrl:
+          profile.songStatus === 'active' ? normalizeMediaUrl(profile.entranceSongUrl) : '',
         entranceSongTitle:
           profile.songStatus === 'active' ? profile.entranceSongTitle : 'Arkan Arena Walkout',
       },

@@ -1,4 +1,7 @@
 // Procedural Web Audio sound synthesizer + custom entrance music player for ARKAN
+import { getAudioProxyUrl, isSafeHttpsMediaUrl, normalizeMediaUrl } from './mediaUrl';
+
+export type EntranceAudioStatus = 'direct' | 'proxy' | 'synth' | 'ended';
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -64,8 +67,10 @@ class SoundEngine {
     if (this.entranceAudioEl) {
       this.entranceAudioEl.onended = null;
       this.entranceAudioEl.onerror = null;
+      this.entranceAudioEl.onplaying = null;
       this.entranceAudioEl.pause();
-      this.entranceAudioEl.src = '';
+      this.entranceAudioEl.removeAttribute('src');
+      this.entranceAudioEl.load();
       this.entranceAudioEl = null;
     }
   }
@@ -75,35 +80,183 @@ class SoundEngine {
     this.clearActiveEntranceAudio();
   }
 
-  /**
-   * Plays a player's custom HTTPS entrance/victory song URL (with safe fallback to a rich
-   * procedural championship entrance anthem if empty or blocked).
-   */
-  public playEntranceMusic(customHttpsUrl: string, titleHint = 'Arkan Arena Walkout', durationMs = 7500): void {
-    this.stopEntranceMusic();
-    if (this.muted) return;
-
-    const trimmed = customHttpsUrl.trim();
-    if (trimmed.startsWith('https://')) {
-      try {
-        const audio = new Audio(trimmed);
-        audio.crossOrigin = 'anonymous';
-        audio.volume = 0.52;
-        audio.muted = this.muted;
-        this.entranceAudioEl = audio;
-        audio.play().catch(() => {
-          this.playSynthAnthem(titleHint);
-        });
-        this.entranceStopTimer = window.setTimeout(() => {
-          this.stopEntranceMusic();
-        }, durationMs);
+  private attemptHtmlAudioPlayback(
+    srcUrl: string,
+    token: number,
+    maxDurationMs: number,
+    onEnded: () => void,
+  ): Promise<'started' | 'failed' | 'cancelled'> {
+    return new Promise((resolve) => {
+      if (token !== this.entranceQueueToken || this.muted) {
+        resolve('cancelled');
         return;
+      }
+
+      this.clearActiveEntranceAudio();
+
+      let settled = false;
+      const audio = new Audio();
+      audio.preload = 'auto';
+      audio.volume = 0.54;
+      audio.muted = this.muted;
+      this.entranceAudioEl = audio;
+
+      const loadTimeout = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          this.clearActiveEntranceAudio();
+          resolve(token === this.entranceQueueToken ? 'failed' : 'cancelled');
+        }
+      }, 6500);
+
+      const finishStart = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(loadTimeout);
+        if (token !== this.entranceQueueToken || this.muted) {
+          this.clearActiveEntranceAudio();
+          resolve('cancelled');
+          return;
+        }
+        this.entranceStopTimer = window.setTimeout(() => {
+          if (token === this.entranceQueueToken) {
+            onEnded();
+          }
+        }, maxDurationMs);
+        resolve('started');
+      };
+
+      const failStart = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(loadTimeout);
+        this.clearActiveEntranceAudio();
+        resolve(token === this.entranceQueueToken ? 'failed' : 'cancelled');
+      };
+
+      audio.onended = () => {
+        if (token === this.entranceQueueToken) {
+          onEnded();
+        }
+      };
+
+      audio.onerror = () => {
+        if (!settled) {
+          failStart();
+        } else if (token === this.entranceQueueToken) {
+          onEnded();
+        }
+      };
+
+      audio.onplaying = () => {
+        finishStart();
+      };
+
+      try {
+        audio.src = srcUrl;
+        audio
+          .play()
+          .then(() => {
+            // If readyState >= 2 and no error immediately followed, confirm playback
+            if (!settled && audio.error == null && token === this.entranceQueueToken) {
+              finishStart();
+            }
+          })
+          .catch(() => {
+            failStart();
+          });
       } catch {
-        // Fallback to procedural anthem
+        failStart();
+      }
+    });
+  }
+
+  private async playTrackWithFallback(params: {
+    url: string;
+    title: string;
+    token: number;
+    durationMs: number;
+    synthDurationMs: number;
+    onFinished: () => void;
+    onStatus?: (status: EntranceAudioStatus) => void;
+  }): Promise<void> {
+    const { url, title, token, durationMs, synthDurationMs, onFinished, onStatus } = params;
+    const normalized = normalizeMediaUrl(url || '');
+
+    if (isSafeHttpsMediaUrl(normalized)) {
+      const directResult = await this.attemptHtmlAudioPlayback(
+        normalized,
+        token,
+        durationMs,
+        onFinished,
+      );
+      if (directResult === 'cancelled' || token !== this.entranceQueueToken) return;
+      if (directResult === 'started') {
+        onStatus?.('direct');
+        return;
+      }
+
+      const proxyUrl = getAudioProxyUrl(normalized);
+      if (proxyUrl) {
+        const proxyResult = await this.attemptHtmlAudioPlayback(
+          proxyUrl,
+          token,
+          durationMs,
+          onFinished,
+        );
+        if (proxyResult === 'cancelled' || token !== this.entranceQueueToken) return;
+        if (proxyResult === 'started') {
+          onStatus?.('proxy');
+          return;
+        }
       }
     }
 
-    this.playSynthAnthem(titleHint);
+    if (token !== this.entranceQueueToken || this.muted) return;
+    this.playSynthAnthem(title);
+    onStatus?.('synth');
+    this.entranceStopTimer = window.setTimeout(() => {
+      if (token === this.entranceQueueToken) {
+        onFinished();
+      }
+    }, synthDurationMs);
+  }
+
+  /**
+   * Plays a player's custom HTTPS entrance/victory song URL across all HTML5 audio formats
+   * (.mp3, .ogg, .wav, .m4a, .aac, .flac, .webm, .opus), automatically falling back through
+   * /api/audio-proxy if CORS/hotlinking blocks direct playback, then procedural anthem.
+   */
+  public playEntranceMusic(
+    customHttpsUrl: string,
+    titleHint = 'Arkan Arena Walkout',
+    durationMs = 7500,
+    options?: { onStatus?: (status: EntranceAudioStatus) => void },
+  ): void {
+    this.stopEntranceMusic();
+    if (this.muted) {
+      options?.onStatus?.('ended');
+      return;
+    }
+
+    const token = this.entranceQueueToken;
+    let done = false;
+    const finish = () => {
+      if (done || token !== this.entranceQueueToken) return;
+      done = true;
+      this.clearActiveEntranceAudio();
+      options?.onStatus?.('ended');
+    };
+
+    void this.playTrackWithFallback({
+      url: customHttpsUrl,
+      title: titleHint,
+      token,
+      durationMs,
+      synthDurationMs: Math.min(durationMs, 2600),
+      onFinished: finish,
+      onStatus: options?.onStatus,
+    });
   }
 
   /**
@@ -123,7 +276,6 @@ class SoundEngine {
         this.clearActiveEntranceAudio();
         return;
       }
-      this.clearActiveEntranceAudio();
 
       const track = queue[idx];
       const slotMs = track.durationMs ?? (queue.length <= 2 ? 5000 : 3800);
@@ -135,39 +287,14 @@ class SoundEngine {
         playNext(idx + 1);
       };
 
-      const trimmed = (track.url || '').trim();
-      if (trimmed.startsWith('https://')) {
-        try {
-          const audio = new Audio(trimmed);
-          audio.crossOrigin = 'anonymous';
-          audio.volume = 0.52;
-          audio.muted = this.muted;
-          this.entranceAudioEl = audio;
-
-          const fallbackToSynth = () => {
-            if (advanced || token !== this.entranceQueueToken) return;
-            this.clearActiveEntranceAudio();
-            this.playSynthAnthem(track.title);
-            this.entranceStopTimer = window.setTimeout(advance, 2100);
-          };
-
-          audio.onended = advance;
-          audio.onerror = fallbackToSynth;
-          audio
-            .play()
-            .then(() => {
-              if (token !== this.entranceQueueToken || advanced) return;
-              this.entranceStopTimer = window.setTimeout(advance, slotMs);
-            })
-            .catch(fallbackToSynth);
-          return;
-        } catch {
-          // Fall through to procedural anthem
-        }
-      }
-
-      this.playSynthAnthem(track.title);
-      this.entranceStopTimer = window.setTimeout(advance, 2100);
+      void this.playTrackWithFallback({
+        url: track.url,
+        title: track.title,
+        token,
+        durationMs: slotMs,
+        synthDurationMs: 2100,
+        onFinished: advance,
+      });
     };
 
     playNext(0);
