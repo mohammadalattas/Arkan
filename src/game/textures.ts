@@ -272,7 +272,7 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
  * - Sweat/skin-oil specular roughness variation map
  */
 export function createSkinPBRMaps(baseHex: number, anisotropy: number): PBRMapSet {
-  const size = 512;
+  const size = 256;
   const baseColor = new THREE.Color(baseHex);
   const rBase = Math.round(baseColor.r * 255);
   const gBase = Math.round(baseColor.g * 255);
@@ -332,12 +332,12 @@ export function createSkinPBRMaps(baseHex: number, anisotropy: number): PBRMapSe
   aCtx.fillRect(0, 0, size, size);
 
   // Soft subsurface dermal mottling + subtle natural skin oil variation
-  for (let i = 0; i < 220; i++) {
+  for (let i = 0; i < 64; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const rad = 14 + Math.random() * 44;
+    const rad = 8 + Math.random() * 22;
     const warm = i % 2 === 0;
-    const g = aCtx.createRadialGradient(x, y, 2, x, y, rad);
+    const g = aCtx.createRadialGradient(x, y, 1, x, y, rad);
     if (warm) {
       g.addColorStop(
         0,
@@ -362,22 +362,22 @@ export function createSkinPBRMaps(baseHex: number, anisotropy: number): PBRMapSe
     }
   }
 
-  // Subtle branching anatomical veins + faint bump relief
-  const veinAlpha = lum < 0.22 ? 0.18 : 0.11;
+  // Subtle branching anatomical veins
+  const veinAlpha = lum < 0.22 ? 0.16 : 0.1;
   aCtx.strokeStyle = `rgba(${Math.max(0, Math.round(rBase * 0.68))}, ${Math.max(0, Math.round(gBase * 0.84))}, ${Math.min(255, Math.round(bBase * 1.14 + 12))}, ${veinAlpha})`;
-  aCtx.lineWidth = 2.4;
-  bCtx.strokeStyle = 'rgba(164,164,164,0.28)';
-  bCtx.lineWidth = 2.5;
-  for (let v = 0; v < 8; v++) {
-    let vx = (v / 8) * size + Math.random() * 34;
+  aCtx.lineWidth = 1.4;
+  bCtx.strokeStyle = 'rgba(164,164,164,0.24)';
+  bCtx.lineWidth = 1.5;
+  for (let v = 0; v < 6; v++) {
+    let vx = (v / 6) * size + Math.random() * 18;
     let vy = 0;
     aCtx.beginPath();
     bCtx.beginPath();
     aCtx.moveTo(vx, vy);
     bCtx.moveTo(vx, vy);
-    for (let s = 0; s < 12; s++) {
-      vx += (Math.random() - 0.5) * 22;
-      vy += size / 12;
+    for (let s = 0; s < 8; s++) {
+      vx += (Math.random() - 0.5) * 12;
+      vy += size / 8;
       aCtx.lineTo(vx, vy);
       bCtx.lineTo(vx, vy);
     }
@@ -385,13 +385,13 @@ export function createSkinPBRMaps(baseHex: number, anisotropy: number): PBRMapSe
     bCtx.stroke();
   }
 
-  // Soft organic dermal pores & fine skin texture cells (smooth arcs instead of harsh blocks)
-  for (let i = 0; i < 12000; i++) {
+  // Organic dermal pores
+  for (let i = 0; i < 1600; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
     const pore = Math.random() > 0.44;
-    const rad = 0.75 + Math.random() * 0.8;
-    bCtx.fillStyle = pore ? 'rgba(92,92,92,0.34)' : 'rgba(166,166,166,0.28)';
+    const rad = 0.65 + Math.random() * 0.65;
+    bCtx.fillStyle = pore ? 'rgba(94,94,94,0.34)' : 'rgba(166,166,166,0.28)';
     bCtx.beginPath();
     bCtx.arc(x, y, rad, 0, Math.PI * 2);
     bCtx.fill();
@@ -407,14 +407,14 @@ export function createSkinPBRMaps(baseHex: number, anisotropy: number): PBRMapSe
 
   // Realistic knuckle/wrist skin crease micro-folds
   bCtx.strokeStyle = 'rgba(96,96,96,0.3)';
-  bCtx.lineWidth = 1.1;
+  bCtx.lineWidth = 0.9;
   aCtx.strokeStyle = `rgba(${Math.max(0, rBase - 20)}, ${Math.max(0, gBase - 16)}, ${Math.max(0, bBase - 14)}, 0.12)`;
-  aCtx.lineWidth = 0.9;
-  for (let i = 0; i < 240; i++) {
+  aCtx.lineWidth = 0.7;
+  for (let i = 0; i < 90; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const dx = (Math.random() - 0.5) * 28;
-    const dy = (Math.random() - 0.5) * 6;
+    const dx = (Math.random() - 0.5) * 16;
+    const dy = (Math.random() - 0.5) * 4;
     bCtx.beginPath();
     bCtx.moveTo(x, y);
     bCtx.lineTo(x + dx, y + dy);
@@ -429,7 +429,7 @@ export function createSkinPBRMaps(baseHex: number, anisotropy: number): PBRMapSe
 
   const map = finalizeTexture(albedoC, anisotropy, true, 1, 1);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 1, 1);
-  const normalMap = heightCanvasToNormalTexture(bumpC, 1.65, anisotropy, 1, 1);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 1.5, anisotropy, 1, 1);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 1, 1);
   return {
     map,
@@ -634,7 +634,7 @@ export function createTorsoShadingMap(config: CharacterConfig, anisotropy: numbe
   ctx.fillRect(size - 22, size * 0.14, 22, size * 0.72);
 
   // Fine skin pore noise
-  for (let i = 0; i < 6500; i++) {
+  for (let i = 0; i < 900; i++) {
     const px = Math.random() * size;
     const py = Math.random() * size;
     const d = Math.random() > 0.5 ? 7 : -7;
@@ -670,7 +670,7 @@ export function createPortraitFaceTexture(
     ctx.fillRect(0, 0, 512, 512);
 
     // Subtle organic skin pore micro-texture
-    for (let i = 0; i < 2400; i++) {
+    for (let i = 0; i < 550; i++) {
       const x = Math.random() * 512;
       const y = Math.random() * 512;
       ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.032)' : 'rgba(255,255,255,0.028)';
@@ -842,7 +842,7 @@ export function createFabricPBRMaps(
   anisotropy: number,
   options?: { withKneePanels?: boolean },
 ): PBRMapSet {
-  const size = 512;
+  const size = 256;
   const baseColor = new THREE.Color(baseHex);
   const accentColor = new THREE.Color(accentHex);
 
@@ -873,9 +873,9 @@ export function createFabricPBRMaps(
   }
 
   // Subtle fabric tension drape folds in albedo & bump/normal
-  for (let i = 0; i < 16; i++) {
-    const x = (i / 16) * size;
-    const grad = aCtx.createLinearGradient(x, 0, x + 46, size);
+  for (let i = 0; i < 8; i++) {
+    const x = (i / 8) * size;
+    const grad = aCtx.createLinearGradient(x, 0, x + 24, size);
     grad.addColorStop(0, 'rgba(0,0,0,0)');
     grad.addColorStop(
       0.5,
@@ -885,7 +885,7 @@ export function createFabricPBRMaps(
     aCtx.fillStyle = grad;
     aCtx.fillRect(0, 0, size, size);
 
-    const bg = bCtx.createLinearGradient(x, 0, x + 46, size);
+    const bg = bCtx.createLinearGradient(x, 0, x + 24, size);
     bg.addColorStop(0, 'rgba(0,0,0,0)');
     bg.addColorStop(0.5, i % 2 === 0 ? 'rgba(210,210,210,0.22)' : 'rgba(55,55,55,0.22)');
     bg.addColorStop(1, 'rgba(0,0,0,0)');
@@ -893,7 +893,7 @@ export function createFabricPBRMaps(
     bCtx.fillRect(0, 0, size, size);
   }
 
-  for (let i = 0; i < 7500; i++) {
+  for (let i = 0; i < 900; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
     bCtx.fillStyle = Math.random() > 0.5 ? 'rgba(192,192,192,0.24)' : 'rgba(68,68,68,0.24)';
@@ -902,38 +902,38 @@ export function createFabricPBRMaps(
 
   // Tailored gi side-seam stitching
   aCtx.strokeStyle = 'rgba(0,0,0,0.28)';
-  aCtx.setLineDash([6, 4]);
-  aCtx.lineWidth = 2;
+  aCtx.setLineDash([4, 3]);
+  aCtx.lineWidth = 1.5;
   bCtx.strokeStyle = '#383838';
-  bCtx.setLineDash([6, 4]);
-  bCtx.lineWidth = 2;
+  bCtx.setLineDash([4, 3]);
+  bCtx.lineWidth = 1.5;
   aCtx.beginPath();
   bCtx.beginPath();
-  aCtx.moveTo(16, 0);
-  aCtx.lineTo(16, size);
-  aCtx.moveTo(size - 16, 0);
-  aCtx.lineTo(size - 16, size);
-  bCtx.moveTo(16, 0);
-  bCtx.lineTo(16, size);
-  bCtx.moveTo(size - 16, 0);
-  bCtx.lineTo(size - 16, size);
+  aCtx.moveTo(8, 0);
+  aCtx.lineTo(8, size);
+  aCtx.moveTo(size - 8, 0);
+  aCtx.lineTo(size - 8, size);
+  bCtx.moveTo(8, 0);
+  bCtx.lineTo(8, size);
+  bCtx.moveTo(size - 8, 0);
+  bCtx.lineTo(size - 8, size);
   aCtx.stroke();
   bCtx.stroke();
 
   if (options?.withKneePanels) {
     // Tactical ribbed gi knee reinforcement stitching bands matching Tariq's portrait
-    [156, 204, 252].forEach((py) => {
+    [78, 102, 126].forEach((py) => {
       aCtx.fillStyle = 'rgba(255,255,255,0.045)';
-      aCtx.fillRect(42, py, size - 84, 32);
+      aCtx.fillRect(21, py, size - 42, 16);
       aCtx.strokeStyle = 'rgba(120,126,136,0.36)';
-      aCtx.setLineDash([5, 3]);
-      aCtx.lineWidth = 2;
-      aCtx.strokeRect(42, py, size - 84, 32);
+      aCtx.setLineDash([3, 2]);
+      aCtx.lineWidth = 1.5;
+      aCtx.strokeRect(21, py, size - 42, 16);
 
       bCtx.fillStyle = 'rgba(176,176,176,0.32)';
-      bCtx.fillRect(42, py + 4, size - 84, 24);
+      bCtx.fillRect(21, py + 2, size - 42, 12);
       bCtx.strokeStyle = '#404040';
-      bCtx.strokeRect(42, py, size - 84, 32);
+      bCtx.strokeRect(21, py, size - 42, 16);
     });
     aCtx.setLineDash([]);
     bCtx.setLineDash([]);
@@ -941,7 +941,7 @@ export function createFabricPBRMaps(
 
   const map = finalizeTexture(albedoC, anisotropy, true, 2, 2);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 2, 2);
-  const normalMap = heightCanvasToNormalTexture(bumpC, 2.0, anisotropy, 2, 2);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 1.8, anisotropy, 2, 2);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 2, 2);
   return {
     map,
@@ -961,7 +961,7 @@ export function createFabricPBRMaps(
  * Generates realistic weathered leather MMA glove maps with pebble grain, scuffs, stitching & normalMap.
  */
 export function createLeatherPBRMaps(baseHex: number, anisotropy: number): PBRMapSet {
-  const size = 512;
+  const size = 256;
   const baseColor = new THREE.Color(baseHex);
   const rBase = Math.round(baseColor.r * 255);
   const gBase = Math.round(baseColor.g * 255);
@@ -980,7 +980,7 @@ export function createLeatherPBRMaps(baseHex: number, anisotropy: number): PBRMa
   rCtx.fillRect(0, 0, size, size);
 
   // Subtle multi-tone hide dye variation & edge burnishing
-  const dyeGrad = aCtx.createRadialGradient(size * 0.5, size * 0.45, 30, size * 0.5, size * 0.5, size * 0.65);
+  const dyeGrad = aCtx.createRadialGradient(size * 0.5, size * 0.45, 16, size * 0.5, size * 0.5, size * 0.65);
   dyeGrad.addColorStop(0, `rgba(${Math.min(255, rBase + 14)}, ${Math.min(255, gBase + 12)}, ${Math.min(255, bBase + 10)}, 0.18)`);
   dyeGrad.addColorStop(0.65, 'rgba(0,0,0,0)');
   dyeGrad.addColorStop(1, 'rgba(0,0,0,0.22)');
@@ -988,10 +988,10 @@ export function createLeatherPBRMaps(baseHex: number, anisotropy: number): PBRMa
   aCtx.fillRect(0, 0, size, size);
 
   // Dense organic pebbled hide cells (grain + inter-cell pores)
-  for (let i = 0; i < 11000; i++) {
+  for (let i = 0; i < 1600; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const r = 1.1 + Math.random() * 2.4;
+    const r = 0.8 + Math.random() * 1.6;
     const isRidge = Math.random() > 0.42;
     bCtx.fillStyle = isRidge ? 'rgba(202,202,202,0.44)' : 'rgba(66,66,66,0.44)';
     bCtx.beginPath();
@@ -1004,7 +1004,7 @@ export function createLeatherPBRMaps(baseHex: number, anisotropy: number): PBRMa
       aCtx.arc(x, y, r, 0, Math.PI * 2);
       aCtx.fill();
     }
-    if (i % 7 === 0) {
+    if (i % 6 === 0) {
       rCtx.fillStyle = isRidge ? 'rgba(138,138,138,0.28)' : 'rgba(196,196,196,0.3)';
       rCtx.beginPath();
       rCtx.arc(x, y, r, 0, Math.PI * 2);
@@ -1013,18 +1013,18 @@ export function createLeatherPBRMaps(baseHex: number, anisotropy: number): PBRMa
   }
 
   // Natural flex creases across the knuckle bend & impact cushion
-  for (let c = 0; c < 18; c++) {
-    const cy = size * (0.22 + c * 0.032) + (Math.random() - 0.5) * 10;
+  for (let c = 0; c < 10; c++) {
+    const cy = size * (0.22 + c * 0.055) + (Math.random() - 0.5) * 6;
     aCtx.strokeStyle = 'rgba(0,0,0,0.14)';
-    aCtx.lineWidth = 1.4;
+    aCtx.lineWidth = 1.0;
     bCtx.strokeStyle = 'rgba(62,62,62,0.42)';
-    bCtx.lineWidth = 1.8;
+    bCtx.lineWidth = 1.3;
     aCtx.beginPath();
     bCtx.beginPath();
-    aCtx.moveTo(28, cy);
-    bCtx.moveTo(28, cy);
-    for (let px = 64; px <= size - 28; px += 48) {
-      const jy = cy + (Math.random() - 0.5) * 8;
+    aCtx.moveTo(14, cy);
+    bCtx.moveTo(14, cy);
+    for (let px = 32; px <= size - 14; px += 28) {
+      const jy = cy + (Math.random() - 0.5) * 5;
       aCtx.lineTo(px, jy);
       bCtx.lineTo(px, jy);
     }
@@ -1033,13 +1033,13 @@ export function createLeatherPBRMaps(baseHex: number, anisotropy: number): PBRMa
   }
 
   // Authentic gym wear scuffs & matte distress marks
-  for (let s = 0; s < 48; s++) {
+  for (let s = 0; s < 22; s++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const len = 12 + Math.random() * 34;
-    const dy = (Math.random() - 0.5) * 12;
+    const len = 8 + Math.random() * 18;
+    const dy = (Math.random() - 0.5) * 8;
     aCtx.strokeStyle = 'rgba(220, 204, 180, 0.14)';
-    aCtx.lineWidth = 1.4;
+    aCtx.lineWidth = 1.0;
     aCtx.beginPath();
     aCtx.moveTo(x, y);
     aCtx.lineTo(x + len, y + dy);
@@ -1061,30 +1061,30 @@ export function createLeatherPBRMaps(baseHex: number, anisotropy: number): PBRMa
   // Double-needle contoured saddle stitching seams (mimics stitched leather cushion panels)
   const drawSeam = (yPos: number, curveOffset: number) => {
     aCtx.strokeStyle = 'rgba(244, 236, 220, 0.44)';
-    aCtx.setLineDash([6, 4]);
-    aCtx.lineWidth = 2.0;
+    aCtx.setLineDash([4, 3]);
+    aCtx.lineWidth = 1.4;
     bCtx.strokeStyle = '#d8d8d8';
-    bCtx.setLineDash([6, 4]);
-    bCtx.lineWidth = 2.4;
+    bCtx.setLineDash([4, 3]);
+    bCtx.lineWidth = 1.6;
 
     aCtx.beginPath();
     bCtx.beginPath();
-    aCtx.moveTo(14, yPos);
-    aCtx.quadraticCurveTo(size * 0.5, yPos + curveOffset, size - 14, yPos);
-    bCtx.moveTo(14, yPos);
-    bCtx.quadraticCurveTo(size * 0.5, yPos + curveOffset, size - 14, yPos);
+    aCtx.moveTo(8, yPos);
+    aCtx.quadraticCurveTo(size * 0.5, yPos + curveOffset, size - 8, yPos);
+    bCtx.moveTo(8, yPos);
+    bCtx.quadraticCurveTo(size * 0.5, yPos + curveOffset, size - 8, yPos);
     aCtx.stroke();
     bCtx.stroke();
   };
-  drawSeam(44, 18);
-  drawSeam(size - 44, -18);
-  drawSeam(size * 0.52, 24);
+  drawSeam(22, 10);
+  drawSeam(size - 22, -10);
+  drawSeam(size * 0.52, 12);
   aCtx.setLineDash([]);
   bCtx.setLineDash([]);
 
   const map = finalizeTexture(albedoC, anisotropy, true, 1, 1);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 1, 1);
-  const normalMap = heightCanvasToNormalTexture(bumpC, 2.2, anisotropy, 1, 1);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 2.0, anisotropy, 1, 1);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 1, 1);
   return {
     map,
@@ -1355,7 +1355,7 @@ export function createFlagBannerTexture(
 }
 
 export function createStreetAsphaltPBR(anisotropy: number): PBRMapSet {
-  const size = 1024;
+  const size = 512;
   const [albedoC, aCtx] = createCanvas(size);
   const [bumpC, bCtx] = createCanvas(size);
   const [roughC, rCtx] = createCanvas(size);
@@ -1367,26 +1367,26 @@ export function createStreetAsphaltPBR(anisotropy: number): PBRMapSet {
   rCtx.fillStyle = '#d8d8d8';
   rCtx.fillRect(0, 0, size, size);
 
-  // Realistic rain-damp puddles (dark glossy pools surrounded by dry rough stone)
-  for (let p = 0; p < 16; p++) {
+  // Realistic rain-damp puddles
+  for (let p = 0; p < 10; p++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const rad = 55 + Math.random() * 130;
-    const rg = rCtx.createRadialGradient(x, y, 8, x, y, rad);
+    const rad = 28 + Math.random() * 65;
+    const rg = rCtx.createRadialGradient(x, y, 4, x, y, rad);
     rg.addColorStop(0, 'rgba(22, 22, 22, 0.94)');
     rg.addColorStop(0.6, 'rgba(56, 56, 56, 0.62)');
     rg.addColorStop(1, 'rgba(216, 216, 216, 0)');
     rCtx.fillStyle = rg;
     rCtx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
 
-    const ag = aCtx.createRadialGradient(x, y, 8, x, y, rad);
+    const ag = aCtx.createRadialGradient(x, y, 4, x, y, rad);
     ag.addColorStop(0, 'rgba(8, 10, 14, 0.42)');
     ag.addColorStop(1, 'rgba(0, 0, 0, 0)');
     aCtx.fillStyle = ag;
     aCtx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
   }
 
-  for (let i = 0; i < 42000; i++) {
+  for (let i = 0; i < 4500; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
     const v = 24 + Math.floor(Math.random() * 44);
@@ -1398,20 +1398,20 @@ export function createStreetAsphaltPBR(anisotropy: number): PBRMapSet {
     bCtx.fillRect(x, y, 2, 2);
   }
 
-  for (let c = 0; c < 12; c++) {
+  for (let c = 0; c < 8; c++) {
     let x = Math.random() * size;
     let y = Math.random() * size;
     aCtx.strokeStyle = 'rgba(10, 11, 14, 0.88)';
-    aCtx.lineWidth = 3.5;
+    aCtx.lineWidth = 2;
     bCtx.strokeStyle = 'rgba(20, 20, 20, 0.94)';
-    bCtx.lineWidth = 4.5;
+    bCtx.lineWidth = 2.5;
     aCtx.beginPath();
     bCtx.beginPath();
     aCtx.moveTo(x, y);
     bCtx.moveTo(x, y);
-    for (let s = 0; s < 14; s++) {
-      x += (Math.random() - 0.5) * 75;
-      y += (Math.random() - 0.5) * 75;
+    for (let s = 0; s < 10; s++) {
+      x += (Math.random() - 0.5) * 38;
+      y += (Math.random() - 0.5) * 38;
       aCtx.lineTo(x, y);
       bCtx.lineTo(x, y);
     }
@@ -1420,15 +1420,15 @@ export function createStreetAsphaltPBR(anisotropy: number): PBRMapSet {
   }
 
   aCtx.strokeStyle = 'rgba(245, 158, 11, 0.62)';
-  aCtx.lineWidth = 10;
-  aCtx.strokeRect(48, 48, size - 96, size - 96);
+  aCtx.lineWidth = 5;
+  aCtx.strokeRect(24, 24, size - 48, size - 48);
   aCtx.beginPath();
-  aCtx.arc(size / 2, size / 2, 130, 0, Math.PI * 2);
+  aCtx.arc(size / 2, size / 2, 65, 0, Math.PI * 2);
   aCtx.stroke();
 
   const map = finalizeTexture(albedoC, anisotropy, true, 1, 1);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 1, 1);
-  const normalMap = heightCanvasToNormalTexture(bumpC, 2.2, anisotropy, 1, 1);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 1.9, anisotropy, 1, 1);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 1, 1);
   return {
     map,
@@ -1445,7 +1445,7 @@ export function createStreetAsphaltPBR(anisotropy: number): PBRMapSet {
 }
 
 export function createRingCanvasPBR(anisotropy: number): PBRMapSet {
-  const size = 1024;
+  const size = 512;
   const [albedoC, aCtx] = createCanvas(size);
   const [bumpC, bCtx] = createCanvas(size);
   const [roughC, rCtx] = createCanvas(size);
@@ -1470,11 +1470,11 @@ export function createRingCanvasPBR(anisotropy: number): PBRMapSet {
     bCtx.fillRect(x, 0, 2, size);
   }
 
-  for (let i = 0; i < 140; i++) {
+  for (let i = 0; i < 65; i++) {
     const x = size * 0.18 + Math.random() * size * 0.64;
     const y = size * 0.18 + Math.random() * size * 0.64;
-    const rad = 14 + Math.random() * 44;
-    const g = aCtx.createRadialGradient(x, y, 2, x, y, rad);
+    const rad = 8 + Math.random() * 22;
+    const g = aCtx.createRadialGradient(x, y, 1, x, y, rad);
     g.addColorStop(0, i % 3 === 0 ? 'rgba(255,255,255,0.16)' : 'rgba(85,78,66,0.1)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     aCtx.fillStyle = g;
@@ -1482,35 +1482,35 @@ export function createRingCanvasPBR(anisotropy: number): PBRMapSet {
   }
 
   aCtx.strokeStyle = '#991b1b';
-  aCtx.lineWidth = 34;
-  aCtx.strokeRect(32, 32, size - 64, size - 64);
+  aCtx.lineWidth = 17;
+  aCtx.strokeRect(16, 16, size - 32, size - 32);
 
   aCtx.strokeStyle = '#1f2937';
-  aCtx.lineWidth = 7;
-  aCtx.strokeRect(84, 84, size - 168, size - 168);
+  aCtx.lineWidth = 3.5;
+  aCtx.strokeRect(42, 42, size - 84, size - 84);
 
   aCtx.beginPath();
-  aCtx.arc(size / 2, size / 2, 185, 0, Math.PI * 2);
+  aCtx.arc(size / 2, size / 2, 92, 0, Math.PI * 2);
   aCtx.fillStyle = 'rgba(16, 20, 28, 0.94)';
   aCtx.fill();
-  aCtx.lineWidth = 10;
+  aCtx.lineWidth = 5;
   aCtx.strokeStyle = '#f59e0b';
   aCtx.stroke();
 
   rCtx.beginPath();
-  rCtx.arc(size / 2, size / 2, 185, 0, Math.PI * 2);
+  rCtx.arc(size / 2, size / 2, 92, 0, Math.PI * 2);
   rCtx.fillStyle = '#686868';
   rCtx.fill();
 
   aCtx.fillStyle = '#f8fafc';
-  aCtx.font = '800 108px "Barlow Condensed", sans-serif';
+  aCtx.font = '800 54px "Barlow Condensed", sans-serif';
   aCtx.textAlign = 'center';
   aCtx.textBaseline = 'middle';
-  aCtx.fillText('ARKAN', size / 2, size / 2 + 4);
+  aCtx.fillText('ARKAN', size / 2, size / 2 + 2);
 
   const map = finalizeTexture(albedoC, anisotropy, true, 1, 1);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 1, 1);
-  const normalMap = heightCanvasToNormalTexture(bumpC, 1.75, anisotropy, 1, 1);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 1.55, anisotropy, 1, 1);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 1, 1);
   return {
     map,
@@ -1527,7 +1527,7 @@ export function createRingCanvasPBR(anisotropy: number): PBRMapSet {
 }
 
 export function createMallTerrazzoPBR(anisotropy: number): PBRMapSet {
-  const size = 512;
+  const size = 256;
   const [albedoC, aCtx] = createCanvas(size);
   const [bumpC, bCtx] = createCanvas(size);
   const [roughC, rCtx] = createCanvas(size);
@@ -1540,36 +1540,36 @@ export function createMallTerrazzoPBR(anisotropy: number): PBRMapSet {
   rCtx.fillRect(0, 0, size, size);
 
   aCtx.strokeStyle = 'rgba(148, 142, 132, 0.24)';
-  aCtx.lineWidth = 2;
-  for (let v = 0; v < 22; v++) {
+  aCtx.lineWidth = 1.4;
+  for (let v = 0; v < 12; v++) {
     let x = Math.random() * size;
     let y = Math.random() * size;
     aCtx.beginPath();
     aCtx.moveTo(x, y);
-    for (let s = 0; s < 8; s++) {
-      x += (Math.random() - 0.5) * 70;
-      y += (Math.random() - 0.5) * 70;
+    for (let s = 0; s < 6; s++) {
+      x += (Math.random() - 0.5) * 38;
+      y += (Math.random() - 0.5) * 38;
       aCtx.lineTo(x, y);
     }
     aCtx.stroke();
   }
 
   const flecks = ['#c8c0b4', '#a89f91', '#d6c7a9', '#8a9199', '#f7f5f0'];
-  for (let i = 0; i < 4200; i++) {
+  for (let i = 0; i < 850; i++) {
     aCtx.fillStyle = flecks[i % flecks.length];
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const r = 1 + Math.random() * 2.8;
+    const r = 1 + Math.random() * 1.8;
     aCtx.fillRect(x, y, r, r);
   }
 
-  const step = 128;
+  const step = 64;
   aCtx.strokeStyle = 'rgba(110, 108, 102, 0.45)';
-  aCtx.lineWidth = 3;
+  aCtx.lineWidth = 2;
   bCtx.strokeStyle = '#242424';
-  bCtx.lineWidth = 4;
+  bCtx.lineWidth = 2.5;
   rCtx.strokeStyle = '#e5e5e5';
-  rCtx.lineWidth = 4;
+  rCtx.lineWidth = 2.5;
   for (let i = 0; i <= size; i += step) {
     aCtx.beginPath();
     aCtx.moveTo(i, 0);
@@ -1595,7 +1595,7 @@ export function createMallTerrazzoPBR(anisotropy: number): PBRMapSet {
 
   const map = finalizeTexture(albedoC, anisotropy, true, 5, 5);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 5, 5);
-  const normalMap = heightCanvasToNormalTexture(bumpC, 1.85, anisotropy, 5, 5);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 1.5, anisotropy, 5, 5);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 5, 5);
   return {
     map,
@@ -1612,7 +1612,7 @@ export function createMallTerrazzoPBR(anisotropy: number): PBRMapSet {
 }
 
 export function createBeachSandPBR(anisotropy: number): PBRMapSet {
-  const size = 512;
+  const size = 256;
   const [albedoC, aCtx] = createCanvas(size);
   const [bumpC, bCtx] = createCanvas(size);
   const [roughC, rCtx] = createCanvas(size);
@@ -1624,15 +1624,15 @@ export function createBeachSandPBR(anisotropy: number): PBRMapSet {
   rCtx.fillStyle = '#e8e8e8';
   rCtx.fillRect(0, 0, size, size);
 
-  for (let y = 0; y < size; y += 8) {
-    aCtx.strokeStyle = y % 16 === 0 ? 'rgba(255,244,210,0.34)' : 'rgba(165,126,66,0.22)';
-    aCtx.lineWidth = 4;
-    bCtx.strokeStyle = y % 16 === 0 ? 'rgba(218,218,218,0.58)' : 'rgba(56,56,56,0.58)';
-    bCtx.lineWidth = 4;
+  for (let y = 0; y < size; y += 6) {
+    aCtx.strokeStyle = y % 12 === 0 ? 'rgba(255,244,210,0.34)' : 'rgba(165,126,66,0.22)';
+    aCtx.lineWidth = 2.5;
+    bCtx.strokeStyle = y % 12 === 0 ? 'rgba(218,218,218,0.58)' : 'rgba(56,56,56,0.58)';
+    bCtx.lineWidth = 2.5;
     aCtx.beginPath();
     bCtx.beginPath();
-    for (let x = 0; x <= size; x += 24) {
-      const wave = Math.sin(x * 0.03 + y * 0.045) * 6;
+    for (let x = 0; x <= size; x += 16) {
+      const wave = Math.sin(x * 0.05 + y * 0.07) * 3.5;
       if (x === 0) {
         aCtx.moveTo(x, y + wave);
         bCtx.moveTo(x, y + wave);
@@ -1645,7 +1645,7 @@ export function createBeachSandPBR(anisotropy: number): PBRMapSet {
     bCtx.stroke();
   }
 
-  for (let i = 0; i < 16000; i++) {
+  for (let i = 0; i < 2000; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
     aCtx.fillStyle = Math.random() > 0.5 ? 'rgba(255,248,225,0.32)' : 'rgba(145,108,58,0.26)';
@@ -1658,7 +1658,7 @@ export function createBeachSandPBR(anisotropy: number): PBRMapSet {
 
   const map = finalizeTexture(albedoC, anisotropy, true, 7, 7);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 7, 7);
-  const normalMap = heightCanvasToNormalTexture(bumpC, 2.35, anisotropy, 7, 7);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 1.9, anisotropy, 7, 7);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 7, 7);
   return {
     map,

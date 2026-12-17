@@ -1,9 +1,4 @@
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ArenaBuildResult, buildArena } from './arenas';
 import { soundEngine } from './audio';
 import {
@@ -272,48 +267,11 @@ interface ImpactWave {
 
 const MAX_WAVES = 8;
 
-const BroadcastCinemaShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    uChroma: { value: 0 },
-    uVignette: { value: 0.14 },
-  },
-  vertexShader: `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: `
-    uniform sampler2D tDiffuse;
-    uniform float uChroma;
-    uniform float uVignette;
-    varying vec2 vUv;
-    void main() {
-      vec2 dir = vUv - vec2(0.5);
-      float dist = length(dir);
-      vec2 offset = dir * uChroma * 0.004;
-      float r = texture2D(tDiffuse, vUv + offset).r;
-      float g = texture2D(tDiffuse, vUv).g;
-      float b = texture2D(tDiffuse, vUv - offset).b;
-      vec3 col = vec3(r, g, b);
-      float vig = smoothstep(0.45, 1.04, dist * 1.414);
-      col *= 1.0 - vig * uVignette;
-      gl_FragColor = vec4(col, 1.0);
-    }
-  `,
-};
-
 export class ArkanEngine {
   private container: HTMLElement;
   private callbacks: EngineCallbacks;
   private isSoftwareGl: boolean;
   private renderer: THREE.WebGLRenderer;
-  private composer: EffectComposer | null = null;
-  private msaaTarget: THREE.WebGLRenderTarget | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
-  private cinemaPass: ShaderPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private keyLight: THREE.DirectionalLight;
@@ -418,9 +376,9 @@ export class ArkanEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.98;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.getEffectivePixelRatio());
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.setSize(
       container.clientWidth || window.innerWidth,
       container.clientHeight || window.innerHeight,
@@ -429,9 +387,11 @@ export class ArkanEngine {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
+    const initW = container.clientWidth || window.innerWidth;
+    const initH = container.clientHeight || window.innerHeight;
     this.camera = new THREE.PerspectiveCamera(
-      68,
-      (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
+      70,
+      initW / Math.max(1, initH),
       0.045,
       260,
     );
@@ -446,7 +406,7 @@ export class ArkanEngine {
     this.keyLight = new THREE.DirectionalLight(0xffe4c4, 1.75);
     this.keyLight.position.set(12, 22, 14);
     this.keyLight.castShadow = true;
-    this.keyLight.shadow.mapSize.set(2048, 2048);
+    this.keyLight.shadow.mapSize.set(1024, 1024);
     this.keyLight.shadow.camera.near = 2;
     this.keyLight.shadow.camera.far = 55;
     this.keyLight.shadow.camera.left = -16;
@@ -527,30 +487,6 @@ export class ArkanEngine {
     this.aimRingMesh.visible = false;
     this.scene.add(this.aimRingMesh);
 
-    if (!this.isSoftwareGl) {
-      const initW = container.clientWidth || window.innerWidth;
-      const initH = container.clientHeight || window.innerHeight;
-      const dpr = Math.min(window.devicePixelRatio, 2);
-      this.msaaTarget = new THREE.WebGLRenderTarget(initW, initH, {
-        type: THREE.HalfFloatType,
-        samples: 4,
-      });
-      this.composer = new EffectComposer(this.renderer, this.msaaTarget);
-      this.composer.setPixelRatio(dpr);
-      this.composer.setSize(initW, initH);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(initW, initH),
-        0.07,
-        0.16,
-        2.8,
-      );
-      this.composer.addPass(this.bloomPass);
-      this.cinemaPass = new ShaderPass(BroadcastCinemaShader);
-      this.composer.addPass(this.cinemaPass);
-      this.composer.addPass(new OutputPass());
-    }
-
     this.setupSoloScene(this.config, true);
 
     if (!this.isSoftwareGl) {
@@ -604,19 +540,35 @@ export class ArkanEngine {
     this.emitHud();
   };
 
+  private getEffectivePixelRatio(): number {
+    if (this.isSoftwareGl) return 1;
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    const cap = this.mobileCameraMode || Math.min(w, h) < 768 ? 1.15 : 1.5;
+    return Math.min(window.devicePixelRatio || 1, cap);
+  }
+
+  private getDesiredFpsFov(isMovingFast = false): number {
+    const aspect = this.camera.aspect || 1.6;
+    let base = this.mobileCameraMode ? 76 : 70;
+    if (aspect < 1.05) {
+      // Widen vertical FOV on portrait mobile so horizontal view stays practical and arms don't fill the screen
+      base = Math.min(86, 75 + (1.05 - Math.max(0.42, aspect)) * 18);
+    }
+    return isMovingFast ? base + 4 : base;
+  }
+
   private handleResize = (): void => {
     if (this.disposed) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
-    if (this.composer && !this.isSoftwareGl) {
-      const dpr = Math.min(window.devicePixelRatio, 2);
-      this.composer.setPixelRatio(dpr);
-      this.composer.setSize(w, h);
-      this.bloomPass?.resolution.set(w, h);
+    this.camera.aspect = w / Math.max(1, h);
+    if (this.cameraMode === 'fps' && this.phase === 'playing') {
+      this.camera.fov = this.getDesiredFpsFov(false);
     }
+    this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(this.getEffectivePixelRatio());
+    this.renderer.setSize(w, h);
   };
 
   private handleWindowBlur = (): void => {
@@ -638,10 +590,13 @@ export class ArkanEngine {
     this.touchAutoAimHeld = false;
     this.cameraTurnTargetYaw = null;
     this.cameraPitchTarget = null;
+    this.renderer.setPixelRatio(this.getEffectivePixelRatio());
     if (this.cameraMode === 'third') {
       this.camera.fov = enabled ? 62 : 48;
-      this.camera.updateProjectionMatrix();
+    } else {
+      this.camera.fov = this.getDesiredFpsFov(false);
     }
+    this.camera.updateProjectionMatrix();
     this.syncFirstPersonVisibility();
     this.emitHud();
   }
@@ -869,7 +824,7 @@ export class ArkanEngine {
       this.exitPointerLockSafe();
       this.camera.fov = this.mobileCameraMode ? 62 : 48;
     } else {
-      this.camera.fov = 68;
+      this.camera.fov = this.getDesiredFpsFov(false);
     }
     this.camera.updateProjectionMatrix();
     this.syncFirstPersonVisibility();
@@ -994,7 +949,7 @@ export class ArkanEngine {
     this.resetMatchCounters();
     this.setupSoloScene(this.config, false, profile);
 
-    this.camera.fov = this.cameraMode === 'fps' ? 68 : 48;
+    this.camera.fov = this.cameraMode === 'fps' ? this.getDesiredFpsFov(false) : this.mobileCameraMode ? 62 : 48;
     this.camera.updateProjectionMatrix();
     this.syncFirstPersonVisibility();
 
@@ -1038,7 +993,7 @@ export class ArkanEngine {
       this.cameraMode = 'third';
       this.camera.fov = 50;
     } else {
-      this.camera.fov = this.cameraMode === 'fps' ? 68 : 48;
+      this.camera.fov = this.cameraMode === 'fps' ? this.getDesiredFpsFov(false) : this.mobileCameraMode ? 62 : 48;
     }
     this.camera.updateProjectionMatrix();
     this.syncFirstPersonVisibility();
@@ -1843,14 +1798,7 @@ export class ArkanEngine {
       this.updateCamera(dt);
     }
 
-    if (this.cinemaPass) {
-      this.cinemaPass.uniforms.uChroma.value = Math.min(1.0, this.shakeIntensity * 8.5);
-    }
-    if (this.composer && !this.isSoftwareGl) {
-      this.composer.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
-    }
+    this.renderer.render(this.scene, this.camera);
     this.scheduleNextFrame();
   };
 
@@ -2091,8 +2039,14 @@ export class ArkanEngine {
       };
       animateFighterRig(f.rig, animParams);
       if (f.isPlayer && this.fpRig && this.cameraMode === 'fps') {
-        animateFirstPersonRig(this.fpRig, { ...animParams, fpsPitch: this.fpsPitch });
-        const desiredFov = f.isRunning && (f.state === 'run' || f.state === 'move') ? 72.5 : 68;
+        animateFirstPersonRig(this.fpRig, {
+          ...animParams,
+          fpsPitch: this.fpsPitch,
+          cameraAspect: this.camera.aspect,
+          isMobileView: this.mobileCameraMode,
+        });
+        const isFast = f.isRunning && (f.state === 'run' || f.state === 'move');
+        const desiredFov = this.getDesiredFpsFov(isFast);
         const nextFov = THREE.MathUtils.damp(this.camera.fov, desiredFov, 9, dt);
         if (Math.abs(nextFov - this.camera.fov) > 0.02) {
           this.camera.fov = nextFov;
@@ -4465,10 +4419,6 @@ export class ArkanEngine {
     (this.aimRingMesh.material as THREE.Material).dispose();
     this.shadowTexture.dispose();
     this.envTexture?.dispose();
-    this.bloomPass?.dispose();
-    this.cinemaPass?.dispose();
-    this.composer?.dispose();
-    this.msaaTarget?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);

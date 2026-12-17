@@ -485,16 +485,13 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     const court = new THREE.Mesh(
       trackGeo(new THREE.PlaneGeometry(23, 23)),
       trackMat(
-        new THREE.MeshPhysicalMaterial({
+        new THREE.MeshStandardMaterial({
           map: asphaltPBR.map,
           normalMap: asphaltPBR.normalMap,
-          normalScale: new THREE.Vector2(1.05, 1.05),
+          normalScale: new THREE.Vector2(0.85, 0.85),
           roughnessMap: asphaltPBR.roughnessMap,
-          roughness: 0.94,
+          roughness: 0.92,
           metalness: 0.05,
-          clearcoat: 0.14,
-          clearcoatRoughness: 0.42,
-          envMapIntensity: 0.55,
         }),
       ),
     );
@@ -669,7 +666,7 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
       group.add(drum);
     });
 
-    crowdSlots = generatePerimeterCrowd(12.8, 12.8, 2, 38, 0, 0.05, true);
+    crowdSlots = generatePerimeterCrowd(12.8, 12.8, 2, 24, 0, 0.05, true);
   } else if (arenaId === 'ring') {
     backgroundHex = 0x0d1018;
     fogColorHex = 0x0d1018;
@@ -694,14 +691,13 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     const matSurface = new THREE.Mesh(
       trackGeo(new THREE.BoxGeometry(18.2, 0.16, 18.2)),
       trackMat(
-        new THREE.MeshPhysicalMaterial({
+        new THREE.MeshStandardMaterial({
           map: ringPBR.map,
           normalMap: ringPBR.normalMap,
-          normalScale: new THREE.Vector2(0.85, 0.85),
+          normalScale: new THREE.Vector2(0.7, 0.7),
           roughnessMap: ringPBR.roughnessMap,
-          roughness: 0.84,
-          sheen: 0.32,
-          sheenRoughness: 0.82,
+          roughness: 0.86,
+          metalness: 0.02,
         }),
       ),
     );
@@ -887,7 +883,7 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
       group.add(northB, southB, westB, eastB);
     }
 
-    crowdSlots = generatePerimeterCrowd(12.2, 12.2, 3, 36, -0.275, 0.65, true, 1.65);
+    crowdSlots = generatePerimeterCrowd(12.2, 12.2, 2, 26, -0.275, 0.65, true, 1.65);
   } else if (arenaId === 'mall') {
     backgroundHex = 0xdbe7f3;
     fogColorHex = 0xdbe7f3;
@@ -903,16 +899,13 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     const floor = new THREE.Mesh(
       trackGeo(new THREE.PlaneGeometry(110, 110)),
       trackMat(
-        new THREE.MeshPhysicalMaterial({
+        new THREE.MeshStandardMaterial({
           map: mallPBR.map,
           normalMap: mallPBR.normalMap,
-          normalScale: new THREE.Vector2(0.55, 0.55),
+          normalScale: new THREE.Vector2(0.45, 0.45),
           roughnessMap: mallPBR.roughnessMap,
-          roughness: 0.44,
-          metalness: 0.04,
-          clearcoat: 0.28,
-          clearcoatRoughness: 0.32,
-          envMapIntensity: 0.48,
+          roughness: 0.46,
+          metalness: 0.06,
         }),
       ),
     );
@@ -1051,8 +1044,8 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
       }
     });
 
-    const groundCrowd = generatePerimeterCrowd(12.2, 12.2, 1, 38, 0, 0, false);
-    const upperCrowd = generatePerimeterCrowd(17.5, 16.2, 1, 36, 4.9, 0, true);
+    const groundCrowd = generatePerimeterCrowd(12.2, 12.2, 1, 26, 0, 0, false);
+    const upperCrowd = generatePerimeterCrowd(17.5, 16.2, 1, 24, 4.9, 0, true);
     crowdSlots = [...groundCrowd, ...upperCrowd];
   } else {
     backgroundHex = 0xf4a261;
@@ -1244,7 +1237,7 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
       });
     };
 
-    crowdSlots = generatePerimeterCrowd(12.6, 12.6, 2, 34, 0, 0.05, false);
+    crowdSlots = generatePerimeterCrowd(12.6, 12.6, 2, 22, 0, 0.05, false);
   }
 
   // --- 3D Sponsored Arena Ad Billboards (3 illuminated perimeter boards) ---

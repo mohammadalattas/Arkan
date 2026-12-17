@@ -375,7 +375,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
           onPointerUp={handleJoyEnd}
           onPointerCancel={handleJoyEnd}
           aria-label="Movement joystick"
-          className={`relative w-[108px] h-[108px] sm:w-[126px] sm:h-[126px] rounded-full border-2 flex items-center justify-center touch-none transition-colors ${
+          className={`relative w-[96px] h-[96px] sm:w-[120px] sm:h-[120px] rounded-full border-2 flex items-center justify-center touch-none transition-colors ${
             joyActive
               ? 'bg-[#0E1117]/80 border-amber-400/75'
               : 'bg-[#0E1117]/65 border-white/22'
@@ -394,10 +394,10 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
             D
           </span>
 
-          <div className="w-12 h-12 sm:w-16 sm:h-16 rounded-full border border-white/10 pointer-events-none" />
+          <div className="w-11 h-11 sm:w-14 sm:h-14 rounded-full border border-white/10 pointer-events-none" />
 
           <div
-            className={`absolute w-[44px] h-[44px] sm:w-[52px] sm:h-[52px] rounded-full border-2 shadow-lg pointer-events-none flex items-center justify-center ${
+            className={`absolute w-[40px] h-[40px] sm:w-[50px] sm:h-[50px] rounded-full border-2 shadow-lg pointer-events-none flex items-center justify-center ${
               joyActive
                 ? 'bg-amber-500 border-amber-200 text-slate-950'
                 : 'bg-[#1D2432]/92 border-white/35 text-white'
@@ -484,7 +484,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
         {/* Radial Corner Hub: AIM Circle in Bottom-Right Corner surrounded by BLOCK · KICK · L PUNCH · R PUNCH */}
         <div
           ref={radialPadRef}
-          className="relative w-[166px] h-[166px] sm:w-[198px] sm:h-[198px] touch-none"
+          className="relative w-[148px] h-[148px] sm:w-[190px] sm:h-[190px] touch-none"
         >
           {/* Quarter-circle guide rail & live slide-to-attack beam */}
           <svg
@@ -523,7 +523,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
             onPointerCancel={handleBlockEnd}
             aria-label="Hold to block (Shift)"
             style={{ left: '18%', top: '80%' }}
-            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[50px] h-[50px] sm:w-[58px] sm:h-[58px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg ${
+            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[44px] h-[44px] sm:w-[54px] sm:h-[54px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg ${
               hoveredOption === 'block' || blockPressed || player?.isBlocking
                 ? 'bg-sky-400 border-white text-slate-950 scale-110'
                 : 'bg-sky-950/90 border-sky-400/70 text-sky-200 active:scale-95'
@@ -544,7 +544,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
             onPointerDown={fireAction('kick')}
             aria-label="Kick (F)"
             style={{ left: '26.3%', top: '49%' }}
-            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[50px] h-[50px] sm:w-[58px] sm:h-[58px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl ${
+            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[44px] h-[44px] sm:w-[54px] sm:h-[54px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl ${
               hoveredOption === 'kick'
                 ? 'bg-red-400 border-white text-slate-950 scale-110'
                 : 'bg-red-600/95 border-red-300/85 text-white active:scale-95 active:bg-red-400'
@@ -565,7 +565,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
             onPointerDown={fireAction('left_punch')}
             aria-label="Left hand punch (Q)"
             style={{ left: '49%', top: '26.3%' }}
-            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[50px] h-[50px] sm:w-[58px] sm:h-[58px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl ${
+            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[44px] h-[44px] sm:w-[54px] sm:h-[54px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl ${
               hoveredOption === 'left_punch'
                 ? 'bg-amber-200 border-white text-slate-950 scale-110'
                 : 'bg-amber-500/95 border-amber-200 text-slate-950 active:scale-95 active:bg-amber-300'
@@ -586,7 +586,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
             onPointerDown={fireAction('right_punch')}
             aria-label="Right hand punch (E)"
             style={{ left: '80%', top: '18%' }}
-            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[50px] h-[50px] sm:w-[58px] sm:h-[58px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl ${
+            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[44px] h-[44px] sm:w-[54px] sm:h-[54px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-xl ${
               hoveredOption === 'right_punch'
                 ? 'bg-amber-200 border-white text-slate-950 scale-110'
                 : 'bg-amber-500/95 border-amber-200 text-slate-950 active:scale-95 active:bg-amber-300'
@@ -608,14 +608,14 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
             onPointerCancel={handleAimCircleEnd}
             aria-label="Press to aim at nearest target and slide to an attack option"
             style={{ left: '80%', top: '80%' }}
-            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[62px] h-[62px] sm:w-[74px] sm:h-[74px] rounded-full border-2 transition-colors touch-none cursor-pointer flex items-center justify-center shadow-2xl ${
+            className={`absolute -translate-x-1/2 -translate-y-1/2 w-[56px] h-[56px] sm:w-[70px] sm:h-[70px] rounded-full border-2 transition-colors touch-none cursor-pointer flex items-center justify-center shadow-2xl ${
               aimActive
                 ? 'bg-sky-500/35 border-sky-300'
                 : 'bg-[#0E1117]/90 border-sky-400/75'
             }`}
           >
             <div
-              className={`w-[48px] h-[48px] sm:w-[56px] sm:h-[56px] rounded-full border-2 flex flex-col items-center justify-center pointer-events-none shadow-md ${
+              className={`w-[44px] h-[44px] sm:w-[54px] sm:h-[54px] rounded-full border-2 flex flex-col items-center justify-center pointer-events-none shadow-md ${
                 aimActive
                   ? 'bg-sky-400 border-white text-slate-950'
                   : 'bg-[#152033] border-sky-400/60 text-sky-200'

@@ -34,8 +34,8 @@ export interface FighterRig {
   contactShadow: THREE.Mesh;
   teamRing: THREE.Mesh;
   shieldAura: THREE.Mesh;
-  skinMaterial: THREE.MeshPhysicalMaterial;
-  pantsMaterial: THREE.MeshPhysicalMaterial;
+  skinMaterial: THREE.MeshStandardMaterial;
+  pantsMaterial: THREE.MeshStandardMaterial;
   dispose: () => void;
 }
 
@@ -66,8 +66,8 @@ export interface FirstPersonRig {
   leftLeg: FirstPersonLegParts;
   rightLeg: FirstPersonLegParts;
   shieldArc: THREE.Mesh;
-  skinMaterial: THREE.MeshPhysicalMaterial;
-  armMaterial: THREE.MeshPhysicalMaterial;
+  skinMaterial: THREE.MeshStandardMaterial;
+  armMaterial: THREE.MeshStandardMaterial;
   dispose: () => void;
 }
 
@@ -83,6 +83,8 @@ export interface FighterAnimParams {
   capturedPart: 'arm' | 'leg' | null;
   jumpY: number;
   fpsPitch?: number;
+  cameraAspect?: number;
+  isMobileView?: boolean;
 }
 
 interface HandJointHandles {
@@ -100,8 +102,8 @@ function createLatheProfile(profile: Array<[number, number]>, segments = 20): TH
 }
 
 function createSculptedTorsoGeometry(config: CharacterConfig): THREE.BufferGeometry {
-  const radialSegs = 36;
-  const heightSegs = 24;
+  const radialSegs = 22;
+  const heightSegs = 14;
   const height = 0.5;
   const positions: number[] = [];
   const uvs: number[] = [];
@@ -210,7 +212,7 @@ function createSculptedTorsoGeometry(config: CharacterConfig): THREE.BufferGeome
 
 function createSculptedHeadGeometry(config: CharacterConfig): THREE.BufferGeometry {
   // phiStart = -PI/2 ensures u = 0.5 maps cleanly to +Z front without horizontal mirroring
-  const geo = new THREE.SphereGeometry(0.118, 36, 28, -Math.PI / 2);
+  const geo = new THREE.SphereGeometry(0.118, 22, 16, -Math.PI / 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
 
   const jawSquareness =
@@ -306,7 +308,7 @@ function createSculptedHeadGeometry(config: CharacterConfig): THREE.BufferGeomet
  * and Kofi (jet-black/cream-white cuff) or clean bare hands/wrists for Kenji & Viktor.
  */
 function createSculptedPalmGeometry(scale: number, hasGloves: boolean): THREE.BufferGeometry {
-  const geo = new THREE.BoxGeometry(0.09 * scale, 0.114 * scale, 0.044 * scale, 14, 16, 8);
+  const geo = new THREE.BoxGeometry(0.09 * scale, 0.114 * scale, 0.044 * scale, 6, 8, 4);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const halfW = 0.045 * scale;
   const halfH = 0.057 * scale;
@@ -357,7 +359,7 @@ function createSculptedPalmGeometry(scale: number, hasGloves: boolean): THREE.Bu
 }
 
 function createSculptedPhalanxGeometry(radius: number, length: number): THREE.BufferGeometry {
-  const segs = 12;
+  const segs = 8;
   const profile: Array<[number, number]> = [
     [radius * 0.88, 0.003],
     [radius * 1.09, -length * 0.08], // proximal joint condyle swell
@@ -382,7 +384,7 @@ function createSculptedPhalanxGeometry(radius: number, length: number): THREE.Bu
 }
 
 function createCurvedNailGeometry(width: number, length: number): THREE.BufferGeometry {
-  const geo = new THREE.PlaneGeometry(width, length, 6, 4);
+  const geo = new THREE.PlaneGeometry(width, length, 2, 2);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
@@ -400,7 +402,7 @@ function createCurvedNailGeometry(width: number, length: number): THREE.BufferGe
 }
 
 function createSculptedMmaGlovePadGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.BoxGeometry(0.106, 0.132, 0.064, 18, 20, 10);
+  const geo = new THREE.BoxGeometry(0.106, 0.132, 0.064, 8, 10, 6);
   const pos = geo.attributes.position as THREE.BufferAttribute;
   const hw = 0.053;
   const hh = 0.066;
@@ -487,7 +489,6 @@ function buildHandOrGlove(
     trackGeo(createSculptedPalmGeometry(fistScale, config.hasGloves)),
     config.hasGloves ? innerSkinMat : skinMat,
   );
-  palmMesh.castShadow = true;
   g.add(palmMesh);
 
   if (config.hasGloves) {
@@ -501,7 +502,7 @@ function buildHandOrGlove(
               [0.051, 0.024],
               [0.048, 0.058],
             ],
-            22,
+            16,
           ),
         ),
         wrapMat,
@@ -520,18 +521,17 @@ function buildHandOrGlove(
           [0.055, 0.012],
           [0.049, 0.022],
         ],
-        highDetail ? 26 : 16,
+        highDetail ? 16 : 12,
       ),
     );
     const strap = new THREE.Mesh(cuffGeo, gloveCuffMat);
     strap.scale.set(1.06, 1.0, 0.84);
-    strap.castShadow = true;
     g.add(strap);
 
     if (highDetail) {
       // Contoured wrap-around leather Velcro strap belt + beveled strap tongue + brushed steel D-ring
       const strapBelt = new THREE.Mesh(
-        trackGeo(new THREE.CylinderGeometry(0.0585, 0.0585, 0.044, 24, 1, false, -Math.PI * 0.42, Math.PI * 1.48)),
+        trackGeo(new THREE.CylinderGeometry(0.0585, 0.0585, 0.044, 16, 1, false, -Math.PI * 0.42, Math.PI * 1.48)),
         gloveCuffMat,
       );
       strapBelt.position.set(0, -0.022, 0.002);
@@ -540,7 +540,7 @@ function buildHandOrGlove(
       g.add(strapBelt);
 
       const strapTongue = new THREE.Mesh(
-        trackGeo(new THREE.CylinderGeometry(0.0595, 0.0595, 0.038, 16, 1, false, -0.45, 0.9)),
+        trackGeo(new THREE.CylinderGeometry(0.0595, 0.0595, 0.038, 12, 1, false, -0.45, 0.9)),
         gloveTrimMat,
       );
       strapTongue.position.set(0, -0.022, 0.004);
@@ -549,7 +549,7 @@ function buildHandOrGlove(
 
       if (buckleMetalMat) {
         const dRing = new THREE.Mesh(
-          trackGeo(new THREE.TorusGeometry(0.015, 0.0034, 8, 16)),
+          trackGeo(new THREE.TorusGeometry(0.015, 0.0034, 6, 12)),
           buckleMetalMat,
         );
         dRing.position.set(-side * 0.056, -0.022, 0.022);
@@ -560,7 +560,6 @@ function buildHandOrGlove(
 
     // Sculpted contoured dorsal leather foam cushion + curved striking knuckle dome
     const padMain = new THREE.Mesh(trackGeo(createSculptedMmaGlovePadGeometry()), gloveMat);
-    padMain.castShadow = true;
     g.add(padMain);
 
     // Inner leather side gusset trim bridging palm cutaway & dorsal shield
@@ -677,12 +676,11 @@ function buildHandOrGlove(
     // Bare sculpted martial artist hand/fist (Kenji & Viktor) — natural wrist, oblique knuckles & anatomical digits
     if (wrapMat) {
       const wristWrap = new THREE.Mesh(
-        trackGeo(new THREE.CylinderGeometry(0.045 * fistScale, 0.048 * fistScale, 0.074, highDetail ? 22 : 14)),
+        trackGeo(new THREE.CylinderGeometry(0.045 * fistScale, 0.048 * fistScale, 0.074, highDetail ? 14 : 10)),
         wrapMat,
       );
       wristWrap.position.y = 0.004;
       wristWrap.scale.set(1.06, 1.0, 0.78);
-      wristWrap.castShadow = true;
       g.add(wristWrap);
     } else {
       const bareWrist = new THREE.Mesh(
@@ -693,19 +691,18 @@ function buildHandOrGlove(
               [0.043 * fistScale, 0.005],
               [0.046 * fistScale, 0.032],
             ],
-            highDetail ? 20 : 12,
+            highDetail ? 14 : 10,
           ),
         ),
         skinMat,
       );
       bareWrist.scale.set(1.08, 1.0, 0.75);
-      bareWrist.castShadow = true;
       g.add(bareWrist);
     }
 
     // Subtle palmar heel / thenar musculature contrast on inner surface
     const palmHeel = new THREE.Mesh(
-      trackGeo(new THREE.SphereGeometry(0.04 * fistScale, highDetail ? 16 : 10, highDetail ? 12 : 8)),
+      trackGeo(new THREE.SphereGeometry(0.04 * fistScale, highDetail ? 10 : 8, highDetail ? 8 : 6)),
       innerSkinMat,
     );
     palmHeel.scale.set(0.95, 1.08, 0.42);
@@ -844,28 +841,26 @@ function buildSculptedBareFoot(
 
   // Heel / calcaneus
   const heel = new THREE.Mesh(
-    trackGeo(new THREE.SphereGeometry(0.042, highDetail ? 16 : 10, highDetail ? 14 : 10)),
+    trackGeo(new THREE.SphereGeometry(0.042, highDetail ? 12 : 8, highDetail ? 10 : 8)),
     skinMat,
   );
   heel.scale.set(0.92, 0.82, 1.15);
   heel.position.set(0, 0.008, -0.042);
-  heel.castShadow = true;
   foot.add(heel);
 
   // Midfoot dorsal arch + bridge
   const bridge = new THREE.Mesh(
-    trackGeo(new THREE.CapsuleGeometry(0.04, 0.115, highDetail ? 10 : 6, highDetail ? 16 : 10)),
+    trackGeo(new THREE.CapsuleGeometry(0.04, 0.115, highDetail ? 6 : 4, highDetail ? 10 : 8)),
     skinMat,
   );
   bridge.rotation.x = Math.PI / 2 - 0.12;
   bridge.scale.set(1.12, 1.0, 0.62);
   bridge.position.set(0, -0.002, 0.028);
-  bridge.castShadow = true;
   foot.add(bridge);
 
   // Forefoot metatarsal ball pad
   const ball = new THREE.Mesh(
-    trackGeo(new THREE.SphereGeometry(0.044, highDetail ? 16 : 10, 12)),
+    trackGeo(new THREE.SphereGeometry(0.044, highDetail ? 12 : 8, 8)),
     skinMat,
   );
   ball.scale.set(1.14, 0.56, 0.92);
@@ -938,7 +933,7 @@ export function createFighterRig(
   extraTextures.push(torsoAlbedo, faceAlbedo);
 
   const faceSkinMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: faceAlbedo,
       normalMap: skinMaps.normalMap,
@@ -947,30 +942,24 @@ export function createFighterRig(
       roughness: 0.8,
       metalness: 0.0,
       envMapIntensity: 0.24,
-      sheen: 0.1,
-      sheenRoughness: 0.9,
-      sheenColor: new THREE.Color(config.skinColor).lerp(new THREE.Color(0xff9977), 0.24),
     }),
   );
 
   const skinMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: skinMaps.map,
       normalMap: skinMaps.normalMap,
-      normalScale: new THREE.Vector2(0.48, 0.48),
+      normalScale: new THREE.Vector2(0.45, 0.45),
       roughnessMap: skinMaps.roughnessMap,
       roughness: 0.82,
       metalness: 0.0,
       envMapIntensity: 0.22,
-      sheen: 0.1,
-      sheenRoughness: 0.9,
-      sheenColor: new THREE.Color(config.skinColor).lerp(new THREE.Color(0xff9977), 0.24),
     }),
   );
 
   const torsoSkinMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: torsoAlbedo,
       normalMap: skinMaps.normalMap,
@@ -979,24 +968,18 @@ export function createFighterRig(
       roughness: 0.8,
       metalness: 0.0,
       envMapIntensity: 0.24,
-      sheen: 0.1,
-      sheenRoughness: 0.9,
-      sheenColor: new THREE.Color(config.skinColor).lerp(new THREE.Color(0xff9977), 0.24),
     }),
   );
 
   const pantsMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: pantsMaps.map,
       normalMap: pantsMaps.normalMap,
-      normalScale: new THREE.Vector2(0.62, 0.62),
+      normalScale: new THREE.Vector2(0.6, 0.6),
       roughnessMap: pantsMaps.roughnessMap,
       roughness: 0.88,
       metalness: 0.0,
-      sheen: 0.46,
-      sheenRoughness: 0.82,
-      sheenColor: new THREE.Color(config.pantsColor).lerp(new THREE.Color(0xffffff), 0.22),
     }),
   );
 
@@ -1011,39 +994,34 @@ export function createFighterRig(
   );
 
   const hairMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: config.hairColor,
-      roughness: 0.56,
+      roughness: 0.62,
       metalness: 0.04,
-      sheen: 0.42,
-      sheenRoughness: 0.44,
-      sheenColor: new THREE.Color(config.hairColor).lerp(new THREE.Color(0xffffff), 0.25),
     }),
   );
 
   const beltMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: beltMaps.map,
       normalMap: beltMaps.normalMap,
-      normalScale: new THREE.Vector2(0.6, 0.6),
+      normalScale: new THREE.Vector2(0.55, 0.55),
       roughness: 0.84,
-      sheen: 0.28,
+      metalness: 0.0,
     }),
   );
 
   const gloveMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: gloveMaps.map,
       normalMap: gloveMaps.normalMap,
-      normalScale: new THREE.Vector2(0.75, 0.75),
+      normalScale: new THREE.Vector2(0.7, 0.7),
       roughnessMap: gloveMaps.roughnessMap,
-      roughness: 0.58,
+      roughness: 0.6,
       metalness: 0.02,
-      envMapIntensity: 0.38,
-      clearcoat: 0.06,
-      clearcoatRoughness: 0.58,
+      envMapIntensity: 0.32,
     }),
   );
 
@@ -1162,19 +1140,17 @@ export function createFighterRig(
   proceduralGroup.add(pelvis);
 
   const waistBand = new THREE.Mesh(
-    trackGeo(new THREE.TorusGeometry(0.182, 0.032, 12, 28)),
+    trackGeo(new THREE.TorusGeometry(0.182, 0.032, 8, 20)),
     config.hasBelt ? beltMat : pantsAccentMat,
   );
   waistBand.rotation.x = Math.PI / 2;
   waistBand.scale.set(1.04, 0.85, 1);
   waistBand.position.y = 0.975;
-  waistBand.castShadow = true;
   proceduralGroup.add(waistBand);
 
   if (config.hasBelt) {
     const knot = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.088, 0.072, 0.068)), beltMat);
     knot.position.set(0, 0.968, 0.168);
-    knot.castShadow = true;
     proceduralGroup.add(knot);
 
     const isDiagonal = config.id === 'middle_eastern';
@@ -1185,13 +1161,11 @@ export function createFighterRig(
     const tailL = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.048, 0.34, 0.018)), beltMat);
     tailL.position.set(-tailOffsetX, tailY, 0.174);
     tailL.rotation.set(-0.1, 0.08, tailAngle);
-    tailL.castShadow = true;
     proceduralGroup.add(tailL);
 
     const tailR = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.048, 0.32, 0.018)), beltMat);
     tailR.position.set(tailOffsetX, tailY, 0.174);
     tailR.rotation.set(-0.08, -0.08, -tailAngle);
-    tailR.castShadow = true;
     proceduralGroup.add(tailR);
   } else {
     // Drawstring Kung Fu / Karate waistband + hanging ties (matches Kenji orange & Viktor crimson pants)
@@ -1263,17 +1237,16 @@ export function createFighterRig(
   if (config.hairStyle === 'full') {
     // Kenji: Straight dark layered hair + angled forehead bangs & sideburns
     const hairCap = new THREE.Mesh(
-      trackGeo(new THREE.SphereGeometry(0.119, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.6)),
+      trackGeo(new THREE.SphereGeometry(0.119, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.6)),
       hairMat,
     );
     hairCap.position.set(0, 0.138, -0.008);
     hairCap.scale.set(0.92, 1.06, 1.05);
-    hairCap.castShadow = true;
     headGroup.add(hairCap);
 
     for (let b = -2; b <= 2; b++) {
       const lock = new THREE.Mesh(
-        trackGeo(new THREE.ConeGeometry(0.022, 0.056, 6)),
+        trackGeo(new THREE.ConeGeometry(0.022, 0.056, 5)),
         hairMat,
       );
       lock.position.set(b * 0.026, 0.19, 0.098 - Math.abs(b) * 0.01);
@@ -1292,22 +1265,20 @@ export function createFighterRig(
   } else if (config.hairStyle === 'fade') {
     // Kofi: Tight cropped clean dark fade hairline closely hugging skull
     const hairTop = new THREE.Mesh(
-      trackGeo(new THREE.SphereGeometry(0.114, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.44)),
+      trackGeo(new THREE.SphereGeometry(0.114, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.44)),
       hairMat,
     );
     hairTop.position.set(0, 0.146, -0.004);
     hairTop.scale.set(0.88, 1.0, 1.0);
-    hairTop.castShadow = true;
     headGroup.add(hairTop);
   } else if (config.hairStyle === 'short_blonde') {
     // Viktor: Textured sandy-blonde short crop
     const hairTop = new THREE.Mesh(
-      trackGeo(new THREE.SphereGeometry(0.119, 24, 14, 0, Math.PI * 2, 0, Math.PI * 0.5)),
+      trackGeo(new THREE.SphereGeometry(0.119, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.5)),
       hairMat,
     );
     hairTop.position.set(0, 0.144, -0.006);
     hairTop.scale.set(0.92, 1.04, 1.04);
-    hairTop.castShadow = true;
     headGroup.add(hairTop);
   } else if (config.hairStyle === 'bald_beard') {
     // Tariq: Clean bald dome + sculpted full dark jaw beard, chin goatee & mustache
@@ -1585,34 +1556,28 @@ export function createFirstPersonRig(
   extraTextures.push(crestTex);
 
   const skinMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: skinMaps.map,
       normalMap: skinMaps.normalMap,
-      normalScale: new THREE.Vector2(0.68, 0.68),
+      normalScale: new THREE.Vector2(0.58, 0.58),
       roughnessMap: skinMaps.roughnessMap,
       roughness: 0.82,
       metalness: 0.0,
       envMapIntensity: 0.22,
-      sheen: 0.1,
-      sheenRoughness: 0.9,
-      sheenColor: new THREE.Color(skinColorHex).lerp(new THREE.Color(0xff9977), 0.22),
     }),
   );
 
   const palmSkinMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: palmMaps.map,
       normalMap: palmMaps.normalMap,
-      normalScale: new THREE.Vector2(0.58, 0.58),
+      normalScale: new THREE.Vector2(0.5, 0.5),
       roughnessMap: palmMaps.roughnessMap,
       roughness: 0.84,
       metalness: 0.0,
       envMapIntensity: 0.2,
-      sheen: 0.08,
-      sheenRoughness: 0.92,
-      sheenColor: new THREE.Color(palmColorHex).lerp(new THREE.Color(0xffb59b), 0.18),
     }),
   );
 
@@ -1620,72 +1585,65 @@ export function createFirstPersonRig(
   const footMat = skinMat;
 
   const nailMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: new THREE.Color(palmColorHex).lerp(new THREE.Color(0xead0c3), 0.48),
-      roughness: 0.44,
+      roughness: 0.46,
       metalness: 0.0,
-      envMapIntensity: 0.3,
-      clearcoat: 0.12,
-      clearcoatRoughness: 0.4,
+      envMapIntensity: 0.25,
     }),
   );
 
   const gloveMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: gloveMaps.map,
       normalMap: gloveMaps.normalMap,
-      normalScale: new THREE.Vector2(0.85, 0.85),
+      normalScale: new THREE.Vector2(0.75, 0.75),
       roughnessMap: gloveMaps.roughnessMap,
-      roughness: 0.72,
+      roughness: 0.7,
       metalness: 0.02,
       envMapIntensity: 0.28,
-      clearcoat: 0.02,
-      clearcoatRoughness: 0.75,
     }),
   );
 
   const gloveCuffMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: cuffColorHex,
       normalMap: gloveMaps.normalMap,
-      normalScale: new THREE.Vector2(0.65, 0.65),
+      normalScale: new THREE.Vector2(0.55, 0.55),
       roughnessMap: gloveMaps.roughnessMap,
       roughness: 0.76,
       metalness: 0.02,
-      envMapIntensity: 0.26,
-      clearcoat: 0.0,
+      envMapIntensity: 0.25,
     }),
   );
 
   const wrapMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: wrapMaps.map,
       normalMap: wrapMaps.normalMap,
-      normalScale: new THREE.Vector2(0.7, 0.7),
+      normalScale: new THREE.Vector2(0.6, 0.6),
       roughnessMap: wrapMaps.roughnessMap,
       roughness: 0.88,
       metalness: 0.0,
-      sheen: 0.38,
     }),
   );
 
   const buckleMetalMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0xcbd5e1,
-      roughness: 0.22,
-      metalness: 0.9,
+      roughness: 0.25,
+      metalness: 0.85,
     }),
   );
 
   const crestMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: crestTex,
-      roughness: 0.32,
+      roughness: 0.36,
       metalness: 0.15,
-      clearcoat: 0.45,
     }),
   );
 
@@ -1694,22 +1652,20 @@ export function createFirstPersonRig(
       color: config.id === 'african' ? 0x767066 : 0x26221e,
       normalMap: gloveMaps.normalMap,
       normalScale: new THREE.Vector2(0.45, 0.45),
-      roughness: 0.55,
+      roughness: 0.58,
       metalness: 0.04,
     }),
   );
 
   const pantsMat = trackMat(
-    new THREE.MeshPhysicalMaterial({
+    new THREE.MeshStandardMaterial({
       color: 0xffffff,
       map: pantsMaps.map,
       normalMap: pantsMaps.normalMap,
-      normalScale: new THREE.Vector2(0.68, 0.68),
+      normalScale: new THREE.Vector2(0.6, 0.6),
       roughnessMap: pantsMaps.roughnessMap,
       roughness: 0.86,
-      sheen: 0.48,
-      sheenRoughness: 0.82,
-      sheenColor: new THREE.Color(pantsColorHex).lerp(new THREE.Color(0xffffff), 0.24),
+      metalness: 0.0,
     }),
   );
 
@@ -1735,7 +1691,7 @@ export function createFirstPersonRig(
         [0.079, -0.02],
         [0.072, 0.05],
       ],
-      22,
+      14,
     ),
   );
 
@@ -1748,7 +1704,7 @@ export function createFirstPersonRig(
         [0.069, -0.02],
         [0.06, 0.04],
       ],
-      24,
+      16,
     ),
   );
 
@@ -1759,7 +1715,7 @@ export function createFirstPersonRig(
     const shoulderPivot = new THREE.Group();
     armRoot.add(shoulderPivot);
 
-    const deltoid = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.088, 18, 16)), armMat);
+    const deltoid = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.088, 12, 10)), armMat);
     deltoid.scale.set(1.0, 1.12, 0.96);
     shoulderPivot.add(deltoid);
 
@@ -1773,7 +1729,7 @@ export function createFirstPersonRig(
     elbowPivot.position.set(0, 0, -0.29);
     shoulderPivot.add(elbowPivot);
 
-    const elbowCap = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.059, 16, 12)), armMat);
+    const elbowCap = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.059, 12, 10)), armMat);
     elbowCap.scale.set(0.95, 1.02, 1.05);
     elbowPivot.add(elbowCap);
 
@@ -1784,7 +1740,7 @@ export function createFirstPersonRig(
 
     // Forearm brachioradialis muscle ridge + ulnar wrist bump for realistic close-up anatomy
     const radialRidge = new THREE.Mesh(
-      trackGeo(new THREE.CapsuleGeometry(0.023, 0.145, 6, 12)),
+      trackGeo(new THREE.CapsuleGeometry(0.023, 0.145, 4, 8)),
       armMat,
     );
     radialRidge.rotation.x = Math.PI / 2;
@@ -1840,7 +1796,7 @@ export function createFirstPersonRig(
         [0.132, -0.12],
         [0.128, 0.04],
       ],
-      20,
+      14,
     ),
   );
   const fpShinPantsGeo = trackGeo(
@@ -1851,7 +1807,7 @@ export function createFirstPersonRig(
         [0.102, -0.1],
         [0.092, 0.0],
       ],
-      20,
+      14,
     ),
   );
   const fpCalfSkinGeo = trackGeo(
@@ -1862,7 +1818,7 @@ export function createFirstPersonRig(
         [0.068, -0.22],
         [0.066, -0.12],
       ],
-      18,
+      12,
     ),
   );
 
@@ -1993,8 +1949,28 @@ function setHandCurl(arm: FirstPersonArmParts, handChirality: -1 | 1, curlAmt: n
  * + realistic downward pitch leg reveal when glancing at your own feet & stance!
  */
 export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams): void {
-  const { state, style, stateTime, stateDuration, time, moveSpeed, hitFlash, aimHead, fpsPitch = -0.05 } = p;
+  const {
+    state,
+    style,
+    stateTime,
+    stateDuration,
+    time,
+    moveSpeed,
+    hitFlash,
+    aimHead,
+    fpsPitch = -0.05,
+    cameraAspect = 1.6,
+    isMobileView = false,
+  } = p;
+  const isNarrow = cameraAspect < 1.05;
+  const isCompact = Boolean(isMobileView) || isNarrow;
+  const armScale = isNarrow ? 0.66 : isCompact ? 0.76 : 0.90;
   const aimShiftY = aimHead ? 0.055 : -0.045;
+
+  fp.leftArm.root.scale.setScalar(armScale);
+  fp.rightArm.root.scale.setScalar(armScale);
+  fp.leftLeg.root.scale.setScalar(armScale);
+  fp.rightLeg.root.scale.setScalar(armScale);
 
   if (hitFlash > 0) {
     const flashHex = state === 'block' ? 0x38bdf8 : 0xff3b2f;
@@ -2024,7 +2000,7 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
   const isRunning = state === 'run';
   const isMoving = isRunning || moveSpeed > 0.25;
   const bobFreq = isRunning ? 12.6 : isMoving ? 8.2 : 3.4;
-  const bobAmp = isRunning ? 0.028 : isMoving ? 0.015 : 0.007;
+  const bobAmp = (isRunning ? 0.026 : isMoving ? 0.014 : 0.006) * (isCompact ? 0.75 : 1);
   const bobX = Math.cos(time * bobFreq * 0.5) * bobAmp;
   const bobY = Math.abs(Math.sin(time * bobFreq)) * bobAmp;
 
@@ -2056,11 +2032,11 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
 
   if (style === 1) {
     // Muay Thai: high Nak Muay square guard protecting temples/cheekbones, rhythmic bounce
-    const bounce = Math.max(0, Math.sin(time * 5.6)) * 0.018;
+    const bounce = Math.max(0, Math.sin(time * 5.6)) * 0.016;
     lx = -0.22;
-    ly = -0.26 + bounce;
+    ly = -0.27 + bounce;
     lz = 0.12;
-    lShX = -0.18;
+    lShX = -0.2;
     lShY = -0.24;
     lShZ = -0.14;
     lElX = 1.12;
@@ -2068,9 +2044,9 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     lCurl = 0.72;
 
     rx = 0.22;
-    ry = -0.26 + bounce;
+    ry = -0.27 + bounce;
     rz = 0.13;
-    rShX = -0.18;
+    rShX = -0.2;
     rShY = 0.24;
     rShZ = 0.14;
     rElX = 1.12;
@@ -2079,9 +2055,9 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
   } else if (style === 2) {
     // Shaolin Kung Fu: extended lead open spear-palm bridge guard + supinated rear hip palm chamber
     lx = -0.21;
-    ly = -0.27;
+    ly = -0.28;
     lz = 0.18;
-    lShX = -0.14;
+    lShX = -0.16;
     lShY = -0.28;
     lShZ = -0.04;
     lElX = 0.52;
@@ -2100,8 +2076,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
   } else if (style === 3) {
     // Capoeira: flowing diagonal Ginga weave with relaxed semi-open hands
     const ginga = Math.sin(time * 4.5);
-    lx = -0.24 + ginga * 0.08;
-    ly = -0.29 + ginga * 0.035;
+    lx = -0.24 + ginga * 0.07;
+    ly = -0.3 + ginga * 0.03;
     lz = 0.12 + ginga * 0.06;
     lShX = -0.28 + ginga * 0.08;
     lShY = -0.22 + ginga * 0.14;
@@ -2110,8 +2086,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     lWrZ = 0.78 + ginga * 0.22;
     lCurl = 0.34;
 
-    rx = 0.24 + ginga * 0.08;
-    ry = -0.29 - ginga * 0.035;
+    rx = 0.24 + ginga * 0.07;
+    ry = -0.3 - ginga * 0.03;
     rz = 0.12 - ginga * 0.06;
     rShX = -0.28 - ginga * 0.08;
     rShY = 0.22 + ginga * 0.14;
@@ -2122,7 +2098,7 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
   } else {
     // Karate: crisp bladed lead fist + tight supinated Hikite hip-chambered fist
     lx = -0.22;
-    ly = -0.29;
+    ly = -0.3;
     lz = 0.15;
     lShX = -0.24;
     lShY = -0.24;
@@ -2161,6 +2137,18 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     rWrZ = -1.12;
   }
 
+  // Keep guard hands tucked cleanly in lower peripheral frame on mobile/portrait screens
+  if (isCompact) {
+    const guardSpread = isNarrow ? 0.72 : 1.08;
+    const guardDrop = isNarrow ? 0.068 : 0.052;
+    lx *= guardSpread;
+    rx *= guardSpread;
+    ly -= guardDrop;
+    ry -= guardDrop;
+    lz += 0.045;
+    rz += 0.045;
+  }
+
   const t = stateDuration > 0 ? Math.min(1, stateTime / stateDuration) : 0;
   const strikeCurve = Math.sin(Math.min(1, t * 1.25) * Math.PI);
 
@@ -2178,8 +2166,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     if (style === 1) {
       // Muay Thai Sok Ngat upward-inward slashing elbow straight across reticle center
       lx = THREE.MathUtils.lerp(lx, -0.04, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.13 + aimShiftY, strikeCurve);
-      lz = THREE.MathUtils.lerp(lz, -0.22, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.14 + aimShiftY, strikeCurve);
+      lz = THREE.MathUtils.lerp(lz, isCompact ? -0.16 : -0.22, strikeCurve);
       lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.22 : 0.06, strikeCurve);
       lShY = THREE.MathUtils.lerp(lShY, -0.52, strikeCurve);
       lShZ = THREE.MathUtils.lerp(lShZ, -0.96, strikeCurve);
@@ -2189,8 +2177,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     } else if (style === 2) {
       // Shaolin blazing open spear-palm thrust driving straight into crosshair center
       lx = THREE.MathUtils.lerp(lx, -0.04, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.1 + aimShiftY, strikeCurve);
-      lz = THREE.MathUtils.lerp(lz, -0.28, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.12 + aimShiftY, strikeCurve);
+      lz = THREE.MathUtils.lerp(lz, isCompact ? -0.2 : -0.28, strikeCurve);
       lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.08 : -0.05, strikeCurve);
       lShY = THREE.MathUtils.lerp(lShY, -0.09, strikeCurve);
       lElX = THREE.MathUtils.lerp(lElX, 0.05, strikeCurve);
@@ -2199,8 +2187,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     } else if (style === 3) {
       // Capoeira sweeping Ginga hook driving across target center
       lx = THREE.MathUtils.lerp(lx, -0.04, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.12 + aimShiftY, strikeCurve);
-      lz = THREE.MathUtils.lerp(lz, -0.24, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.13 + aimShiftY, strikeCurve);
+      lz = THREE.MathUtils.lerp(lz, isCompact ? -0.18 : -0.24, strikeCurve);
       lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.1 : -0.04, strikeCurve);
       lShY = THREE.MathUtils.lerp(lShY, -0.46, strikeCurve);
       lShZ = THREE.MathUtils.lerp(lShZ, -0.78, strikeCurve);
@@ -2210,8 +2198,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     } else {
       // Karate Kizami-Zuki corkscrew snap punch driving forward into center reticle
       lx = THREE.MathUtils.lerp(lx, -0.04, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.09 + aimShiftY, strikeCurve);
-      lz = THREE.MathUtils.lerp(lz, -0.3, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.11 + aimShiftY, strikeCurve);
+      lz = THREE.MathUtils.lerp(lz, isCompact ? -0.22 : -0.3, strikeCurve);
       lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.09 : -0.05, strikeCurve);
       lShY = THREE.MathUtils.lerp(lShY, -0.08, strikeCurve);
       lElX = THREE.MathUtils.lerp(lElX, 0.04, strikeCurve);
@@ -2223,8 +2211,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     if (style === 1) {
       // Muay Thai Sok Tat horizontal cross-elbow slashing straight across target center
       rx = THREE.MathUtils.lerp(rx, 0.04, strikeCurve);
-      ry = THREE.MathUtils.lerp(ry, -0.13 + aimShiftY, strikeCurve);
-      rz = THREE.MathUtils.lerp(rz, -0.22, strikeCurve);
+      ry = THREE.MathUtils.lerp(ry, -0.14 + aimShiftY, strikeCurve);
+      rz = THREE.MathUtils.lerp(rz, isCompact ? -0.16 : -0.22, strikeCurve);
       rShX = THREE.MathUtils.lerp(rShX, aimHead ? 0.22 : 0.06, strikeCurve);
       rShY = THREE.MathUtils.lerp(rShY, 0.52, strikeCurve);
       rShZ = THREE.MathUtils.lerp(rShZ, 0.96, strikeCurve);
@@ -2234,8 +2222,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     } else if (style === 2) {
       // Shaolin chain-palm chop driving directly into center reticle
       rx = THREE.MathUtils.lerp(rx, 0.04, strikeCurve);
-      ry = THREE.MathUtils.lerp(ry, -0.1 + aimShiftY, strikeCurve);
-      rz = THREE.MathUtils.lerp(rz, -0.28, strikeCurve);
+      ry = THREE.MathUtils.lerp(ry, -0.12 + aimShiftY, strikeCurve);
+      rz = THREE.MathUtils.lerp(rz, isCompact ? -0.2 : -0.28, strikeCurve);
       rShX = THREE.MathUtils.lerp(rShX, aimHead ? 0.08 : -0.05, strikeCurve);
       rShY = THREE.MathUtils.lerp(rShY, 0.1, strikeCurve);
       rElX = THREE.MathUtils.lerp(rElX, 0.06, strikeCurve);
@@ -2246,8 +2234,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     } else if (style === 4) {
       // Karate explosive Gyaku-Zuki corkscrew straight to reticle + sharp left Hikite recoil
       rx = THREE.MathUtils.lerp(rx, 0.04, strikeCurve);
-      ry = THREE.MathUtils.lerp(ry, -0.09 + aimShiftY, strikeCurve);
-      rz = THREE.MathUtils.lerp(rz, -0.3, strikeCurve);
+      ry = THREE.MathUtils.lerp(ry, -0.11 + aimShiftY, strikeCurve);
+      rz = THREE.MathUtils.lerp(rz, isCompact ? -0.22 : -0.3, strikeCurve);
       rShX = THREE.MathUtils.lerp(rShX, aimHead ? 0.09 : -0.05, strikeCurve);
       rShY = THREE.MathUtils.lerp(rShY, 0.08, strikeCurve);
       rElX = THREE.MathUtils.lerp(rElX, 0.04, strikeCurve);
@@ -2255,7 +2243,7 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
       rCurl = 1.0;
 
       lx = THREE.MathUtils.lerp(lx, -0.27, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.37, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.39, strikeCurve);
       lz = THREE.MathUtils.lerp(lz, 0.28, strikeCurve);
       lShX = THREE.MathUtils.lerp(lShX, -0.3, strikeCurve);
       lElX = THREE.MathUtils.lerp(lElX, 0.84, strikeCurve);
@@ -2263,8 +2251,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     } else {
       // Capoeira rising corkscrew Galopante open-palm slap driving onto target center
       rx = THREE.MathUtils.lerp(rx, 0.04, strikeCurve);
-      ry = THREE.MathUtils.lerp(ry, -0.11 + aimShiftY, strikeCurve);
-      rz = THREE.MathUtils.lerp(rz, -0.24, strikeCurve);
+      ry = THREE.MathUtils.lerp(ry, -0.12 + aimShiftY, strikeCurve);
+      rz = THREE.MathUtils.lerp(rz, isCompact ? -0.18 : -0.24, strikeCurve);
       rShX = THREE.MathUtils.lerp(rShX, aimHead ? 0.14 : 0.02, strikeCurve);
       rShY = THREE.MathUtils.lerp(rShY, 0.44, strikeCurve);
       rShZ = THREE.MathUtils.lerp(rShZ, 0.72, strikeCurve);
@@ -2276,7 +2264,7 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
   } else if (state === 'attack_kick') {
     const kickCurve = Math.sin(t * Math.PI);
     const kickPitch = aimHead ? 1.56 : 1.38;
-    const kickHeight = aimHead ? -0.06 : -0.16;
+    const kickHeight = (aimHead ? -0.06 : -0.16) - (isCompact ? 0.06 : 0);
     fp.rightLeg.root.visible = true;
     if (style === 1) {
       // Muay Thai horizontal shin roundhouse whip extending forward onto target
@@ -2344,32 +2332,32 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     ly -= 0.06 * kickCurve;
     ry -= 0.06 * kickCurve;
   } else if (state === 'block') {
-    // High tight peekaboo/shell cover blocking head & jaw
-    lx = -0.16;
-    ly = -0.22;
-    lz = 0.08;
-    lShX = -0.1;
-    lShY = -0.35;
-    lShZ = -0.28;
-    lElX = 1.28;
+    // High tight peekaboo/shell cover blocking head & jaw while keeping center clear on mobile
+    lx = isCompact ? -0.2 : -0.17;
+    ly = isCompact ? -0.28 : -0.23;
+    lz = isCompact ? 0.12 : 0.08;
+    lShX = -0.12;
+    lShY = -0.32;
+    lShZ = -0.26;
+    lElX = 1.24;
     lWrZ = 1.05;
     lCurl = 0.94;
 
-    rx = 0.16;
-    ry = -0.22;
-    rz = 0.08;
-    rShX = -0.1;
-    rShY = 0.35;
-    rShZ = 0.28;
-    rElX = 1.28;
+    rx = isCompact ? 0.2 : 0.17;
+    ry = isCompact ? -0.28 : -0.23;
+    rz = isCompact ? 0.12 : 0.08;
+    rShX = -0.12;
+    rShY = 0.32;
+    rShZ = 0.26;
+    rElX = 1.24;
     rWrZ = -1.05;
     rCurl = 0.94;
   } else if (state === 'capturing') {
     const tense = Math.sin(time * 24) * 0.01;
     const isLegGrab = p.capturedPart === 'leg';
     lx = -0.17 + tense;
-    ly = isLegGrab ? -0.3 : -0.22;
-    lz = 0.02;
+    ly = (isLegGrab ? -0.3 : -0.22) - (isCompact ? 0.05 : 0);
+    lz = 0.04;
     lShX = isLegGrab ? -0.26 : -0.04;
     lShY = -0.28;
     lElX = 0.42;
@@ -2377,8 +2365,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     lCurl = 0.96;
 
     rx = 0.17 - tense;
-    ry = isLegGrab ? -0.3 : -0.22;
-    rz = 0.02;
+    ry = (isLegGrab ? -0.3 : -0.22) - (isCompact ? 0.05 : 0);
+    rz = 0.04;
     rShX = isLegGrab ? -0.26 : -0.04;
     rShY = 0.28;
     rElX = 0.42;
@@ -2387,8 +2375,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
   } else if (state === 'breaking') {
     const snap = Math.sin(t * Math.PI);
     lx = -0.18 - snap * 0.14;
-    ly = -0.22 + snap * 0.1;
-    lz = 0.04;
+    ly = -0.24 + snap * 0.1;
+    lz = 0.06;
     lShX = -0.08;
     lShY = -0.15 + snap * 0.35;
     lShZ = -0.65 * snap;
@@ -2397,8 +2385,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     lCurl = 1.0;
 
     rx = 0.18 + snap * 0.14;
-    ry = -0.22 - snap * 0.1;
-    rz = 0.04;
+    ry = -0.24 - snap * 0.1;
+    rz = 0.06;
     rShX = -0.08;
     rShY = 0.15 - snap * 0.35;
     rShZ = 0.65 * snap;
@@ -2408,23 +2396,23 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
   } else if (state === 'captured') {
     const shake = Math.sin(time * 28) * 0.026;
     lx = -0.2 + shake;
-    ly = -0.26;
-    lz = 0.08;
+    ly = isCompact ? -0.31 : -0.26;
+    lz = 0.1;
     lElX = 0.88;
     rx = 0.2 - shake;
-    ry = -0.26;
-    rz = 0.08;
+    ry = isCompact ? -0.31 : -0.26;
+    rz = 0.1;
     rElX = 0.88;
     lCurl = 0.9;
     rCurl = 0.9;
   } else if (state === 'jump_attack') {
     lx = -0.22;
-    ly = -0.22;
-    lz = 0.08;
+    ly = isCompact ? -0.28 : -0.22;
+    lz = 0.1;
     lElX = 1.05;
     rx = 0.22;
-    ry = -0.22;
-    rz = 0.08;
+    ry = isCompact ? -0.28 : -0.22;
+    rz = 0.1;
     rElX = 1.05;
     lCurl = 0.9;
     rCurl = 0.9;
@@ -2432,11 +2420,11 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     // Flying Thai knee or flying dive stomp clearly visible below view
     fp.rightLeg.root.visible = true;
     if (style === 1) {
-      fp.rightLeg.root.position.set(0.08, -0.24, -0.06);
+      fp.rightLeg.root.position.set(0.08, -0.26, -0.06);
       fp.rightLeg.hipPivot.rotation.set(1.38, 0, 0.08);
       fp.rightLeg.kneePivot.rotation.set(-1.35, 0, 0);
     } else {
-      fp.rightLeg.root.position.set(0.1, -0.3, -0.08);
+      fp.rightLeg.root.position.set(0.1, -0.32, -0.08);
       fp.rightLeg.hipPivot.rotation.set(1.22, 0, 0);
       fp.rightLeg.kneePivot.rotation.set(-0.22, 0, 0);
       fp.rightLeg.anklePivot.rotation.set(0.25, 0, 0);
@@ -2444,24 +2432,24 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
   } else if (state === 'downed') {
     // On the canvas mat looking upward: arms brace defensively and legs + bare feet extend visibly forward
     lx = -0.26;
-    ly = -0.32;
-    lz = 0.1;
+    ly = -0.34;
+    lz = 0.12;
     lElX = 0.85;
     rx = 0.26;
-    ry = -0.32;
-    rz = 0.1;
+    ry = -0.34;
+    rz = 0.12;
     rElX = 0.85;
     lCurl = 0.55;
     rCurl = 0.55;
 
     fp.leftLeg.root.visible = true;
     fp.rightLeg.root.visible = true;
-    fp.leftLeg.root.position.set(-0.15, -0.24, -0.22);
+    fp.leftLeg.root.position.set(-0.15, -0.26, -0.22);
     fp.leftLeg.hipPivot.rotation.set(1.42, 0.08, 0.06);
     fp.leftLeg.kneePivot.rotation.set(-0.22, 0, 0);
     fp.leftLeg.anklePivot.rotation.set(0.15, 0, 0);
 
-    fp.rightLeg.root.position.set(0.15, -0.24, -0.2);
+    fp.rightLeg.root.position.set(0.15, -0.26, -0.2);
     fp.rightLeg.hipPivot.rotation.set(1.38, -0.08, -0.06);
     fp.rightLeg.kneePivot.rotation.set(-0.26, 0, 0);
     fp.rightLeg.anklePivot.rotation.set(0.2, 0, 0);
