@@ -2586,18 +2586,26 @@ export class ArkanEngine {
       if (this.rightMouseJustPressed) {
         const target = this.findAimedEnemy(p);
         if (target) {
-          p.rotY = Math.atan2(target.x - p.x, target.z - p.z);
-          const dist = Math.hypot(target.x - p.x, target.z - p.z);
-          if (target.state === 'downed' && dist < 4.5) {
-            this.startJumpAttack(p, this.playerAimZone === 'head', target);
-            return;
-          }
-          if (dist > 1.72 && dist < 4.2) {
-            p.vx = Math.sin(p.rotY) * 6.0;
-            p.vz = Math.cos(p.rotY) * 6.0;
-            this.fpsRoll = -0.1;
-            this.startAttack(p, 'attack_kick', this.playerAimZone === 'head');
-            return;
+          const dx = target.x - p.x;
+          const dz = target.z - p.z;
+          const dist = Math.hypot(dx, dz);
+          const fwdX = Math.sin(p.rotY);
+          const fwdZ = Math.cos(p.rotY);
+          const dot = dist > 0.01 ? (dx * fwdX + dz * fwdZ) / dist : 1;
+          const allowTurn = !this.isFreeLook360Active() || dot >= 0.86;
+          if (allowTurn) {
+            p.rotY = Math.atan2(dx, dz);
+            if (target.state === 'downed' && dist < 4.5) {
+              this.startJumpAttack(p, this.playerAimZone === 'head', target);
+              return;
+            }
+            if (dist > 1.72 && dist < 4.2) {
+              p.vx = Math.sin(p.rotY) * 6.0;
+              p.vz = Math.cos(p.rotY) * 6.0;
+              this.fpsRoll = -0.1;
+              this.startAttack(p, 'attack_kick', this.playerAimZone === 'head');
+              return;
+            }
           }
         }
         const alternating =
@@ -2997,7 +3005,8 @@ export class ArkanEngine {
           const fwdX = Math.sin(f.rotY);
           const fwdZ = Math.cos(f.rotY);
           const dot = (dx * fwdX + dz * fwdZ) / dist;
-          if (dot >= 0.45) {
+          const minSnapDot = this.isFreeLook360Active() ? 0.9 : 0.62;
+          if (dot >= minSnapDot) {
             f.rotY = Math.atan2(dx, dz);
           }
         }
@@ -3045,8 +3054,14 @@ export class ArkanEngine {
     let tz = f.z + Math.cos(f.rotY) * maxLeap;
 
     if (target) {
-      const dist = Math.hypot(target.x - f.x, target.z - f.z);
-      if (dist <= maxLeap + 1.2) {
+      const dx = target.x - f.x;
+      const dz = target.z - f.z;
+      const dist = Math.hypot(dx, dz);
+      const fwdX = Math.sin(f.rotY);
+      const fwdZ = Math.cos(f.rotY);
+      const dot = dist > 0.01 ? (dx * fwdX + dz * fwdZ) / dist : 1;
+      const allowSteer = !f.isPlayer || Boolean(explicitTarget) || !this.isFreeLook360Active() || dot >= 0.72;
+      if (allowSteer && dist <= maxLeap + 1.2) {
         if (target.state === 'downed' && aimHead) {
           tx = target.x - Math.sin(target.rotY) * 0.7;
           tz = target.z - Math.cos(target.rotY) * 0.7;
@@ -4058,7 +4073,7 @@ export class ArkanEngine {
       return;
     }
 
-    // Mobile 3rd-Person 360° Over-the-Shoulder Chase Camera
+    // Mobile 3rd-Person 360° Centered Chase Camera (reticle dead-ahead along fighter forward axis)
     if (
       this.cameraMode === 'third' &&
       this.mobileCameraMode &&
@@ -4068,21 +4083,18 @@ export class ArkanEngine {
     ) {
       const fwdX = Math.sin(player.rotY);
       const fwdZ = Math.cos(player.rotY);
-      const rightX = -Math.cos(player.rotY);
-      const rightZ = Math.sin(player.rotY);
 
       const arenaCfg = getArenaConfig(this.config.arena);
       const camLimit = arenaCfg.radius + 1.3;
-      const camDist = 4.15;
-      const shoulderOffset = 0.52;
+      const camDist = 4.05;
       const camHeight = THREE.MathUtils.clamp(
-        2.05 + player.jumpY - Math.sin(this.fpsPitch) * 1.65,
-        0.85,
-        4.35,
+        2.28 + player.jumpY - Math.sin(this.fpsPitch) * 1.65,
+        0.95,
+        4.45,
       );
 
-      let targetCamX = player.x - fwdX * camDist + rightX * shoulderOffset;
-      let targetCamZ = player.z - fwdZ * camDist + rightZ * shoulderOffset;
+      let targetCamX = player.x - fwdX * camDist;
+      let targetCamZ = player.z - fwdZ * camDist;
       targetCamX = THREE.MathUtils.clamp(targetCamX, -camLimit, camLimit);
       targetCamZ = THREE.MathUtils.clamp(targetCamZ, -camLimit, camLimit);
 
@@ -4090,15 +4102,11 @@ export class ArkanEngine {
 
       const lookDist = 9.0;
       const lookY = THREE.MathUtils.clamp(
-        1.48 + player.jumpY + Math.sin(this.fpsPitch) * 5.8,
+        1.52 + player.jumpY + Math.sin(this.fpsPitch) * 5.8,
         0.15,
         5.2,
       );
-      _vec3B.set(
-        player.x + fwdX * lookDist + rightX * (shoulderOffset * 0.35),
-        lookY,
-        player.z + fwdZ * lookDist + rightZ * (shoulderOffset * 0.35),
-      );
+      _vec3B.set(player.x + fwdX * lookDist, lookY, player.z + fwdZ * lookDist);
 
       const camSmooth = 1 - Math.exp(-16 * dt);
       const lookSmooth = 1 - Math.exp(-20 * dt);

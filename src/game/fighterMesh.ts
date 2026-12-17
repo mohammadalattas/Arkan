@@ -2074,26 +2074,27 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     rWrZ = -Math.PI; // supinated palm-UP rear chamber
     rCurl = 0.45;
   } else if (style === 3) {
-    // Capoeira: flowing diagonal Ginga weave with relaxed semi-open hands
+    // Capoeira: flowing forward-back diagonal Ginga weave centered around the front reticle
     const ginga = Math.sin(time * 4.5);
-    lx = -0.24 + ginga * 0.07;
-    ly = -0.3 + ginga * 0.03;
-    lz = 0.12 + ginga * 0.06;
+    const gingaAbs = Math.abs(ginga);
+    lx = -0.23 - gingaAbs * 0.015;
+    ly = -0.3 + ginga * 0.028;
+    lz = 0.12 + ginga * 0.07;
     lShX = -0.28 + ginga * 0.08;
-    lShY = -0.22 + ginga * 0.14;
-    lShZ = -0.16 + ginga * 0.18;
+    lShY = -0.22;
+    lShZ = -0.16 + ginga * 0.08;
     lElX = 0.88;
-    lWrZ = 0.78 + ginga * 0.22;
+    lWrZ = 0.78 + ginga * 0.18;
     lCurl = 0.34;
 
-    rx = 0.24 + ginga * 0.07;
-    ry = -0.3 - ginga * 0.03;
-    rz = 0.12 - ginga * 0.06;
+    rx = 0.23 + gingaAbs * 0.015;
+    ry = -0.3 - ginga * 0.028;
+    rz = 0.12 - ginga * 0.07;
     rShX = -0.28 - ginga * 0.08;
-    rShY = 0.22 + ginga * 0.14;
-    rShZ = 0.16 + ginga * 0.18;
+    rShY = 0.22;
+    rShZ = 0.16 + ginga * 0.08;
     rElX = 0.88;
-    rWrZ = -0.78 + ginga * 0.22;
+    rWrZ = -0.78 + ginga * 0.18;
     rCurl = 0.34;
   } else {
     // Karate: crisp bladed lead fist + tight supinated Hikite hip-chambered fist
@@ -2164,44 +2165,46 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
 
   if (state === 'attack_left') {
     if (style === 1) {
-      // Muay Thai Sok Ngat upward-inward slashing elbow straight across reticle center
-      lx = THREE.MathUtils.lerp(lx, -0.04, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.14 + aimShiftY, strikeCurve);
-      lz = THREE.MathUtils.lerp(lz, isCompact ? -0.16 : -0.22, strikeCurve);
-      lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.22 : 0.06, strikeCurve);
-      lShY = THREE.MathUtils.lerp(lShY, -0.52, strikeCurve);
-      lShZ = THREE.MathUtils.lerp(lShZ, -0.96, strikeCurve);
-      lElX = THREE.MathUtils.lerp(lElX, 1.56, strikeCurve);
-      lWrZ = THREE.MathUtils.lerp(lWrZ, 1.45, strikeCurve);
+      // Muay Thai Sok Ngat/Sok Tat inward-slashing elbow centered directly across screen reticle
+      lx = THREE.MathUtils.lerp(lx, -0.09, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.11 + aimShiftY, strikeCurve);
+      lz = THREE.MathUtils.lerp(lz, isCompact ? -0.15 : -0.2, strikeCurve);
+      lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.18 : 0.04, strikeCurve);
+      lShY = THREE.MathUtils.lerp(lShY, 0.06, strikeCurve);
+      lShZ = THREE.MathUtils.lerp(lShZ, -1.18, strikeCurve);
+      lElX = THREE.MathUtils.lerp(lElX, 1.5, strikeCurve);
+      lWrZ = THREE.MathUtils.lerp(lWrZ, 1.38, strikeCurve);
       lCurl = 0.96;
     } else if (style === 2) {
-      // Shaolin blazing open spear-palm thrust driving straight into crosshair center
-      lx = THREE.MathUtils.lerp(lx, -0.04, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.12 + aimShiftY, strikeCurve);
+      // Shaolin blazing open spear-palm thrust converging onto dead-center crosshair
+      lx = THREE.MathUtils.lerp(lx, -0.08, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.1 + aimShiftY, strikeCurve);
       lz = THREE.MathUtils.lerp(lz, isCompact ? -0.2 : -0.28, strikeCurve);
-      lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.08 : -0.05, strikeCurve);
-      lShY = THREE.MathUtils.lerp(lShY, -0.09, strikeCurve);
+      lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.1 : -0.02, strikeCurve);
+      lShY = THREE.MathUtils.lerp(lShY, -0.15, strikeCurve);
+      lShZ = THREE.MathUtils.lerp(lShZ, -0.04, strikeCurve);
       lElX = THREE.MathUtils.lerp(lElX, 0.05, strikeCurve);
       lWrZ = THREE.MathUtils.lerp(lWrZ, 0.72, strikeCurve);
       lCurl = THREE.MathUtils.lerp(lCurl, 0.04, strikeCurve);
     } else if (style === 3) {
-      // Capoeira sweeping Ginga hook driving across target center
-      lx = THREE.MathUtils.lerp(lx, -0.04, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.13 + aimShiftY, strikeCurve);
-      lz = THREE.MathUtils.lerp(lz, isCompact ? -0.18 : -0.24, strikeCurve);
-      lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.1 : -0.04, strikeCurve);
-      lShY = THREE.MathUtils.lerp(lShY, -0.46, strikeCurve);
-      lShZ = THREE.MathUtils.lerp(lShZ, -0.78, strikeCurve);
-      lElX = THREE.MathUtils.lerp(lElX, 0.85, strikeCurve);
-      lWrZ = THREE.MathUtils.lerp(lWrZ, 0.15, strikeCurve);
+      // Capoeira sweeping Ginga hook driving right into target center
+      lx = THREE.MathUtils.lerp(lx, -0.1, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.11 + aimShiftY, strikeCurve);
+      lz = THREE.MathUtils.lerp(lz, isCompact ? -0.17 : -0.23, strikeCurve);
+      lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.12 : -0.02, strikeCurve);
+      lShY = THREE.MathUtils.lerp(lShY, 0.08, strikeCurve);
+      lShZ = THREE.MathUtils.lerp(lShZ, -1.04, strikeCurve);
+      lElX = THREE.MathUtils.lerp(lElX, 0.9, strikeCurve);
+      lWrZ = THREE.MathUtils.lerp(lWrZ, 0.2, strikeCurve);
       lCurl = 0.86;
     } else {
-      // Karate Kizami-Zuki corkscrew snap punch driving forward into center reticle
-      lx = THREE.MathUtils.lerp(lx, -0.04, strikeCurve);
-      ly = THREE.MathUtils.lerp(ly, -0.11 + aimShiftY, strikeCurve);
+      // Karate Kizami-Zuki corkscrew snap punch converging cleanly into center reticle
+      lx = THREE.MathUtils.lerp(lx, -0.08, strikeCurve);
+      ly = THREE.MathUtils.lerp(ly, -0.09 + aimShiftY, strikeCurve);
       lz = THREE.MathUtils.lerp(lz, isCompact ? -0.22 : -0.3, strikeCurve);
-      lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.09 : -0.05, strikeCurve);
-      lShY = THREE.MathUtils.lerp(lShY, -0.08, strikeCurve);
+      lShX = THREE.MathUtils.lerp(lShX, aimHead ? 0.11 : -0.02, strikeCurve);
+      lShY = THREE.MathUtils.lerp(lShY, -0.15, strikeCurve);
+      lShZ = THREE.MathUtils.lerp(lShZ, -0.04, strikeCurve);
       lElX = THREE.MathUtils.lerp(lElX, 0.04, strikeCurve);
       lWrZ = THREE.MathUtils.lerp(lWrZ, 0.0, strikeCurve);
       lCurl = 1.0;
@@ -2209,35 +2212,37 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     }
   } else if (state === 'attack_right') {
     if (style === 1) {
-      // Muay Thai Sok Tat horizontal cross-elbow slashing straight across target center
-      rx = THREE.MathUtils.lerp(rx, 0.04, strikeCurve);
-      ry = THREE.MathUtils.lerp(ry, -0.14 + aimShiftY, strikeCurve);
-      rz = THREE.MathUtils.lerp(rz, isCompact ? -0.16 : -0.22, strikeCurve);
-      rShX = THREE.MathUtils.lerp(rShX, aimHead ? 0.22 : 0.06, strikeCurve);
-      rShY = THREE.MathUtils.lerp(rShY, 0.52, strikeCurve);
-      rShZ = THREE.MathUtils.lerp(rShZ, 0.96, strikeCurve);
-      rElX = THREE.MathUtils.lerp(rElX, 1.56, strikeCurve);
-      rWrZ = THREE.MathUtils.lerp(rWrZ, -1.45, strikeCurve);
+      // Muay Thai Sok Tat horizontal cross-elbow centered straight across reticle
+      rx = THREE.MathUtils.lerp(rx, 0.09, strikeCurve);
+      ry = THREE.MathUtils.lerp(ry, -0.11 + aimShiftY, strikeCurve);
+      rz = THREE.MathUtils.lerp(rz, isCompact ? -0.15 : -0.2, strikeCurve);
+      rShX = THREE.MathUtils.lerp(rShX, aimHead ? 0.18 : 0.04, strikeCurve);
+      rShY = THREE.MathUtils.lerp(rShY, -0.06, strikeCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, 1.18, strikeCurve);
+      rElX = THREE.MathUtils.lerp(rElX, 1.5, strikeCurve);
+      rWrZ = THREE.MathUtils.lerp(rWrZ, -1.38, strikeCurve);
       rCurl = 0.96;
     } else if (style === 2) {
-      // Shaolin chain-palm chop driving directly into center reticle
-      rx = THREE.MathUtils.lerp(rx, 0.04, strikeCurve);
-      ry = THREE.MathUtils.lerp(ry, -0.12 + aimShiftY, strikeCurve);
+      // Shaolin chain-palm chop converging onto dead-center reticle
+      rx = THREE.MathUtils.lerp(rx, 0.08, strikeCurve);
+      ry = THREE.MathUtils.lerp(ry, -0.1 + aimShiftY, strikeCurve);
       rz = THREE.MathUtils.lerp(rz, isCompact ? -0.2 : -0.28, strikeCurve);
-      rShX = THREE.MathUtils.lerp(rShX, aimHead ? 0.08 : -0.05, strikeCurve);
-      rShY = THREE.MathUtils.lerp(rShY, 0.1, strikeCurve);
-      rElX = THREE.MathUtils.lerp(rElX, 0.06, strikeCurve);
+      rShX = THREE.MathUtils.lerp(rShX, aimHead ? 0.1 : -0.02, strikeCurve);
+      rShY = THREE.MathUtils.lerp(rShY, 0.15, strikeCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, 0.04, strikeCurve);
+      rElX = THREE.MathUtils.lerp(rElX, 0.05, strikeCurve);
       rWrZ = THREE.MathUtils.lerp(rWrZ, -0.58, strikeCurve);
       rCurl = THREE.MathUtils.lerp(rCurl, 0.08, strikeCurve);
       lz += 0.1 * strikeCurve;
       lWrZ = THREE.MathUtils.lerp(lWrZ, 1.85, strikeCurve);
     } else if (style === 4) {
-      // Karate explosive Gyaku-Zuki corkscrew straight to reticle + sharp left Hikite recoil
-      rx = THREE.MathUtils.lerp(rx, 0.04, strikeCurve);
-      ry = THREE.MathUtils.lerp(ry, -0.11 + aimShiftY, strikeCurve);
+      // Karate explosive Gyaku-Zuki corkscrew straight to center + crisp left Hikite recoil
+      rx = THREE.MathUtils.lerp(rx, 0.08, strikeCurve);
+      ry = THREE.MathUtils.lerp(ry, -0.09 + aimShiftY, strikeCurve);
       rz = THREE.MathUtils.lerp(rz, isCompact ? -0.22 : -0.3, strikeCurve);
-      rShX = THREE.MathUtils.lerp(rShX, aimHead ? 0.09 : -0.05, strikeCurve);
-      rShY = THREE.MathUtils.lerp(rShY, 0.08, strikeCurve);
+      rShX = THREE.MathUtils.lerp(rShX, aimHead ? 0.11 : -0.02, strikeCurve);
+      rShY = THREE.MathUtils.lerp(rShY, 0.15, strikeCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, 0.04, strikeCurve);
       rElX = THREE.MathUtils.lerp(rElX, 0.04, strikeCurve);
       rWrZ = THREE.MathUtils.lerp(rWrZ, 0.0, strikeCurve);
       rCurl = 1.0;
@@ -2249,15 +2254,15 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
       lElX = THREE.MathUtils.lerp(lElX, 0.84, strikeCurve);
       lWrZ = THREE.MathUtils.lerp(lWrZ, Math.PI, strikeCurve);
     } else {
-      // Capoeira rising corkscrew Galopante open-palm slap driving onto target center
-      rx = THREE.MathUtils.lerp(rx, 0.04, strikeCurve);
-      ry = THREE.MathUtils.lerp(ry, -0.12 + aimShiftY, strikeCurve);
-      rz = THREE.MathUtils.lerp(rz, isCompact ? -0.18 : -0.24, strikeCurve);
+      // Capoeira rising corkscrew Galopante open-palm slap landing on target center
+      rx = THREE.MathUtils.lerp(rx, 0.1, strikeCurve);
+      ry = THREE.MathUtils.lerp(ry, -0.1 + aimShiftY, strikeCurve);
+      rz = THREE.MathUtils.lerp(rz, isCompact ? -0.17 : -0.23, strikeCurve);
       rShX = THREE.MathUtils.lerp(rShX, aimHead ? 0.14 : 0.02, strikeCurve);
-      rShY = THREE.MathUtils.lerp(rShY, 0.44, strikeCurve);
-      rShZ = THREE.MathUtils.lerp(rShZ, 0.72, strikeCurve);
-      rElX = THREE.MathUtils.lerp(rElX, 0.42, strikeCurve);
-      rWrZ = THREE.MathUtils.lerp(rWrZ, -0.45, strikeCurve);
+      rShY = THREE.MathUtils.lerp(rShY, -0.08, strikeCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, 1.02, strikeCurve);
+      rElX = THREE.MathUtils.lerp(rElX, 0.62, strikeCurve);
+      rWrZ = THREE.MathUtils.lerp(rWrZ, -0.35, strikeCurve);
       rCurl = 0.18;
       lz += 0.08 * strikeCurve;
     }
@@ -2643,7 +2648,7 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
 
   const breath = Math.sin(time * 4.2) * 0.04;
 
-  // Authentic real-life martial arts stances (Left-lead Orthodox orientation)
+  // Authentic real-life martial arts stances squared cleanly forward toward center target
   if (style === 1) {
     // 1. MUAY THAI: Tall upright Nak Muay stance, high hands framing temples, rhythmic lead shin-check bounce
     const thaiBeat = Math.max(0, Math.sin(time * 5.6));
@@ -2651,13 +2656,13 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
     rShX = -1.46 - breath;
     lElX = -1.78;
     rElX = -1.82;
-    lShZ = -0.18; // pulled inward in front of left cheekbone
-    rShZ = 0.18; // pulled inward in front of right cheekbone
+    lShZ = -0.14;
+    rShZ = 0.14;
     lForeY = 0.18;
     rForeY = -0.18;
-    torsoY = -0.18;
+    torsoY = -0.1;
     torsoX = 0.04;
-    lHipX = -0.24 - thaiBeat * 0.26; // rhythmic lead-leg shin-check tap!
+    lHipX = -0.24 - thaiBeat * 0.26;
     lKneeX = 0.3 + thaiBeat * 0.34;
     lHipZ = 0.1;
     rHipX = 0.16;
@@ -2665,16 +2670,16 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
     rKneeX = 0.2;
     rig.bodyPivot.position.y += thaiBeat * 0.045;
   } else if (style === 2) {
-    // 2. KUNG FU SHAOLIN: Deep rooted Bow/Horse stance, extended lead crane bridge, rear chambered palm-up
+    // 2. KUNG FU SHAOLIN: Deep rooted stance, lead spear-palm aimed straight ahead, rear chambered palm
     lShX = -1.24 + breath * 0.5;
     lElX = -0.35;
-    lShZ = -0.18;
-    lForeY = 0.34; // angled lead spear-palm
-    rShX = 0.25; // rear palm chambered tightly back at lower ribs
+    lShZ = 0.24; // counter-balances torsoY (-0.24) so lead palm aims straight toward opponent!
+    lForeY = 0.34;
+    rShX = 0.25;
     rElX = -1.92;
-    rShZ = -0.22;
-    rForeY = 0.78; // supinated palm-up chamber
-    torsoY = -0.44;
+    rShZ = -0.18;
+    rForeY = 0.78;
+    torsoY = -0.24;
     torsoX = 0.1;
     rig.bodyPivot.position.y -= 0.065;
     lHipX = -0.52;
@@ -2684,39 +2689,39 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
     rHipZ = -0.2;
     rKneeX = 0.44;
   } else if (style === 3) {
-    // 3. CAPOEIRA: Continuous triangular Ginga footwork & diagonal protective arm weave
+    // 3. CAPOEIRA: Centered forward Ginga footwork & protective weave keeping shoulders aimed ahead
     const ginga = Math.sin(time * 4.5);
     const gingaAbs = Math.abs(ginga);
-    torsoY = ginga * 0.52;
-    torsoZ = -ginga * 0.16;
-    torsoX = 0.16 + gingaAbs * 0.08;
-    rig.bodyPivot.position.x = ginga * 0.17;
+    torsoY = ginga * 0.24;
+    torsoZ = -ginga * 0.1;
+    torsoX = 0.14 + gingaAbs * 0.06;
+    rig.bodyPivot.position.x = ginga * 0.04;
     rig.bodyPivot.position.y -= 0.045 + gingaAbs * 0.04;
-    lShX = -1.05 + ginga * 0.44;
-    lShZ = -0.28 + ginga * 0.24;
+    lShX = -1.05 + ginga * 0.38;
+    lShZ = -0.16 + ginga * 0.12;
     lElX = -1.35;
-    lForeY = 0.25 + ginga * 0.22;
-    rShX = -1.05 - ginga * 0.44;
-    rShZ = 0.28 + ginga * 0.24;
+    lForeY = 0.25 + ginga * 0.14;
+    rShX = -1.05 - ginga * 0.38;
+    rShZ = 0.16 + ginga * 0.12;
     rElX = -1.35;
-    rForeY = -0.25 + ginga * 0.22;
-    lHipX = -0.34 + ginga * 0.46;
-    rHipX = -0.34 - ginga * 0.46;
-    lHipZ = 0.18;
-    rHipZ = -0.18;
-    lKneeX = 0.54;
-    rKneeX = 0.54;
+    rForeY = -0.25 + ginga * 0.14;
+    lHipX = -0.34 + ginga * 0.42;
+    rHipX = -0.34 - ginga * 0.42;
+    lHipZ = 0.16;
+    rHipZ = -0.16;
+    lKneeX = 0.52;
+    rKneeX = 0.52;
   } else {
-    // 4. KARATE: Bladed Zenkutsu-dachi front stance + crisp Hikite rear fist locked palm-up to ribs
+    // 4. KARATE: Bladed Zenkutsu-dachi front stance + lead guard aimed forward + crisp Hikite rear chamber
     lShX = -1.16 + breath * 0.4;
     lElX = -0.82;
-    lShZ = -0.14;
+    lShZ = 0.22; // counter-balances torsoY (-0.24) so lead guard points dead-on opponent!
     lForeY = 0.24;
-    rShX = 0.28; // pulled cleanly back at right hip (Hikite)
+    rShX = 0.28;
     rElX = -1.92;
     rShZ = -0.16;
-    rForeY = 0.85; // authentic Karate palm-up Hikite chamber!
-    torsoY = -0.48;
+    rForeY = 0.85;
+    torsoY = -0.24;
     torsoX = 0.06;
     rig.bodyPivot.position.y -= 0.05;
     lHipX = -0.46;
@@ -2737,9 +2742,10 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
     lKneeX = Math.max(0.12, -cycle * stride * 0.9 + 0.26);
     rKneeX = Math.max(0.12, cycle * stride * 0.9 + 0.26);
     torsoX = isRun ? 0.28 : 0.12;
-    torsoY *= isRun ? 0.35 : 0.7;
+    torsoY *= isRun ? 0.3 : 0.65;
     rig.bodyPivot.position.y += Math.abs(Math.cos(time * freq)) * (isRun ? 0.08 : 0.04);
     if (isRun) {
+      rig.bodyPivot.position.x = 0;
       lShX = -0.6 - cycle * 0.55;
       rShX = -0.6 + cycle * 0.55;
       lShZ = -0.06;
@@ -2749,47 +2755,50 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
       lForeY = 0;
       rForeY = 0;
     } else {
-      // Combat footwork arm bob synchronized with guard
       lShX += cycle * 0.14;
       rShX -= cycle * 0.14;
     }
+  }
+
+  if (state !== 'idle' && state !== 'move') {
+    rig.bodyPivot.position.x = 0;
   }
 
   const t = stateDuration > 0 ? Math.min(1, stateTime / stateDuration) : 0;
   const punchCurve = Math.sin(Math.min(1, t * 1.25) * Math.PI);
 
   if (state === 'attack_left') {
-    const headLift = aimHead ? -0.22 : 0.16;
+    const headLift = aimHead ? -0.2 : 0.16;
     if (style === 1) {
-      // Muay Thai Sok Ngat / Sok Tat: torso pivots left (-Y) while lShY rolls elbow horizontally & lShZ counter-centers onto +Z
-      torsoY = THREE.MathUtils.lerp(torsoY, -0.62, punchCurve);
+      // Muay Thai Sok Ngat/Sok Tat: torso drives forward, elbow slashes across +Z centerline
+      torsoY = THREE.MathUtils.lerp(torsoY, -0.34, punchCurve);
       torsoX = 0.24 * punchCurve;
-      lShX = THREE.MathUtils.lerp(lShX, -1.62 + headLift, punchCurve);
-      lShY = THREE.MathUtils.lerp(0, -1.22, punchCurve);
-      lShZ = THREE.MathUtils.lerp(lShZ, 0.44, punchCurve);
-      lElX = THREE.MathUtils.lerp(lElX, -1.42, punchCurve);
+      lShX = THREE.MathUtils.lerp(lShX, -1.6 + headLift, punchCurve);
+      lShY = THREE.MathUtils.lerp(0, -0.82, punchCurve);
+      lShZ = THREE.MathUtils.lerp(lShZ, 0.08, punchCurve);
+      lElX = THREE.MathUtils.lerp(lElX, -1.4, punchCurve);
       lForeY = THREE.MathUtils.lerp(lForeY, 0.35, punchCurve);
       rShX = -1.44;
       rElX = -1.82;
-      rShZ = 0.2;
+      rShZ = 0.18;
       rForeY = -0.18;
     } else if (style === 2) {
-      // Shaolin: blazing straight spear-palm thrust centered directly on opponent (+Z)
-      torsoY = THREE.MathUtils.lerp(torsoY, -0.68, punchCurve);
+      // Shaolin: blazing straight spear-palm thrust converging onto dead-center +Z
+      torsoY = THREE.MathUtils.lerp(torsoY, -0.38, punchCurve);
       torsoX = 0.18 * punchCurve;
-      lShX = THREE.MathUtils.lerp(lShX, -1.62 + headLift, punchCurve);
-      lShZ = THREE.MathUtils.lerp(lShZ, 0.46, punchCurve);
+      lShX = THREE.MathUtils.lerp(lShX, -1.6 + headLift, punchCurve);
+      lShZ = THREE.MathUtils.lerp(lShZ, 0.14, punchCurve);
       lElX = THREE.MathUtils.lerp(lElX, -0.02, punchCurve);
       lForeY = THREE.MathUtils.lerp(lForeY, 0.72, punchCurve);
       rShX = 0.26;
       rElX = -1.92;
       rForeY = 0.78;
     } else if (style === 4) {
-      // Karate Kizami-Zuki straight lunge punch + Hikite rear retraction
-      torsoY = THREE.MathUtils.lerp(torsoY, -0.74, punchCurve);
+      // Karate Kizami-Zuki straight lunge punch straight into center + Hikite rear retraction
+      torsoY = THREE.MathUtils.lerp(torsoY, -0.4, punchCurve);
       torsoX = 0.2 * punchCurve;
-      lShX = THREE.MathUtils.lerp(lShX, -1.64 + headLift, punchCurve);
-      lShZ = THREE.MathUtils.lerp(lShZ, 0.5, punchCurve);
+      lShX = THREE.MathUtils.lerp(lShX, -1.62 + headLift, punchCurve);
+      lShZ = THREE.MathUtils.lerp(lShZ, 0.16, punchCurve);
       lElX = THREE.MathUtils.lerp(lElX, -0.02, punchCurve);
       lForeY = THREE.MathUtils.lerp(lForeY, 0.85, punchCurve);
       rShX = 0.38;
@@ -2797,48 +2806,48 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
       rShZ = -0.16;
       rForeY = 0.88;
     } else {
-      // Capoeira: hooking Ginga strike driving straight across centerline
-      torsoY = THREE.MathUtils.lerp(torsoY, -0.64, punchCurve);
+      // Capoeira: tight Ginga hook driving straight into front centerline
+      torsoY = THREE.MathUtils.lerp(torsoY, -0.34, punchCurve);
       torsoX = 0.22 * punchCurve;
       lShX = THREE.MathUtils.lerp(lShX, -1.58 + headLift, punchCurve);
-      lShY = THREE.MathUtils.lerp(0, -0.82, punchCurve);
-      lShZ = THREE.MathUtils.lerp(lShZ, 0.46, punchCurve);
+      lShY = THREE.MathUtils.lerp(0, -0.6, punchCurve);
+      lShZ = THREE.MathUtils.lerp(lShZ, 0.12, punchCurve);
       lElX = THREE.MathUtils.lerp(lElX, -0.88, punchCurve);
       lForeY = THREE.MathUtils.lerp(lForeY, 0.45, punchCurve);
       rShX = -1.1;
       rElX = -1.55;
     }
   } else if (state === 'attack_right') {
-    const headLift = aimHead ? -0.22 : 0.16;
+    const headLift = aimHead ? -0.2 : 0.16;
     if (style === 1) {
-      // Muay Thai Sok Tat: torso pivots right (+Y) while rShY rolls elbow horizontally & rShZ counter-centers onto +Z
-      torsoY = THREE.MathUtils.lerp(torsoY, 0.64, punchCurve);
+      // Muay Thai Sok Tat: cross-elbow slashing cleanly across +Z centerline
+      torsoY = THREE.MathUtils.lerp(torsoY, 0.34, punchCurve);
       torsoX = 0.26 * punchCurve;
-      rShX = THREE.MathUtils.lerp(rShX, -1.62 + headLift, punchCurve);
-      rShY = THREE.MathUtils.lerp(0, 1.24, punchCurve);
-      rShZ = THREE.MathUtils.lerp(rShZ, -0.46, punchCurve);
-      rElX = THREE.MathUtils.lerp(rElX, -1.42, punchCurve);
+      rShX = THREE.MathUtils.lerp(rShX, -1.6 + headLift, punchCurve);
+      rShY = THREE.MathUtils.lerp(0, 0.82, punchCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, -0.08, punchCurve);
+      rElX = THREE.MathUtils.lerp(rElX, -1.4, punchCurve);
       rForeY = THREE.MathUtils.lerp(rForeY, -0.35, punchCurve);
       lShX = -1.44;
       lElX = -1.82;
-      lShZ = -0.2;
+      lShZ = -0.18;
       lForeY = 0.18;
     } else if (style === 2) {
-      // Shaolin: rapid straight chain-palm strike centered onto opponent (+Z)
-      torsoY = THREE.MathUtils.lerp(torsoY, 0.72, punchCurve);
+      // Shaolin: rapid straight chain-palm strike converging onto +Z center
+      torsoY = THREE.MathUtils.lerp(torsoY, 0.38, punchCurve);
       torsoX = 0.2 * punchCurve;
-      rShX = THREE.MathUtils.lerp(rShX, -1.64 + headLift, punchCurve);
-      rShZ = THREE.MathUtils.lerp(rShZ, -0.48, punchCurve);
+      rShX = THREE.MathUtils.lerp(rShX, -1.62 + headLift, punchCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, -0.14, punchCurve);
       rElX = THREE.MathUtils.lerp(rElX, -0.02, punchCurve);
       rForeY = THREE.MathUtils.lerp(rForeY, -0.72, punchCurve);
       lShX = -1.1;
       lElX = -1.65;
     } else if (style === 4) {
-      // Karate Gyaku-Zuki corkscrew reverse punch driving dead-center + crisp left Hikite hip pull
-      torsoY = THREE.MathUtils.lerp(torsoY, 0.8, punchCurve);
+      // Karate Gyaku-Zuki corkscrew reverse punch driving dead-center + crisp left Hikite pull
+      torsoY = THREE.MathUtils.lerp(torsoY, 0.42, punchCurve);
       torsoX = 0.24 * punchCurve;
-      rShX = THREE.MathUtils.lerp(rShX, -1.66 + headLift, punchCurve);
-      rShZ = THREE.MathUtils.lerp(rShZ, -0.54, punchCurve);
+      rShX = THREE.MathUtils.lerp(rShX, -1.64 + headLift, punchCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, -0.16, punchCurve);
       rElX = THREE.MathUtils.lerp(rElX, -0.02, punchCurve);
       rForeY = THREE.MathUtils.lerp(rForeY, -0.85, punchCurve);
       lShX = THREE.MathUtils.lerp(lShX, 0.36, punchCurve);
@@ -2847,12 +2856,12 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
       lForeY = THREE.MathUtils.lerp(lForeY, -0.82, punchCurve);
     } else {
       // Capoeira: rising corkscrew Galopante strike sweeping straight onto centerline
-      torsoY = THREE.MathUtils.lerp(torsoY, 0.66, punchCurve);
+      torsoY = THREE.MathUtils.lerp(torsoY, 0.34, punchCurve);
       torsoX = 0.18 * punchCurve;
-      rShX = THREE.MathUtils.lerp(rShX, -1.62 + headLift, punchCurve);
-      rShY = THREE.MathUtils.lerp(0, 0.72, punchCurve);
-      rShZ = THREE.MathUtils.lerp(rShZ, -0.48, punchCurve);
-      rElX = THREE.MathUtils.lerp(rElX, -0.58, punchCurve);
+      rShX = THREE.MathUtils.lerp(rShX, -1.6 + headLift, punchCurve);
+      rShY = THREE.MathUtils.lerp(0, 0.56, punchCurve);
+      rShZ = THREE.MathUtils.lerp(rShZ, -0.12, punchCurve);
+      rElX = THREE.MathUtils.lerp(rElX, -0.56, punchCurve);
       rForeY = THREE.MathUtils.lerp(rForeY, -0.45, punchCurve);
       lShX = -1.1;
       lElX = -1.55;
@@ -2862,46 +2871,46 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
     const highAngle = aimHead ? -1.88 : -1.32;
 
     if (style === 1) {
-      // Muay Thai Tei Tad: Full-Hip Shin Roundhouse sweeping cleanly through +Z centerline
-      const sweepArc = THREE.MathUtils.lerp(-0.28, 0.28, Math.min(1, t * 1.35));
-      torsoX = -0.22 * kickCurve;
-      torsoZ = -0.42 * kickCurve;
-      torsoY = 0.68 * kickCurve;
+      // Muay Thai Tei Tad: Tight shin roundhouse whipping cleanly through +Z centerline
+      const sweepArc = THREE.MathUtils.lerp(-0.14, 0.16, Math.min(1, t * 1.35));
+      torsoX = -0.2 * kickCurve;
+      torsoZ = -0.34 * kickCurve;
+      torsoY = 0.42 * kickCurve;
       rHipX = THREE.MathUtils.lerp(0.1, highAngle, kickCurve);
       rHipZ = sweepArc * kickCurve;
       rKneeX = THREE.MathUtils.lerp(0.7, 0.06, kickCurve);
       rShX = THREE.MathUtils.lerp(-1.2, 0.72, kickCurve);
-      rShZ = -0.35 * kickCurve;
+      rShZ = -0.32 * kickCurve;
       rElX = -0.25;
       rForeY = 0;
       lShX = -1.46;
       lElX = -1.8;
-      lShZ = -0.18;
+      lShZ = -0.16;
       lForeY = 0.2;
     } else if (style === 2) {
       // Shaolin Bai Lian Tui: high sweeping Outside Crescent Kick cutting right through centerline
-      const crescentArc = THREE.MathUtils.lerp(0.36, -0.22, Math.min(1, t * 1.3));
-      torsoX = -0.14 * kickCurve;
-      torsoY = 0.36 * kickCurve;
+      const crescentArc = THREE.MathUtils.lerp(0.18, -0.16, Math.min(1, t * 1.3));
+      torsoX = -0.12 * kickCurve;
+      torsoY = 0.24 * kickCurve;
       rHipX = THREE.MathUtils.lerp(0.1, highAngle - 0.12, kickCurve);
       rHipZ = crescentArc * kickCurve;
       rKneeX = 0.06;
       lShX = -1.12;
-      lShZ = 0.65 * kickCurve;
+      lShZ = 0.55 * kickCurve;
       lElX = -0.35;
       lForeY = 0.4;
       rShX = -1.12;
-      rShZ = -0.65 * kickCurve;
+      rShZ = -0.55 * kickCurve;
       rElX = -0.35;
       rForeY = -0.4;
     } else if (style === 3) {
-      // Capoeira Meia Lua de Compasso: 360° pivot while outstretched lateral heel whips straight across world +Z!
+      // Capoeira Meia Lua de Compasso: 360° pivot while rear-extended heel whips straight through world +Z at t=0.5!
       rig.bodyPivot.position.y -= 0.14 * kickCurve;
-      torsoX = 0.74 * kickCurve;
+      torsoX = 0.66 * kickCurve;
       torsoY = 0;
       rig.bodyPivot.rotation.y = t * Math.PI * 2;
-      rHipX = (aimHead ? -0.38 : -0.18) * kickCurve;
-      rHipZ = -1.44 * kickCurve;
+      rHipX = (aimHead ? 1.56 : 1.38) * kickCurve;
+      rHipZ = -0.22 * kickCurve;
       rKneeX = 0.05;
       lShX = -1.72;
       rShX = -1.55;
@@ -2909,17 +2918,17 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
       rShZ = 0.15;
       lElX = -0.18;
       rElX = -0.18;
-      lForeY = 0.72 * kickCurve;
-      rForeY = -0.72 * kickCurve;
+      lForeY = 0.62 * kickCurve;
+      rForeY = -0.62 * kickCurve;
     } else {
-      // Karate 3-Beat Chambered Mawashi-Geri: fast knee chamber -> sharp whip snap across +Z -> recoil
+      // Karate 3-Beat Chambered Mawashi-Geri: fast knee chamber -> sharp whip snap straight through +Z -> recoil
       const chamber = t < 0.26 ? t / 0.26 : t < 0.68 ? 1 : (1 - t) / 0.32;
       const snap = t < 0.26 ? 0 : t < 0.68 ? Math.sin(((t - 0.26) / 0.42) * Math.PI) : 0;
-      torsoZ = -0.34 * chamber;
-      torsoY = 0.62 * chamber;
+      torsoZ = -0.3 * chamber;
+      torsoY = 0.42 * chamber;
       torsoX = -0.16 * chamber;
       rHipX = THREE.MathUtils.lerp(0.1, highAngle, chamber);
-      rHipZ = THREE.MathUtils.lerp(-0.26, 0.22, snap) * chamber;
+      rHipZ = THREE.MathUtils.lerp(-0.14, 0.16, snap) * chamber;
       rKneeX = THREE.MathUtils.lerp(1.85, 0.04, snap);
       lShX = -1.28;
       rShX = -1.18;
@@ -3096,10 +3105,10 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
   rig.rightKnee.rotation.set(rKneeX, 0, 0, 'XYZ');
 
   if (moveSpeed > 0.1 && state !== 'downed' && state !== 'ko') {
-    rig.headGroup.rotation.y = Math.sin(time * 4) * 0.04;
+    rig.headGroup.rotation.y = Math.sin(time * 4) * 0.03;
   }
-  // Keep fighter's gaze focused forward toward opponent during bladed stances
-  rig.headGroup.rotation.y -= torsoY * 0.45;
+  // Counter-rotate head fully so fighter always gazes dead straight forward at the target
+  rig.headGroup.rotation.y -= torsoY;
 
   // Retarget real-life martial arts kinematics onto uploaded .glb character in character space!
   if (rig.glbInstance) {
@@ -3134,7 +3143,7 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
       }
 
       const headCharX = rig.headGroup.rotation.x + torsoX * 0.22;
-      const headCharY = rig.headGroup.rotation.y + torsoY * 0.45;
+      const headCharY = moveSpeed > 0.1 && state !== 'downed' && state !== 'ko' ? Math.sin(time * 4) * 0.03 : 0;
       rotateGlbBoneCharSpace(glb, glb.bones.neck, headCharX * 0.45, headCharY * 0.55, torsoZ * 0.3);
       rotateGlbBoneCharSpace(glb, glb.bones.head, headCharX, headCharY, torsoZ * 0.15);
 
@@ -3211,9 +3220,9 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
       const isDownedOrKo = state === 'downed' || state === 'ko';
       glb.group.position.set(0, 0, isDownedOrKo ? 0 : lungeZ);
       glb.group.rotation.set(
-        isDownedOrKo ? 0 : torsoX * 0.65,
-        isDownedOrKo ? 0 : torsoY * 0.85,
-        isDownedOrKo ? 0 : torsoZ * 0.65,
+        isDownedOrKo ? 0 : torsoX * 0.55,
+        isDownedOrKo ? 0 : torsoY * 0.16,
+        isDownedOrKo ? 0 : torsoZ * 0.25,
         'YXZ',
       );
     }
