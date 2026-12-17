@@ -15,6 +15,7 @@ import {
 import {
   COUNTRIES,
   ENTRANCE_ANTHEM_PRESETS,
+  isPlayerAccountFrozen,
   PlayerProfile,
   roundUsd,
 } from '../game/types';
@@ -48,6 +49,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewStatusNote, setPreviewStatusNote] = useState<string | null>(null);
+  const accountFrozen = isPlayerAccountFrozen(profile);
 
   const handlePreviewAudio = () => {
     if (previewPlaying) {
@@ -88,7 +90,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setError(null);
 
     if (paymentLink.trim() && !isSafeHttpsUrl(paymentLink)) {
-      setError('Payment link URL must start with https://');
+      setError('Payment link URL must be a valid https:// link (under 500 chars).');
       return;
     }
     if (flagImageUrl.trim() && !isSafeHttpsUrl(flagImageUrl)) {
@@ -122,11 +124,22 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       onNotify('Fighter profile, payment link, flag & entrance song saved!');
       onClose();
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Could not save profile changes. Please try again.',
-      );
+      let friendly = 'Could not save profile changes. Please try again.';
+      if (err instanceof Error) {
+        try {
+          const parsed = JSON.parse(err.message) as { error?: string };
+          if (parsed && typeof parsed.error === 'string') {
+            friendly = parsed.error.toLowerCase().includes('permission')
+              ? 'Permission denied while saving profile. Make sure your account is verified and not frozen due to an unpaid 20% subscription.'
+              : parsed.error;
+          } else {
+            friendly = err.message;
+          }
+        } catch {
+          friendly = err.message;
+        }
+      }
+      setError(friendly);
     } finally {
       setSaving(false);
     }
@@ -166,6 +179,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
         {/* Form */}
         <form onSubmit={handleSave} className="flex-1 space-y-4 overflow-y-auto p-5">
+          {accountFrozen && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
+              <div>
+                <div className="font-semibold text-red-300">Account Frozen — Monthly Fee Due</div>
+                <p className="mt-0.5 text-[11px] text-red-200/85">
+                  Profile updates are paused until your 20% monthly platform subscription is paid in Sponsor Ads Control.
+                </p>
+              </div>
+            </div>
+          )}
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-medium text-slate-300">
@@ -266,6 +290,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </p>
             <input
               type="url"
+              maxLength={500}
               value={flagImageUrl}
               onChange={(e) => setFlagImageUrl(e.target.value)}
               placeholder="https://example.com/my-flag.png (optional)"
@@ -348,6 +373,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 </label>
                 <input
                   type="url"
+                  maxLength={500}
                   value={entranceSongUrl}
                   onChange={(e) => setEntranceSongUrl(e.target.value)}
                   placeholder="https://example.com/walkout.mp3 (optional)"
@@ -397,7 +423,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || accountFrozen}
               className="flex items-center gap-1.5 rounded-lg bg-amber-500 px-5 py-2 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
             >
               <Save className="h-3.5 w-3.5" />

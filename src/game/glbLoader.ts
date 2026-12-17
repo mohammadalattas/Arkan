@@ -35,6 +35,17 @@ export interface HumanoidBoneMap {
   rightUpLeg?: THREE.Bone;
   rightLeg?: THREE.Bone;
   rightFoot?: THREE.Bone;
+  leftFingers?: THREE.Bone[];
+  rightFingers?: THREE.Bone[];
+  leftThumb?: THREE.Bone[];
+  rightThumb?: THREE.Bone[];
+}
+
+export interface FingerCurlInfo {
+  bone: THREE.Bone;
+  restLocalQuat: THREE.Quaternion;
+  curlAxisLocal: THREE.Vector3;
+  maxCurl: number;
 }
 
 export interface BoneRestInfo {
@@ -58,11 +69,27 @@ export interface LoadedGlbInstance {
   bones: HumanoidBoneMap;
   boneRest: Map<THREE.Bone, BoneRestInfo>;
   restQuats: Map<THREE.Bone, THREE.Quaternion>;
+  fingerCurls: {
+    left: FingerCurlInfo[];
+    right: FingerCurlInfo[];
+  };
   hasSkeleton: boolean;
+  hasArms: boolean;
   mappedLimbCount: number;
   meshes: THREE.Mesh[];
   hitFlashMaterials: HitFlashMatRecord[];
   hipsRestY: number;
+  dominantColorHex: number;
+}
+
+export interface GlbColorPalette {
+  skinHex: number;
+  armHex: number;
+  gloveHex: number;
+  cuffHex: number;
+  pantsHex: number;
+  footHex: number;
+  accentHex: number;
 }
 
 export interface GlbSlotMeta {
@@ -81,6 +108,7 @@ interface CachedGlbEntry {
   template: THREE.Group;
   meta: GlbSlotMeta;
   buffer: ArrayBuffer;
+  palette?: GlbColorPalette;
 }
 
 interface StoredDbRecord {
@@ -390,6 +418,52 @@ function extractHumanoidBones(root: THREE.Object3D): {
   if (allBones.length >= 8) {
     inferMissingBonesFromGeometry(root, allBones, bones);
   }
+
+  // Collect finger & thumb bones for realistic 1st-person fist/palm curling
+  const leftFingers: THREE.Bone[] = [];
+  const rightFingers: THREE.Bone[] = [];
+  const leftThumb: THREE.Bone[] = [];
+  const rightThumb: THREE.Bone[] = [];
+
+  const isDescendantOf = (candidate: THREE.Object3D, ancestor: THREE.Bone | undefined): boolean => {
+    if (!ancestor) return false;
+    let p: THREE.Object3D | null = candidate.parent;
+    while (p) {
+      if (p === ancestor) return true;
+      p = p.parent;
+    }
+    return false;
+  };
+
+  for (const bone of allBones) {
+    const tokens = tokenizeBoneName(bone.name);
+    if (tokens.includes('end') || tokens.includes('tip')) continue;
+    const isThumb = tokens.includes('thumb');
+    const isFinger =
+      !isThumb &&
+      tokens.some((t) =>
+        ['index', 'middle', 'ring', 'pinky', 'little', 'finger'].includes(t),
+      );
+    const inLeftHand = isDescendantOf(bone, bones.leftHand);
+    const inRightHand = isDescendantOf(bone, bones.rightHand);
+    if (!isThumb && !isFinger && !inLeftHand && !inRightHand) continue;
+
+    const { side } = detectSideAndCore(tokens);
+    const finalSide = inLeftHand ? 'left' : inRightHand ? 'right' : side;
+    if (!finalSide) continue;
+
+    if (isThumb) {
+      if (finalSide === 'left') leftThumb.push(bone);
+      else rightThumb.push(bone);
+    } else {
+      if (finalSide === 'left') leftFingers.push(bone);
+      else rightFingers.push(bone);
+    }
+  }
+  bones.leftFingers = leftFingers;
+  bones.rightFingers = rightFingers;
+  bones.leftThumb = leftThumb;
+  bones.rightThumb = rightThumb;
 
   const limbSlots = [
     bones.hips,
@@ -747,6 +821,102 @@ function buildBoneRestTable(
   alignBentLimbHinge(bones.rightUpLeg, bones.rightLeg, true);
 
   return boneRest;
+}
+
+function buildFingerCurls(
+  group: THREE.Group,
+  bones: HumanoidBoneMap,
+): { left: FingerCurlInfo[]; right: FingerCurlInfo[] } {
+  group.updateMatrixWorld(true);
+  const groupInv = new THREE.Matrix4().copy(group.matrixWorld).invert();
+  const groupInvQuat = new THREE.Quaternion().setFromRotationMatrix(groupInv);
+
+  const buildSide = (
+    fingerBones: THREE.Bone[] | undefined,
+    thumbBones: THREE.Bone[] | undefined,
+    sideSign: 1 | -1,
+    handBone: THREE.Bone | undefined,
+  ): FingerCurlInfo[] => {
+    const out: FingerCurlInfo[] = [];
+    const handPos = new THREE.Vector3();
+    if (handBone) {
+      handBone.getWorldPosition(handPos);
+      handPos.applyMatrix4(groupInv);
+    }
+
+    const addBone = (bone: THREE.Bone, isThumb: boolean) => {
+      const restLocalQuat = bone.quaternion.clone();
+      const bPos = new THREE.Vector3();
+      bone.getWorldPosition(bPos);
+      bPos.applyMatrix4(groupInv);
+
+      const dirChar = new THREE.Vector3();
+      const childBone = bone.children.find((c) => (c as THREE.Bone).isBone) as THREE.Bone | undefined;
+      if (childBone) {
+        const cPos = new THREE.Vector3();
+        childBone.getWorldPosition(cPos);
+        cPos.applyMatrix4(groupInv);
+        dirChar.subVectors(cPos, bPos);
+      } else if (bone.parent && (bone.parent as THREE.Bone).isBone) {
+        const pPos = new THREE.Vector3();
+        bone.parent.getWorldPosition(pPos);
+        pPos.applyMatrix4(groupInv);
+        dirChar.subVectors(bPos, pPos);
+      } else if (handBone) {
+        dirChar.subVectors(bPos, handPos);
+      }
+
+      if (dirChar.lengthSq() < 1e-5) {
+        dirChar.set(sideSign * 0.7, -0.7, 0);
+      }
+      dirChar.normalize();
+
+      // Palm inward normal in character space (works cleanly for T-pose, A-pose, and arms-down rests)
+      const palmInward = new THREE.Vector3();
+      if (Math.abs(dirChar.x) >= 0.72) {
+        palmInward.set(0, -1, 0.22).normalize();
+      } else {
+        palmInward.set(-sideSign, -0.25, 0.28).normalize();
+      }
+
+      const curlAxisChar = new THREE.Vector3().crossVectors(dirChar, palmInward);
+      if (curlAxisChar.lengthSq() < 1e-5) {
+        curlAxisChar.set(0, 0, -sideSign);
+      }
+      curlAxisChar.normalize();
+
+      const bWorldQuat = new THREE.Quaternion();
+      bone.getWorldQuaternion(bWorldQuat);
+      const bCharQuat = groupInvQuat.clone().multiply(bWorldQuat);
+      const curlAxisLocal = curlAxisChar.clone().applyQuaternion(bCharQuat.invert()).normalize();
+
+      // Measure chain depth below hand for realistic proximal/intermediate/distal curl ratio
+      let depth = 0;
+      let p: THREE.Object3D | null = bone.parent;
+      while (p && p !== handBone && depth < 4) {
+        depth++;
+        p = p.parent;
+      }
+      const maxCurl = isThumb
+        ? 0.42
+        : depth === 0
+          ? 0.85
+          : depth === 1
+            ? 0.95
+            : 0.62;
+
+      out.push({ bone, restLocalQuat, curlAxisLocal, maxCurl });
+    };
+
+    (fingerBones ?? []).forEach((b) => addBone(b, false));
+    (thumbBones ?? []).forEach((b) => addBone(b, true));
+    return out;
+  };
+
+  return {
+    left: buildSide(bones.leftFingers, bones.leftThumb, 1, bones.leftHand),
+    right: buildSide(bones.rightFingers, bones.rightThumb, -1, bones.rightHand),
+  };
 }
 
 function parseGlbBuffer(
@@ -1276,6 +1446,353 @@ export async function hydrateStoredGlbs(serverModelsHint?: ServerGlbModelSummary
   return activeHydration;
 }
 
+interface ColorBinAccum {
+  sumR: number;
+  sumG: number;
+  sumB: number;
+  count: number;
+}
+
+function addColorSample(
+  bucket: Map<number, ColorBinAccum>,
+  r: number,
+  g: number,
+  b: number,
+): void {
+  const cr = Math.max(0, Math.min(255, Math.round(r)));
+  const cg = Math.max(0, Math.min(255, Math.round(g)));
+  const cb = Math.max(0, Math.min(255, Math.round(b)));
+  const key = ((cr >> 3) << 10) | ((cg >> 3) << 5) | (cb >> 3);
+  const prev = bucket.get(key);
+  if (prev) {
+    prev.sumR += cr;
+    prev.sumG += cg;
+    prev.sumB += cb;
+    prev.count += 1;
+  } else {
+    bucket.set(key, { sumR: cr, sumG: cg, sumB: cb, count: 1 });
+  }
+}
+
+function resolveBucketHex(bucket: Map<number, ColorBinAccum>): number | null {
+  let best: ColorBinAccum | null = null;
+  bucket.forEach((acc) => {
+    if (!best || acc.count > best.count) {
+      best = acc;
+    }
+  });
+  if (!best) return null;
+  const win = best as ColorBinAccum;
+  const r = Math.round(win.sumR / win.count);
+  const g = Math.round(win.sumG / win.count);
+  const b = Math.round(win.sumB / win.count);
+  return (r << 16) | (g << 8) | b;
+}
+
+function resolveSecondaryDistinctHex(
+  bucket: Map<number, ColorBinAccum>,
+  avoidHex: number,
+): number | null {
+  const ar = (avoidHex >> 16) & 255;
+  const ag = (avoidHex >> 8) & 255;
+  const ab = avoidHex & 255;
+  let best: ColorBinAccum | null = null;
+  let bestScore = -1;
+  bucket.forEach((acc) => {
+    const r = acc.sumR / acc.count;
+    const g = acc.sumG / acc.count;
+    const b = acc.sumB / acc.count;
+    const dist = Math.hypot(r - ar, g - ag, b - ab);
+    if (dist < 42) return;
+    const score = acc.count * Math.min(2.2, dist / 65);
+    if (score > bestScore) {
+      bestScore = score;
+      best = acc;
+    }
+  });
+  if (!best) return null;
+  const win = best as ColorBinAccum;
+  const r = Math.round(win.sumR / win.count);
+  const g = Math.round(win.sumG / win.count);
+  const b = Math.round(win.sumB / win.count);
+  return (r << 16) | (g << 8) | b;
+}
+
+function buildTextureSampler(
+  tex: THREE.Texture | null | undefined,
+  cache: Map<string, { w: number; h: number; data: Uint8ClampedArray; flipY: boolean } | null>,
+): { w: number; h: number; data: Uint8ClampedArray; flipY: boolean } | null {
+  if (!tex || !tex.image) return null;
+  const cached = cache.get(tex.uuid);
+  if (cached !== undefined) return cached;
+
+  try {
+    const img = tex.image as {
+      width?: number;
+      height?: number;
+      data?: ArrayLike<number>;
+    };
+    if (img.data && img.width && img.height) {
+      const clamped = new Uint8ClampedArray(img.data.length);
+      for (let i = 0; i < img.data.length; i++) clamped[i] = img.data[i];
+      const rec = { w: img.width, h: img.height, data: clamped, flipY: tex.flipY };
+      cache.set(tex.uuid, rec);
+      return rec;
+    }
+
+    const size = 48;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      cache.set(tex.uuid, null);
+      return null;
+    }
+    ctx.drawImage(tex.image as CanvasImageSource, 0, 0, size, size);
+    const imgData = ctx.getImageData(0, 0, size, size).data;
+    const rec = { w: size, h: size, data: imgData, flipY: tex.flipY };
+    cache.set(tex.uuid, rec);
+    return rec;
+  } catch {
+    cache.set(tex.uuid, null);
+    return null;
+  }
+}
+
+function extractGlbPalette(template: THREE.Group): GlbColorPalette {
+  template.updateMatrixWorld(true);
+  const { bones } = extractHumanoidBones(template);
+
+  const armBoneSet = new Set<THREE.Object3D>();
+  const handBoneSet = new Set<THREE.Object3D>();
+  const headBoneSet = new Set<THREE.Object3D>();
+  const pantsBoneSet = new Set<THREE.Object3D>();
+  const footBoneSet = new Set<THREE.Object3D>();
+
+  [bones.leftArm, bones.leftForeArm, bones.rightArm, bones.rightForeArm, bones.leftClavicle, bones.rightClavicle].forEach(
+    (b) => b && armBoneSet.add(b),
+  );
+  [
+    bones.leftHand,
+    bones.rightHand,
+    ...(bones.leftFingers ?? []),
+    ...(bones.rightFingers ?? []),
+    ...(bones.leftThumb ?? []),
+    ...(bones.rightThumb ?? []),
+  ].forEach((b) => b && handBoneSet.add(b));
+  [bones.head, bones.neck].forEach((b) => b && headBoneSet.add(b));
+  [bones.hips, bones.leftUpLeg, bones.rightUpLeg, bones.leftLeg, bones.rightLeg].forEach(
+    (b) => b && pantsBoneSet.add(b),
+  );
+  [bones.leftFoot, bones.rightFoot].forEach((b) => b && footBoneSet.add(b));
+
+  const texCache = new Map<
+    string,
+    { w: number; h: number; data: Uint8ClampedArray; flipY: boolean } | null
+  >();
+
+  const headBucket = new Map<number, ColorBinAccum>();
+  const faceBucket = new Map<number, ColorBinAccum>();
+  const armBucket = new Map<number, ColorBinAccum>();
+  const foreArmBucket = new Map<number, ColorBinAccum>();
+  const handBucket = new Map<number, ColorBinAccum>();
+  const pantsBucket = new Map<number, ColorBinAccum>();
+  const footBucket = new Map<number, ColorBinAccum>();
+  const accentBucket = new Map<number, ColorBinAccum>();
+  const allBucket = new Map<number, ColorBinAccum>();
+
+  const tmpPos = new THREE.Vector3();
+  const tmpRgb = { r: 1, g: 1, b: 1 };
+
+  template.traverse((obj) => {
+    if (!(obj as THREE.Mesh).isMesh) return;
+    const mesh = obj as THREE.Mesh;
+    const geo = mesh.geometry;
+    if (!geo) return;
+
+    const posAttr = geo.attributes.position;
+    if (!posAttr || posAttr.count === 0) return;
+    const uvAttr = geo.attributes.uv;
+    const colAttr = geo.attributes.color;
+    const skinIdxAttr = geo.attributes.skinIndex;
+    const skinWtAttr = geo.attributes.skinWeight;
+    const skinnedBones = (mesh as THREE.SkinnedMesh).isSkinnedMesh
+      ? (mesh as THREE.SkinnedMesh).skeleton?.bones
+      : undefined;
+
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    const groups = geo.groups;
+    const indexAttr = geo.index;
+
+    const findMatForVertex = (vi: number): THREE.Material | undefined => {
+      if (mats.length <= 1 || !groups.length) return mats[0];
+      const elem = indexAttr ? vi : vi;
+      for (let g = 0; g < groups.length; g++) {
+        const grp = groups[g];
+        if (elem >= grp.start && elem < grp.start + grp.count) {
+          return mats[grp.materialIndex ?? 0] ?? mats[0];
+        }
+      }
+      return mats[0];
+    };
+
+    const step = Math.max(1, Math.floor(posAttr.count / 520));
+    const meshName = (mesh.name || '').toLowerCase();
+
+    for (let vi = 0; vi < posAttr.count; vi += step) {
+      const mat = findMatForVertex(vi);
+      if (!mat) continue;
+      if (typeof mat.opacity === 'number' && mat.opacity < 0.3) continue;
+
+      const std = mat as THREE.MeshStandardMaterial;
+      if (std.color) {
+        std.color.getRGB(tmpRgb, THREE.SRGBColorSpace);
+      } else {
+        tmpRgb.r = 0.8;
+        tmpRgb.g = 0.8;
+        tmpRgb.b = 0.8;
+      }
+      let r = tmpRgb.r * 255;
+      let g = tmpRgb.g * 255;
+      let b = tmpRgb.b * 255;
+
+      const sampler = std.map ? buildTextureSampler(std.map, texCache) : null;
+      if (sampler && uvAttr) {
+        const u = ((uvAttr.getX(vi) % 1) + 1) % 1;
+        const vRaw = ((uvAttr.getY(vi) % 1) + 1) % 1;
+        const v = sampler.flipY ? 1 - vRaw : vRaw;
+        const px = Math.min(sampler.w - 1, Math.floor(u * sampler.w));
+        const py = Math.min(sampler.h - 1, Math.floor(v * sampler.h));
+        const idx = (py * sampler.w + px) * 4;
+        const alpha = sampler.data[idx + 3];
+        if (alpha < 90) continue;
+        r *= sampler.data[idx] / 255;
+        g *= sampler.data[idx + 1] / 255;
+        b *= sampler.data[idx + 2] / 255;
+      }
+
+      if (colAttr) {
+        r *= colAttr.getX(vi);
+        g *= colAttr.getY(vi);
+        b *= colAttr.getZ(vi);
+      }
+
+      addColorSample(allBucket, r, g, b);
+      const satDelta = Math.max(r, g, b) - Math.min(r, g, b);
+      if (satDelta > 38) {
+        addColorSample(accentBucket, r, g, b);
+      }
+
+      const combinedName = `${meshName} ${(mat.name || '').toLowerCase()}`;
+      let region: 'head' | 'arm' | 'hand' | 'pants' | 'foot' | null = null;
+      let isForeArm = false;
+
+      if (skinnedBones && skinIdxAttr && skinWtAttr) {
+        let bestW = 0;
+        let bestBone: THREE.Bone | undefined;
+        for (let k = 0; k < 4; k++) {
+          const w =
+            k === 0
+              ? skinWtAttr.getX(vi)
+              : k === 1
+                ? skinWtAttr.getY(vi)
+                : k === 2
+                  ? skinWtAttr.getZ(vi)
+                  : skinWtAttr.getW(vi);
+          if (w > bestW) {
+            bestW = w;
+            const bIdx =
+              k === 0
+                ? skinIdxAttr.getX(vi)
+                : k === 1
+                  ? skinIdxAttr.getY(vi)
+                  : k === 2
+                    ? skinIdxAttr.getZ(vi)
+                    : skinIdxAttr.getW(vi);
+            bestBone = skinnedBones[Math.round(bIdx)];
+          }
+        }
+        if (bestBone) {
+          if (handBoneSet.has(bestBone)) region = 'hand';
+          else if (armBoneSet.has(bestBone)) {
+            region = 'arm';
+            isForeArm = bestBone === bones.leftForeArm || bestBone === bones.rightForeArm;
+          } else if (headBoneSet.has(bestBone)) region = 'head';
+          else if (footBoneSet.has(bestBone)) region = 'foot';
+          else if (pantsBoneSet.has(bestBone)) region = 'pants';
+        }
+      }
+
+      if (!region) {
+        if (/(glove|fist|hand|gauntlet|knuckle|wrist)/.test(combinedName)) region = 'hand';
+        else if (/(pant|trouser|short|leg|jean|skirt|bottom)/.test(combinedName)) region = 'pants';
+        else if (/(foot|feet|shoe|boot|sandal|ankle)/.test(combinedName)) region = 'foot';
+        else if (/(arm|sleeve|forearm|bicep)/.test(combinedName)) region = 'arm';
+        else if (/(head|face|skin|neck)/.test(combinedName)) region = 'head';
+      }
+
+      tmpPos.fromBufferAttribute(posAttr, vi).applyMatrix4(mesh.matrixWorld);
+      if (!region) {
+        if (tmpPos.y >= 1.48) region = 'head';
+        else if (tmpPos.y >= 0.96 && Math.abs(tmpPos.x) > 0.24) {
+          region = Math.abs(tmpPos.x) > 0.56 ? 'hand' : 'arm';
+        } else if (tmpPos.y >= 0.14 && tmpPos.y < 0.92) region = 'pants';
+        else if (tmpPos.y < 0.14) region = 'foot';
+      }
+
+      if (region === 'head') {
+        addColorSample(headBucket, r, g, b);
+        if (tmpPos.z > 0.01 && tmpPos.y <= 1.66) {
+          addColorSample(faceBucket, r, g, b);
+        }
+      } else if (region === 'arm') {
+        addColorSample(armBucket, r, g, b);
+        if (isForeArm || Math.abs(tmpPos.x) > 0.42) {
+          addColorSample(foreArmBucket, r, g, b);
+        }
+      } else if (region === 'hand') addColorSample(handBucket, r, g, b);
+      else if (region === 'pants') addColorSample(pantsBucket, r, g, b);
+      else if (region === 'foot') addColorSample(footBucket, r, g, b);
+    }
+  });
+
+  const allHex = resolveBucketHex(allBucket) ?? 0xc89a72;
+  const armHex = resolveBucketHex(foreArmBucket) ?? resolveBucketHex(armBucket) ?? allHex;
+  const headHex = resolveBucketHex(faceBucket) ?? resolveBucketHex(headBucket) ?? armHex;
+  const handHex = resolveBucketHex(handBucket) ?? armHex;
+  const pantsHex = resolveBucketHex(pantsBucket) ?? allHex;
+  const footHex = resolveBucketHex(footBucket) ?? headHex;
+
+  const skinHex = headHex;
+  const gloveHex = handHex;
+  const accentHex =
+    resolveSecondaryDistinctHex(accentBucket, pantsHex) ??
+    resolveSecondaryDistinctHex(allBucket, pantsHex) ??
+    0xf59e0b;
+  const cuffHex =
+    resolveSecondaryDistinctHex(allBucket, gloveHex) ?? accentHex;
+
+  return {
+    skinHex,
+    armHex,
+    gloveHex,
+    cuffHex,
+    pantsHex,
+    footHex,
+    accentHex,
+  };
+}
+
+export function getCharacterGlbPalette(characterId: CharacterId): GlbColorPalette | null {
+  const entry = modelCache.get(characterId);
+  if (!entry) return null;
+  if (!entry.palette) {
+    entry.palette = extractGlbPalette(entry.template);
+  }
+  return entry.palette;
+}
+
 export function getAllGlbMeta(): Partial<Record<CharacterId, GlbSlotMeta>> {
   const out: Partial<Record<CharacterId, GlbSlotMeta>> = {};
   modelCache.forEach((entry, key) => {
@@ -1317,6 +1834,13 @@ export function instantiateCharacterGlb(characterId: CharacterId): LoadedGlbInst
         ) {
           seenMats.add(mat);
           const std = mat as THREE.MeshStandardMaterial;
+          std.envMapIntensity = 0.34;
+          if ((std.metalness ?? 0) < 0.25) {
+            std.roughness = Math.max(std.roughness ?? 0.68, 0.68);
+          }
+          if ('clearcoat' in std) {
+            (std as THREE.MeshPhysicalMaterial).clearcoat = 0;
+          }
           hitFlashMaterials.push({
             mat: std,
             baseEmissive: std.emissive.getHex(),
@@ -1329,6 +1853,7 @@ export function instantiateCharacterGlb(characterId: CharacterId): LoadedGlbInst
 
   const { bones, restQuats, mappedLimbCount } = extractHumanoidBones(cloned);
   const boneRest = buildBoneRestTable(cloned, bones);
+  const fingerCurls = buildFingerCurls(cloned, bones);
   const hasSkeleton = Boolean(
     bones.leftArm ||
       bones.rightArm ||
@@ -1337,16 +1862,28 @@ export function instantiateCharacterGlb(characterId: CharacterId): LoadedGlbInst
       bones.spine ||
       bones.hips,
   );
+  const hasArms = Boolean(
+    hasSkeleton &&
+      bones.leftArm &&
+      bones.rightArm &&
+      (bones.leftForeArm || bones.leftHand) &&
+      (bones.rightForeArm || bones.rightHand),
+  );
+  const dominantColorHex =
+    hitFlashMaterials.find((rec) => rec.mat.color)?.mat.color.getHex() ?? 0xc89a72;
 
   return {
     group: cloned,
     bones,
     boneRest,
     restQuats,
+    fingerCurls,
     hasSkeleton,
+    hasArms,
     mappedLimbCount,
     meshes,
     hitFlashMaterials,
     hipsRestY: bones.hips ? bones.hips.position.y : 0,
+    dominantColorHex,
   };
 }

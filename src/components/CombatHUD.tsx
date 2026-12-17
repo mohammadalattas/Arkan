@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Volume2,
   VolumeX,
@@ -61,6 +61,19 @@ const FighterHealthCard: React.FC<{
   compact?: boolean;
 }> = ({ fighter, alignRight = false, compact = false }) => {
   const pct = Math.max(0, Math.min(100, (fighter.hp / fighter.maxHp) * 100));
+  const [delayedPct, setDelayedPct] = useState(pct);
+
+  useEffect(() => {
+    if (pct >= delayedPct) {
+      setDelayedPct(pct);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDelayedPct(pct);
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [pct, delayedPct]);
+
   const styleCfg = getFightStyleConfig(fighter.style);
   const country = getCountryOption(fighter.countryCode || 'US');
   const barColor = fighter.isKO
@@ -68,23 +81,25 @@ const FighterHealthCard: React.FC<{
     : pct <= 25
       ? 'bg-red-500'
       : fighter.isPlayer
-        ? 'bg-amber-500'
+        ? 'bg-gradient-to-r from-amber-500 to-amber-300'
         : fighter.team === 0
-          ? 'bg-emerald-500'
-          : 'bg-red-500';
+          ? 'bg-gradient-to-r from-emerald-500 to-emerald-400'
+          : 'bg-gradient-to-r from-red-600 to-rose-400';
 
   return (
     <div
-      className={`flex items-center gap-1.5 sm:gap-2.5 bg-[#0E1117]/90 border border-white/12 rounded-lg min-w-0 ${
-        compact ? 'px-1.5 py-1 sm:px-2.5 sm:py-1.5' : 'px-2 py-1 sm:px-3 sm:py-2'
-      } ${alignRight ? 'flex-row-reverse text-right' : 'flex-row text-left'} ${
-        fighter.isKO ? 'opacity-50' : ''
-      }`}
+      className={`flex items-center gap-1.5 sm:gap-2.5 bg-[#0C0F15]/92 border rounded-lg min-w-0 shadow-lg ${
+        fighter.isPlayer ? 'border-amber-400/35' : 'border-white/14'
+      } ${compact ? 'px-1.5 py-1 sm:px-2.5 sm:py-1.5' : 'px-2 py-1 sm:px-3 sm:py-2'} ${
+        alignRight ? 'flex-row-reverse text-right' : 'flex-row text-left'
+      } ${fighter.isKO ? 'opacity-50' : ''}`}
     >
       <div
         className={`${
           compact ? 'w-7 h-7 sm:w-9 sm:h-9' : 'w-8 h-8 sm:w-11 sm:h-11'
-        } rounded-md overflow-hidden bg-[#1a1f29] border border-white/15 shrink-0`}
+        } rounded-md overflow-hidden bg-[#1a1f29] border ${
+          fighter.isPlayer ? 'border-amber-400/50' : 'border-white/15'
+        } shrink-0`}
       >
         <img
           src={fighter.portraitUrl}
@@ -119,9 +134,17 @@ const FighterHealthCard: React.FC<{
           </span>
         </div>
 
-        <div className="relative h-2 sm:h-2.5 w-full bg-slate-800 rounded-sm overflow-hidden mt-1">
+        <div className="relative h-2 sm:h-2.5 w-full bg-slate-900 border border-white/10 rounded-sm overflow-hidden mt-1">
           <div
-            className={`h-full transition-transform duration-100 origin-left ${barColor}`}
+            className="absolute inset-0 h-full bg-white/75 transition-transform duration-500 ease-out"
+            style={{
+              width: '100%',
+              transform: `scaleX(${delayedPct / 100})`,
+              transformOrigin: alignRight ? 'right' : 'left',
+            }}
+          />
+          <div
+            className={`relative h-full transition-transform duration-100 ${barColor}`}
             style={{
               width: '100%',
               transform: `scaleX(${pct / 100})`,
@@ -129,9 +152,9 @@ const FighterHealthCard: React.FC<{
             }}
           />
           <div className="absolute inset-0 grid grid-cols-4 pointer-events-none">
-            <div className="border-r border-black/35" />
-            <div className="border-r border-black/35" />
-            <div className="border-r border-black/35" />
+            <div className="border-r border-black/40" />
+            <div className="border-r border-black/40" />
+            <div className="border-r border-black/40" />
             <div />
           </div>
         </div>
@@ -212,9 +235,25 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
 
   const isHead = hud.playerAimZone === 'head';
   const useCenterReticle = hud.cameraMode === 'fps' || touchControlsEnabled;
+  const lowHpRatio =
+    !isViewerOnly && player && !player.isKO && player.hp <= 25
+      ? Math.max(0.18, ((25 - player.hp) / 25) * 0.42 + 0.18)
+      : 0;
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none select-none overflow-hidden">
+      {/* Low-HP Peripheral Crimson Vignette */}
+      {lowHpRatio > 0 && (
+        <div
+          className="fixed inset-0 z-10 pointer-events-none transition-opacity duration-300"
+          style={{
+            opacity: lowHpRatio,
+            background:
+              'radial-gradient(circle at 50% 50%, rgba(185,28,28,0) 52%, rgba(153,27,27,0.82) 100%)',
+          }}
+        />
+      )}
+
       {/* Manual Multi-Touch Mobile Fight Pad (Active Fighter Only) */}
       {!isViewerOnly && touchControlsEnabled && (
         <MobileFightControls
@@ -428,49 +467,57 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
       {!isViewerOnly &&
         (useCenterReticle ? (
           <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-20 pointer-events-none flex flex-col items-center">
-            <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <svg width="44" height="44" viewBox="0 0 44 44" fill="none" aria-hidden="true">
+              {/* Tactical Outer Corner Brackets */}
+              <path
+                d={isHead ? 'M9 14V9H14M30 9H35V14M35 30V35H30M14 35H9V30' : 'M7 13V7H13M31 7H37V13M37 31V37H31M13 37H7V31'}
+                stroke={isHead ? '#EF4444' : '#94A3B8'}
+                strokeWidth="1.5"
+                strokeLinecap="square"
+                strokeOpacity={isHead ? 0.95 : 0.65}
+              />
               <line
-                x1="18"
-                y1="3"
-                x2="18"
-                y2="11"
+                x1="22"
+                y1="6"
+                x2="22"
+                y2="15"
                 stroke={isHead ? '#EF4444' : '#F59E0B'}
                 strokeWidth="2"
                 strokeLinecap="round"
               />
               <line
-                x1="18"
-                y1="25"
-                x2="18"
-                y2="33"
+                x1="22"
+                y1="29"
+                x2="22"
+                y2="38"
                 stroke={isHead ? '#EF4444' : '#F59E0B'}
                 strokeWidth="2"
                 strokeLinecap="round"
               />
               <line
-                x1="3"
-                y1="18"
-                x2="11"
-                y2="18"
+                x1="6"
+                y1="22"
+                x2="15"
+                y2="22"
                 stroke={isHead ? '#EF4444' : '#F59E0B'}
                 strokeWidth="2"
                 strokeLinecap="round"
               />
               <line
-                x1="25"
-                y1="18"
-                x2="33"
-                y2="18"
+                x1="29"
+                y1="22"
+                x2="38"
+                y2="22"
                 stroke={isHead ? '#EF4444' : '#F59E0B'}
                 strokeWidth="2"
                 strokeLinecap="round"
               />
-              <circle cx="18" cy="18" r="2.2" fill={isHead ? '#EF4444' : '#F8FAFC'} />
+              <circle cx="22" cy="22" r="2.2" fill={isHead ? '#EF4444' : '#F8FAFC'} />
             </svg>
             <span
               translate="no"
-              className={`notranslate mt-1 text-[10px] font-mono-nums font-bold px-1.5 py-0.5 rounded bg-black/70 whitespace-nowrap ${
-                isHead ? 'text-red-400' : 'text-amber-300'
+              className={`notranslate mt-1 text-[10px] font-mono-nums font-bold px-2 py-0.5 rounded border bg-black/75 tracking-wider whitespace-nowrap ${
+                isHead ? 'text-red-400 border-red-500/40' : 'text-amber-300 border-amber-400/25'
               }`}
             >
               {hud.lockedTargetDowned && isHead

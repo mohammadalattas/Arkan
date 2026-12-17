@@ -89,6 +89,18 @@ service cloud.firestore {
       return ('subscriptionPaymentNote' in data) ? data.subscriptionPaymentNote : '';
     }
 
+    function existingFlagStatus(data) {
+      return ('flagStatus' in data) ? data.flagStatus : 'active';
+    }
+
+    function existingSongStatus(data) {
+      return ('songStatus' in data) ? data.songStatus : 'active';
+    }
+
+    function existingStat(data, key) {
+      return (key in data && data[key] is number) ? data[key] : 0;
+    }
+
     function isPlayerFrozen(uid) {
       let p = get(/databases/$(database)/documents/players/$(uid)).data;
       return ('subscriptionStatus' in p) && (
@@ -434,29 +446,54 @@ service cloud.firestore {
         && isVerifiedUser()
         && isValidPlayerProfile(incoming(), uid)
         && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+        && (
+          ('createdAt' in existing() && existing().createdAt is timestamp)
+            ? incoming().createdAt == existing().createdAt
+            : incoming().createdAt == request.time
+        )
         && incoming().updatedAt == request.time
         && (
           // Admin moderation & monthly subscription verification / freeze / unfreeze
           isAdmin()
           || (
-            // Owner one-time backfill of subscription fields on legacy docs
+            // Owner one-time backfill of missing legacy fields (existing values stay immutable)
             isOwner(uid)
-            && !('subscriptionStatus' in existing())
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote', 'updatedAt'
+            && !existing().keys().hasAll([
+              'displayName', 'countryCode', 'countryName',
+              'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
+              'adSlotPriceUsd', 'paymentLink', 'flagImageUrl', 'flagStatus',
+              'entranceSongUrl', 'entranceSongTitle', 'songStatus',
+              'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
+              'createdAt'
             ])
-            && incoming().subscriptionDueUsd == 0
-            && incoming().subscriptionDueAt == null
-            && incoming().subscriptionStatus == 'clear'
-            && incoming().subscriptionPaymentNote == ''
-          )
-          || (
-            // Owner one-time backfill of paymentLink on legacy docs
-            isOwner(uid)
-            && !('paymentLink' in existing())
-            && incoming().diff(existing()).affectedKeys().hasOnly(['paymentLink', 'updatedAt'])
-            && incoming().paymentLink == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'countryCode', 'countryName',
+              'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
+              'adSlotPriceUsd', 'paymentLink', 'flagImageUrl', 'flagStatus',
+              'entranceSongUrl', 'entranceSongTitle', 'songStatus',
+              'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
+              'createdAt', 'updatedAt'
+            ])
+            && (!('displayName' in existing()) || incoming().displayName == existing().displayName)
+            && (!('countryCode' in existing()) || incoming().countryCode == existing().countryCode)
+            && (!('countryName' in existing()) || incoming().countryName == existing().countryName)
+            && (!('adSlotPriceUsd' in existing()) || incoming().adSlotPriceUsd == existing().adSlotPriceUsd)
+            && (!('paymentLink' in existing()) ? incoming().paymentLink == '' : incoming().paymentLink == existing().paymentLink)
+            && (!('flagImageUrl' in existing()) ? incoming().flagImageUrl == '' : incoming().flagImageUrl == existing().flagImageUrl)
+            && (!('entranceSongUrl' in existing()) ? incoming().entranceSongUrl == '' : incoming().entranceSongUrl == existing().entranceSongUrl)
+            && (!('entranceSongTitle' in existing()) || incoming().entranceSongTitle == existing().entranceSongTitle)
+            && (!('points' in existing()) ? incoming().points == 0 : incoming().points == existing().points)
+            && (!('wins' in existing()) ? incoming().wins == 0 : incoming().wins == existing().wins)
+            && (!('losses' in existing()) ? incoming().losses == 0 : incoming().losses == existing().losses)
+            && (!('kos' in existing()) ? incoming().kos == 0 : incoming().kos == existing().kos)
+            && (!('limbsBroken' in existing()) ? incoming().limbsBroken == 0 : incoming().limbsBroken == existing().limbsBroken)
+            && (!('headshotsLanded' in existing()) ? incoming().headshotsLanded == 0 : incoming().headshotsLanded == existing().headshotsLanded)
+            && (!('flagStatus' in existing()) ? incoming().flagStatus == 'active' : incoming().flagStatus == existing().flagStatus)
+            && (!('songStatus' in existing()) ? incoming().songStatus == 'active' : incoming().songStatus == existing().songStatus)
+            && (!('subscriptionDueUsd' in existing()) ? incoming().subscriptionDueUsd == 0 : incoming().subscriptionDueUsd == existing().subscriptionDueUsd)
+            && (!('subscriptionDueAt' in existing()) ? incoming().subscriptionDueAt == null : incoming().subscriptionDueAt == existing().subscriptionDueAt)
+            && (!('subscriptionStatus' in existing()) ? incoming().subscriptionStatus == 'clear' : incoming().subscriptionStatus == existing().subscriptionStatus)
+            && (!('subscriptionPaymentNote' in existing()) ? incoming().subscriptionPaymentNote == '' : incoming().subscriptionPaymentNote == existing().subscriptionPaymentNote)
           )
           || (
             // Owner updates profile/stats (blocked while frozen; cannot reduce subscription due or clear status)
@@ -468,17 +505,17 @@ service cloud.firestore {
               'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
               'updatedAt'
             ])
-            && incoming().flagStatus == existing().flagStatus
-            && incoming().songStatus == existing().songStatus
+            && incoming().flagStatus == existingFlagStatus(existing())
+            && incoming().songStatus == existingSongStatus(existing())
             && incoming().subscriptionDueUsd == existingSubDue(existing())
             && incoming().subscriptionStatus == existingSubStatus(existing())
             && incoming().subscriptionPaymentNote == existingSubNote(existing())
-            && incoming().points >= existing().points && incoming().points <= existing().points + 500
-            && incoming().wins >= existing().wins && incoming().wins <= existing().wins + 1
-            && incoming().losses >= existing().losses && incoming().losses <= existing().losses + 1
-            && incoming().kos >= existing().kos && incoming().kos <= existing().kos + 5
-            && incoming().limbsBroken >= existing().limbsBroken && incoming().limbsBroken <= existing().limbsBroken + 5
-            && incoming().headshotsLanded >= existing().headshotsLanded && incoming().headshotsLanded <= existing().headshotsLanded + 20
+            && incoming().points >= existingStat(existing(), 'points') && incoming().points <= existingStat(existing(), 'points') + 500
+            && incoming().wins >= existingStat(existing(), 'wins') && incoming().wins <= existingStat(existing(), 'wins') + 1
+            && incoming().losses >= existingStat(existing(), 'losses') && incoming().losses <= existingStat(existing(), 'losses') + 1
+            && incoming().kos >= existingStat(existing(), 'kos') && incoming().kos <= existingStat(existing(), 'kos') + 5
+            && incoming().limbsBroken >= existingStat(existing(), 'limbsBroken') && incoming().limbsBroken <= existingStat(existing(), 'limbsBroken') + 5
+            && incoming().headshotsLanded >= existingStat(existing(), 'headshotsLanded') && incoming().headshotsLanded <= existingStat(existing(), 'headshotsLanded') + 20
           )
           || (
             // Owner accrues 20% platform subscription fee when confirming a sponsored ad

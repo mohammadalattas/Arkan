@@ -10,7 +10,7 @@ import {
   signOut,
   User,
 } from 'firebase/auth';
-import { getFirestore } from 'firebase/firestore';
+import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 
 interface FirebaseAppletConfig {
   apiKey?: string;
@@ -52,6 +52,17 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export const ADMIN_EMAIL = 'mohammad.attas@gmail.com';
+
+async function testConnection(): Promise<void> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+  }
+}
+void testConnection();
 
 const READ_QUOTA_COOLDOWN_KEY = 'arkan_firestore_read_quota_until_v2';
 const WRITE_QUOTA_COOLDOWN_KEY = 'arkan_firestore_write_quota_until_v2';

@@ -178,6 +178,49 @@ function saveCachedActiveAds(ads: SponsoredAd[]): void {
   }
 }
 
+function buildMissingLegacyPlayerPatch(
+  raw: Record<string, unknown>,
+): Record<string, unknown> | null {
+  const patch: Record<string, unknown> = {};
+  if (!('displayName' in raw) || typeof raw.displayName !== 'string' || !raw.displayName.trim()) {
+    patch.displayName = 'Arkan Fighter';
+  }
+  if (!('countryCode' in raw) || typeof raw.countryCode !== 'string' || !/^[A-Z]{2}$/.test(raw.countryCode)) {
+    patch.countryCode = 'US';
+  }
+  if (!('countryName' in raw) || typeof raw.countryName !== 'string' || raw.countryName.trim().length < 2) {
+    patch.countryName = 'United States';
+  }
+  if (!('points' in raw) || typeof raw.points !== 'number') patch.points = 0;
+  if (!('wins' in raw) || typeof raw.wins !== 'number') patch.wins = 0;
+  if (!('losses' in raw) || typeof raw.losses !== 'number') patch.losses = 0;
+  if (!('kos' in raw) || typeof raw.kos !== 'number') patch.kos = 0;
+  if (!('limbsBroken' in raw) || typeof raw.limbsBroken !== 'number') patch.limbsBroken = 0;
+  if (!('headshotsLanded' in raw) || typeof raw.headshotsLanded !== 'number') patch.headshotsLanded = 0;
+  if (!('adSlotPriceUsd' in raw) || typeof raw.adSlotPriceUsd !== 'number') patch.adSlotPriceUsd = 50;
+  if (!('paymentLink' in raw) || typeof raw.paymentLink !== 'string') patch.paymentLink = '';
+  if (!('flagImageUrl' in raw) || typeof raw.flagImageUrl !== 'string') patch.flagImageUrl = '';
+  if (!('flagStatus' in raw)) patch.flagStatus = 'active';
+  if (!('entranceSongUrl' in raw) || typeof raw.entranceSongUrl !== 'string') patch.entranceSongUrl = '';
+  if (!('entranceSongTitle' in raw) || typeof raw.entranceSongTitle !== 'string') {
+    patch.entranceSongTitle = 'Arkan Arena Walkout';
+  }
+  if (!('songStatus' in raw)) patch.songStatus = 'active';
+  if (!('subscriptionDueUsd' in raw) || typeof raw.subscriptionDueUsd !== 'number') {
+    patch.subscriptionDueUsd = 0;
+  }
+  if (!('subscriptionDueAt' in raw)) patch.subscriptionDueAt = null;
+  if (!('subscriptionStatus' in raw)) patch.subscriptionStatus = 'clear';
+  if (!('subscriptionPaymentNote' in raw) || typeof raw.subscriptionPaymentNote !== 'string') {
+    patch.subscriptionPaymentNote = '';
+  }
+  if (!('createdAt' in raw) || raw.createdAt == null) patch.createdAt = serverTimestamp();
+
+  if (Object.keys(patch).length === 0) return null;
+  patch.updatedAt = serverTimestamp();
+  return patch;
+}
+
 export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
   if (isFirestoreReadQuotaExceeded()) {
     return buildFallbackProfileFromUser(user);
@@ -194,6 +237,16 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       const rawData = snap.data() as Partial<PlayerProfile> & { uid: string };
       const profile = normalizeProfile(rawData);
 
+      // One-time backfill of any missing schema fields on legacy player docs
+      const legacyPatch = buildMissingLegacyPlayerPatch(rawData as unknown as Record<string, unknown>);
+      if (legacyPatch && !isFirestoreWriteQuotaExceeded() && user.emailVerified) {
+        await updateDoc(publicRef, legacyPatch)
+          .then(() => clearFirestoreWriteQuotaExceeded())
+          .catch((err) => {
+            if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
+          });
+      }
+
       // Only write back on profile load when freezing an overdue unpaid subscription
       const dueMs = timestampToMillis(profile.subscriptionDueAt);
       const shouldFreeze =
@@ -204,7 +257,7 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
 
       if (shouldFreeze) {
         profile.subscriptionStatus = 'frozen';
-        if (!isFirestoreWriteQuotaExceeded()) {
+        if (!isFirestoreWriteQuotaExceeded() && user.emailVerified) {
           await updateDoc(publicRef, {
             subscriptionStatus: 'frozen',
             updatedAt: serverTimestamp(),
@@ -225,7 +278,7 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
         privAlreadySynced = false;
       }
 
-      if (!privAlreadySynced && !isFirestoreWriteQuotaExceeded()) {
+      if (!privAlreadySynced && !isFirestoreWriteQuotaExceeded() && user.emailVerified) {
         const privSnap = await getDoc(privateRef).catch((err) => {
           if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
           return null;
@@ -329,6 +382,19 @@ export async function updatePlayerProfile(
     entranceSongTitle: string;
   },
 ): Promise<PlayerProfile> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Please sign in with Google before saving your fighter profile.');
+  }
+  if (currentUser.uid !== uid) {
+    throw new Error('Signed-in account mismatch. Please refresh and sign in again.');
+  }
+  if (!currentUser.emailVerified) {
+    throw new Error(
+      'Your Google account email must be verified before saving cloud profile changes.',
+    );
+  }
+
   const ref = doc(db, 'players', uid);
   const country = getCountryOption(updates.countryCode);
   const safePaymentLink = sanitizeOptionalHttpsUrl(updates.paymentLink);
@@ -364,6 +430,65 @@ export async function updatePlayerProfile(
   }
 
   try {
+    const existingSnap = await getDoc(ref).catch((err) => {
+      if (isQuotaError(err)) {
+        markFirestoreQuotaExceededFromError(err);
+        return null;
+      }
+      return null;
+    });
+
+    if (existingSnap && !existingSnap.exists()) {
+      const createdProfile: PlayerProfile = {
+        uid,
+        displayName: safeName,
+        countryCode: country.code,
+        countryName: country.name,
+        points: 0,
+        wins: 0,
+        losses: 0,
+        kos: 0,
+        limbsBroken: 0,
+        headshotsLanded: 0,
+        adSlotPriceUsd: safePrice,
+        paymentLink: safePaymentLink,
+        flagImageUrl: safeFlag,
+        flagStatus: 'active',
+        entranceSongUrl: safeSong,
+        entranceSongTitle: safeTitle,
+        songStatus: 'active',
+        subscriptionDueUsd: 0,
+        subscriptionDueAt: null,
+        subscriptionStatus: 'clear',
+        subscriptionPaymentNote: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(ref, createdProfile);
+      clearFirestoreWriteQuotaExceeded();
+      const normalized = normalizeProfile({
+        ...createdProfile,
+        createdAt: undefined,
+        updatedAt: undefined,
+      });
+      saveCachedPlayerProfile(normalized);
+      return normalized;
+    }
+
+    if (existingSnap?.exists()) {
+      const raw = existingSnap.data() as Record<string, unknown>;
+      const curProfile = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
+      if (isPlayerAccountFrozen(curProfile)) {
+        throw new Error(
+          'Your account is frozen pending your 20% monthly subscription payment. Settle it in Sponsor Ads Control before saving profile edits.',
+        );
+      }
+      const legacyPatch = buildMissingLegacyPlayerPatch(raw);
+      if (legacyPatch) {
+        await updateDoc(ref, legacyPatch);
+      }
+    }
+
     await updateDoc(ref, {
       displayName: safeName,
       countryCode: country.code,

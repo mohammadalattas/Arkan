@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getImageProxyUrl, isSafeHttpsMediaUrl, normalizeMediaUrl } from './mediaUrl';
-import { CharacterConfig, SponsoredAd } from './types';
+import { ArenaId, CharacterConfig, SponsoredAd } from './types';
 
 function createCanvas(width = 512, height = width): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement('canvas');
@@ -27,6 +27,67 @@ function finalizeTexture(
   }
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * Converts a grayscale height canvas into a crisp Tangent-Space RGB Normal Map
+ * via a wrap-aware 3x3 Sobel operator so skin pores, leather pebble grain,
+ * fabric weaves, asphalt cracks, and sand ripples catch directional specular light realistically.
+ */
+function heightCanvasToNormalTexture(
+  heightCanvas: HTMLCanvasElement,
+  strength: number,
+  anisotropy: number,
+  repeatX = 1,
+  repeatY = repeatX,
+): THREE.CanvasTexture {
+  const w = heightCanvas.width;
+  const h = heightCanvas.height;
+  const srcCtx = heightCanvas.getContext('2d')!;
+  const src = srcCtx.getImageData(0, 0, w, h).data;
+
+  const [outCanvas, outCtx] = createCanvas(w, h);
+  const outImg = outCtx.createImageData(w, h);
+  const dst = outImg.data;
+
+  const sampleH = (x: number, y: number): number => {
+    const wx = ((x % w) + w) % w;
+    const wy = ((y % h) + h) % h;
+    return src[(wy * w + wx) * 4] / 255;
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sampleH(x - 1, y - 1);
+      const t = sampleH(x, y - 1);
+      const tr = sampleH(x + 1, y - 1);
+      const l = sampleH(x - 1, y);
+      const r = sampleH(x + 1, y);
+      const bl = sampleH(x - 1, y + 1);
+      const b = sampleH(x, y + 1);
+      const br = sampleH(x + 1, y + 1);
+
+      const dX = tr + 2 * r + br - (tl + 2 * l + bl);
+      const dY = bl + 2 * b + br - (tl + 2 * t + tr);
+
+      let nx = -dX * strength;
+      let ny = -dY * strength;
+      let nz = 1.0;
+      const invLen = 1 / Math.hypot(nx, ny, nz);
+      nx *= invLen;
+      ny *= invLen;
+      nz *= invLen;
+
+      const idx = (y * w + x) * 4;
+      dst[idx] = Math.round((nx * 0.5 + 0.5) * 255);
+      dst[idx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      dst[idx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      dst[idx + 3] = 255;
+    }
+  }
+
+  outCtx.putImageData(outImg, 0, 0);
+  return finalizeTexture(outCanvas, anisotropy, false, repeatX, repeatY);
 }
 
 function loadCanvasSafeImage(rawUrl: string, onLoad: (img: HTMLImageElement) => void): void {
@@ -86,15 +147,116 @@ function drawImageCover(
 export interface PBRMapSet {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
+/**
+ * Builds an arena-calibrated equirectangular IBL environment texture via PMREMGenerator
+ * so sweaty skin, leather MMA gloves, steel ring hardware, polished marble, and wet asphalt
+ * reflect authentic stadium light banks, dusk skies, or sunset horizons.
+ */
+export function createArenaEnvironmentMap(
+  arenaId: ArenaId,
+  renderer: THREE.WebGLRenderer,
+): THREE.Texture {
+  const w = 512;
+  const h = 256;
+  const [canvas, ctx] = createCanvas(w, h);
+
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, h);
+  if (arenaId === 'ring') {
+    skyGrad.addColorStop(0, '#0a0f1d');
+    skyGrad.addColorStop(0.45, '#172036');
+    skyGrad.addColorStop(0.55, '#1c1917');
+    skyGrad.addColorStop(1, '#0b0d12');
+  } else if (arenaId === 'street') {
+    skyGrad.addColorStop(0, '#0f172a');
+    skyGrad.addColorStop(0.38, '#283655');
+    skyGrad.addColorStop(0.5, '#643828');
+    skyGrad.addColorStop(0.56, '#1f232b');
+    skyGrad.addColorStop(1, '#0c0e13');
+  } else if (arenaId === 'mall') {
+    skyGrad.addColorStop(0, '#f8fafc');
+    skyGrad.addColorStop(0.32, '#dbeafe');
+    skyGrad.addColorStop(0.52, '#cbd5e1');
+    skyGrad.addColorStop(0.75, '#78716c');
+    skyGrad.addColorStop(1, '#44403c');
+  } else {
+    // Sunset beach
+    skyGrad.addColorStop(0, '#1e3a5f');
+    skyGrad.addColorStop(0.3, '#c2410c');
+    skyGrad.addColorStop(0.48, '#fbbf24');
+    skyGrad.addColorStop(0.54, '#0e7490');
+    skyGrad.addColorStop(0.78, '#926c43');
+    skyGrad.addColorStop(1, '#573d24');
+  }
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Soft studio/arena overhead specular light banks
+  const addLightPanel = (
+    cx: number,
+    cy: number,
+    rx: number,
+    ry: number,
+    rgbaCore: string,
+    rgbaEdge: string,
+  ) => {
+    const g = ctx.createRadialGradient(cx, cy, 2, cx, cy, Math.max(rx, ry));
+    g.addColorStop(0, rgbaCore);
+    g.addColorStop(0.45, rgbaEdge);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(1, ry / Math.max(1, rx));
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(0, 0, rx, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  };
+
+  if (arenaId === 'ring') {
+    for (let i = 0; i < 6; i++) {
+      const lx = (i + 0.5) * (w / 6);
+      addLightPanel(lx, 52, 42, 22, 'rgba(255,248,232,0.52)', 'rgba(253,224,172,0.16)');
+    }
+    addLightPanel(w * 0.25, 112, 48, 20, 'rgba(96,165,250,0.28)', 'rgba(59,130,246,0.08)');
+    addLightPanel(w * 0.75, 112, 48, 20, 'rgba(251,146,60,0.28)', 'rgba(249,115,22,0.08)');
+  } else if (arenaId === 'street') {
+    for (let i = 0; i < 4; i++) {
+      addLightPanel((i + 0.5) * (w / 4), 86, 38, 26, 'rgba(255,214,153,0.48)', 'rgba(245,158,11,0.14)');
+    }
+    addLightPanel(w * 0.18, 56, 60, 28, 'rgba(147,197,253,0.26)', 'rgba(59,130,246,0.06)');
+  } else if (arenaId === 'mall') {
+    for (let i = 0; i < 5; i++) {
+      addLightPanel((i + 0.5) * (w / 5), 42, 44, 18, 'rgba(255,255,255,0.46)', 'rgba(226,232,240,0.18)');
+    }
+  } else {
+    addLightPanel(w * 0.36, 112, 54, 48, 'rgba(255,251,220,0.56)', 'rgba(251,191,36,0.22)');
+    addLightPanel(w * 0.72, 68, 70, 32, 'rgba(254,215,170,0.32)', 'rgba(251,146,60,0.10)');
+  }
+
+  const equirect = new THREE.CanvasTexture(canvas);
+  equirect.colorSpace = THREE.SRGBColorSpace;
+  equirect.mapping = THREE.EquirectangularReflectionMapping;
+
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const envTex = pmrem.fromEquirectangular(equirect).texture;
+  equirect.dispose();
+  pmrem.dispose();
+  return envTex;
+}
+
 export function createContactShadowTexture(): THREE.CanvasTexture {
   const [canvas, ctx] = createCanvas(256);
-  const grad = ctx.createRadialGradient(128, 128, 8, 128, 128, 122);
-  grad.addColorStop(0, 'rgba(0, 0, 0, 0.78)');
-  grad.addColorStop(0.52, 'rgba(0, 0, 0, 0.38)');
+  const grad = ctx.createRadialGradient(128, 128, 6, 128, 128, 124);
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.84)');
+  grad.addColorStop(0.42, 'rgba(0, 0, 0, 0.48)');
+  grad.addColorStop(0.75, 'rgba(0, 0, 0, 0.14)');
   grad.addColorStop(1, 'rgba(0, 0, 0, 0.0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 256);
@@ -105,9 +267,9 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
 
 /**
  * Generates high-resolution realistic human skin PBR maps:
- * - Albedo with subsurface warmth variation, vascular undertone, and micro-freckling
- * - Micro-pore & fine skin-crease bump map
- * - Sweat/oil specular roughness variation map
+ * - Albedo with longitudinal muscle belly/groove shading, subsurface warmth, dermal veins & pores
+ * - Fine micro-pore, hair-follicle, knuckle/wrist crease bump + Sobel tangent-space normalMap
+ * - Sweat/skin-oil specular roughness variation map
  */
 export function createSkinPBRMaps(baseHex: number, anisotropy: number): PBRMapSet {
   const size = 512;
@@ -115,6 +277,7 @@ export function createSkinPBRMaps(baseHex: number, anisotropy: number): PBRMapSe
   const rBase = Math.round(baseColor.r * 255);
   const gBase = Math.round(baseColor.g * 255);
   const bBase = Math.round(baseColor.b * 255);
+  const lum = (0.299 * rBase + 0.587 * gBase + 0.114 * bBase) / 255;
 
   const [albedoC, aCtx] = createCanvas(size);
   const [bumpC, bCtx] = createCanvas(size);
@@ -126,25 +289,64 @@ export function createSkinPBRMaps(baseHex: number, anisotropy: number): PBRMapSe
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
 
-  rCtx.fillStyle = '#787878';
+  rCtx.fillStyle = lum < 0.25 ? '#c8c8c8' : '#d4d4d4';
   rCtx.fillRect(0, 0, size, size);
 
-  // Anatomical subsurface tone mottling
-  for (let i = 0; i < 160; i++) {
+  // Longitudinal anatomical muscle-belly & extensor tendon striations
+  const muscleBands = 4;
+  for (let m = 0; m < muscleBands; m++) {
+    const cx = ((m + 0.5) / muscleBands) * size;
+    const bandW = size / muscleBands;
+    const mg = aCtx.createLinearGradient(cx - bandW * 0.5, 0, cx + bandW * 0.5, 0);
+    const grooveDark = 0.78;
+    const ridgeLift = lum < 0.25 ? 1.22 : 1.09;
+    mg.addColorStop(
+      0,
+      `rgba(${Math.round(rBase * grooveDark)}, ${Math.round(gBase * grooveDark)}, ${Math.round(bBase * grooveDark)}, 0.34)`,
+    );
+    mg.addColorStop(
+      0.5,
+      `rgba(${Math.min(255, Math.round(rBase * ridgeLift + 8))}, ${Math.min(255, Math.round(gBase * ridgeLift + 5))}, ${Math.min(255, Math.round(bBase * ridgeLift + 3))}, 0.22)`,
+    );
+    mg.addColorStop(
+      1,
+      `rgba(${Math.round(rBase * grooveDark)}, ${Math.round(gBase * grooveDark)}, ${Math.round(bBase * grooveDark)}, 0.34)`,
+    );
+    aCtx.fillStyle = mg;
+    aCtx.fillRect(cx - bandW * 0.5, 0, bandW, size);
+
+    const bg = bCtx.createLinearGradient(cx - bandW * 0.5, 0, cx + bandW * 0.5, 0);
+    bg.addColorStop(0, 'rgba(98,98,98,0.28)');
+    bg.addColorStop(0.5, 'rgba(154,154,154,0.24)');
+    bg.addColorStop(1, 'rgba(98,98,98,0.28)');
+    bCtx.fillStyle = bg;
+    bCtx.fillRect(cx - bandW * 0.5, 0, bandW, size);
+  }
+
+  // Natural hemoglobin warmth around knuckles/joints & subtle darker sun-exposed forearm tone
+  const distalGrad = aCtx.createLinearGradient(0, 0, 0, size);
+  distalGrad.addColorStop(0, `rgba(${Math.min(255, rBase + 22)}, ${Math.max(0, gBase - 2)}, ${Math.max(0, bBase - 8)}, 0.22)`);
+  distalGrad.addColorStop(0.45, 'rgba(0,0,0,0)');
+  distalGrad.addColorStop(1, `rgba(${Math.max(0, rBase - 14)}, ${Math.max(0, gBase - 12)}, ${Math.max(0, bBase - 9)}, 0.18)`);
+  aCtx.fillStyle = distalGrad;
+  aCtx.fillRect(0, 0, size, size);
+
+  // Soft subsurface dermal mottling + subtle natural skin oil variation
+  for (let i = 0; i < 220; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const rad = 18 + Math.random() * 52;
+    const rad = 14 + Math.random() * 44;
     const warm = i % 2 === 0;
     const g = aCtx.createRadialGradient(x, y, 2, x, y, rad);
     if (warm) {
       g.addColorStop(
         0,
-        `rgba(${Math.min(255, rBase + 20)}, ${Math.max(0, gBase - 6)}, ${Math.max(0, bBase - 10)}, 0.14)`,
+        `rgba(${Math.min(255, rBase + 24)}, ${Math.max(0, gBase - 2)}, ${Math.max(0, bBase - 10)}, 0.13)`,
       );
     } else {
       g.addColorStop(
         0,
-        `rgba(${Math.max(0, rBase - 14)}, ${Math.max(0, gBase - 12)}, ${Math.min(255, bBase + 6)}, 0.10)`,
+        `rgba(${Math.max(0, rBase - 16)}, ${Math.max(0, gBase - 13)}, ${Math.min(255, bBase + 5)}, 0.12)`,
       );
     }
     g.addColorStop(1, 'rgba(0,0,0,0)');
@@ -152,50 +354,162 @@ export function createSkinPBRMaps(baseHex: number, anisotropy: number): PBRMapSe
     aCtx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
 
     if (i % 3 === 0) {
-      const rg = rCtx.createRadialGradient(x, y, 1, x, y, rad * 0.8);
-      rg.addColorStop(0, 'rgba(66, 66, 66, 0.38)');
-      rg.addColorStop(1, 'rgba(130, 130, 130, 0)');
+      const rg = rCtx.createRadialGradient(x, y, 1, x, y, rad * 0.85);
+      rg.addColorStop(0, 'rgba(182, 182, 182, 0.28)');
+      rg.addColorStop(1, 'rgba(218, 218, 218, 0)');
       rCtx.fillStyle = rg;
       rCtx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
     }
   }
 
-  // Fine skin pores & micro-texture
-  for (let i = 0; i < 14000; i++) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    const pore = Math.random() > 0.45;
-    bCtx.fillStyle = pore ? 'rgba(92,92,92,0.45)' : 'rgba(165,165,165,0.35)';
-    bCtx.fillRect(x, y, 1.5, 1.5);
-
-    if (i % 4 === 0) {
-      const delta = pore ? -8 : 7;
-      aCtx.fillStyle = `rgba(${THREE.MathUtils.clamp(rBase + delta, 0, 255)}, ${THREE.MathUtils.clamp(gBase + delta, 0, 255)}, ${THREE.MathUtils.clamp(bBase + delta, 0, 255)}, 0.25)`;
-      aCtx.fillRect(x, y, 2, 2);
-    }
-  }
-
-  bCtx.strokeStyle = 'rgba(105,105,105,0.22)';
-  bCtx.lineWidth = 1;
-  for (let i = 0; i < 120; i++) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
+  // Subtle branching anatomical veins + faint bump relief
+  const veinAlpha = lum < 0.22 ? 0.18 : 0.11;
+  aCtx.strokeStyle = `rgba(${Math.max(0, Math.round(rBase * 0.68))}, ${Math.max(0, Math.round(gBase * 0.84))}, ${Math.min(255, Math.round(bBase * 1.14 + 12))}, ${veinAlpha})`;
+  aCtx.lineWidth = 2.4;
+  bCtx.strokeStyle = 'rgba(164,164,164,0.28)';
+  bCtx.lineWidth = 2.5;
+  for (let v = 0; v < 8; v++) {
+    let vx = (v / 8) * size + Math.random() * 34;
+    let vy = 0;
+    aCtx.beginPath();
     bCtx.beginPath();
-    bCtx.moveTo(x, y);
-    bCtx.lineTo(x + (Math.random() - 0.5) * 20, y + (Math.random() - 0.5) * 8);
+    aCtx.moveTo(vx, vy);
+    bCtx.moveTo(vx, vy);
+    for (let s = 0; s < 12; s++) {
+      vx += (Math.random() - 0.5) * 22;
+      vy += size / 12;
+      aCtx.lineTo(vx, vy);
+      bCtx.lineTo(vx, vy);
+    }
+    aCtx.stroke();
     bCtx.stroke();
   }
 
-  const map = finalizeTexture(albedoC, anisotropy, true, 2, 2);
-  const bumpMap = finalizeTexture(bumpC, anisotropy, false, 2, 2);
-  const roughnessMap = finalizeTexture(roughC, anisotropy, false, 2, 2);
+  // Soft organic dermal pores & fine skin texture cells (smooth arcs instead of harsh blocks)
+  for (let i = 0; i < 12000; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const pore = Math.random() > 0.44;
+    const rad = 0.75 + Math.random() * 0.8;
+    bCtx.fillStyle = pore ? 'rgba(92,92,92,0.34)' : 'rgba(166,166,166,0.28)';
+    bCtx.beginPath();
+    bCtx.arc(x, y, rad, 0, Math.PI * 2);
+    bCtx.fill();
+
+    if (i % 4 === 0) {
+      const delta = pore ? -8 : 7;
+      aCtx.fillStyle = `rgba(${THREE.MathUtils.clamp(rBase + delta, 0, 255)}, ${THREE.MathUtils.clamp(gBase + delta, 0, 255)}, ${THREE.MathUtils.clamp(bBase + delta, 0, 255)}, 0.16)`;
+      aCtx.beginPath();
+      aCtx.arc(x, y, rad * 1.15, 0, Math.PI * 2);
+      aCtx.fill();
+    }
+  }
+
+  // Realistic knuckle/wrist skin crease micro-folds
+  bCtx.strokeStyle = 'rgba(96,96,96,0.3)';
+  bCtx.lineWidth = 1.1;
+  aCtx.strokeStyle = `rgba(${Math.max(0, rBase - 20)}, ${Math.max(0, gBase - 16)}, ${Math.max(0, bBase - 14)}, 0.12)`;
+  aCtx.lineWidth = 0.9;
+  for (let i = 0; i < 240; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const dx = (Math.random() - 0.5) * 28;
+    const dy = (Math.random() - 0.5) * 6;
+    bCtx.beginPath();
+    bCtx.moveTo(x, y);
+    bCtx.lineTo(x + dx, y + dy);
+    bCtx.stroke();
+    if (i % 2 === 0) {
+      aCtx.beginPath();
+      aCtx.moveTo(x, y);
+      aCtx.lineTo(x + dx, y + dy);
+      aCtx.stroke();
+    }
+  }
+
+  const map = finalizeTexture(albedoC, anisotropy, true, 1, 1);
+  const bumpMap = finalizeTexture(bumpC, anisotropy, false, 1, 1);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 1.65, anisotropy, 1, 1);
+  const roughnessMap = finalizeTexture(roughC, anisotropy, false, 1, 1);
   return {
     map,
     bumpMap,
+    normalMap,
     roughnessMap,
     dispose: () => {
       map.dispose();
       bumpMap.dispose();
+      normalMap.dispose();
+      roughnessMap.dispose();
+    },
+  };
+}
+
+/**
+ * Generates woven cotton athletic hand-wrap / wrist-tape / Muay Thai ankle-wrap PBR maps
+ */
+export function createWristWrapPBRMaps(
+  baseHex: number,
+  stripeHex: number,
+  anisotropy: number,
+): PBRMapSet {
+  const size = 256;
+  const baseColor = new THREE.Color(baseHex);
+  const stripeColor = new THREE.Color(stripeHex);
+  const [albedoC, aCtx] = createCanvas(size);
+  const [bumpC, bCtx] = createCanvas(size);
+  const [roughC, rCtx] = createCanvas(size);
+
+  aCtx.fillStyle = `#${baseColor.getHexString()}`;
+  aCtx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+  rCtx.fillStyle = '#d8d8d8';
+  rCtx.fillRect(0, 0, size, size);
+
+  // Overlapping spiral bandage wrap bands
+  for (let y = 0; y < size; y += 28) {
+    const grad = aCtx.createLinearGradient(0, y, 0, y + 28);
+    grad.addColorStop(0, 'rgba(0,0,0,0.22)');
+    grad.addColorStop(0.15, 'rgba(255,255,255,0.08)');
+    grad.addColorStop(0.85, 'rgba(0,0,0,0.04)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.26)');
+    aCtx.fillStyle = grad;
+    aCtx.fillRect(0, y, size, 28);
+
+    const bGrad = bCtx.createLinearGradient(0, y, 0, y + 28);
+    bGrad.addColorStop(0, '#505050');
+    bGrad.addColorStop(0.2, '#a8a8a8');
+    bGrad.addColorStop(0.85, '#868686');
+    bGrad.addColorStop(1, '#484848');
+    bCtx.fillStyle = bGrad;
+    bCtx.fillRect(0, y, size, 28);
+  }
+
+  // Accent tape trim stripe
+  aCtx.fillStyle = `#${stripeColor.getHexString()}`;
+  aCtx.fillRect(0, size * 0.42, size, 12);
+
+  // Fine cotton gauze weave
+  for (let i = 0; i < size; i += 4) {
+    bCtx.fillStyle = 'rgba(255,255,255,0.14)';
+    bCtx.fillRect(i, 0, 1, size);
+    bCtx.fillRect(0, i, size, 1);
+  }
+
+  const map = finalizeTexture(albedoC, anisotropy, true, 1, 2);
+  const bumpMap = finalizeTexture(bumpC, anisotropy, false, 1, 2);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 2.2, anisotropy, 1, 2);
+  const roughnessMap = finalizeTexture(roughC, anisotropy, false, 1, 2);
+  return {
+    map,
+    bumpMap,
+    normalMap,
+    roughnessMap,
+    dispose: () => {
+      map.dispose();
+      bumpMap.dispose();
+      normalMap.dispose();
       roughnessMap.dispose();
     },
   };
@@ -204,6 +518,7 @@ export function createSkinPBRMaps(baseHex: number, anisotropy: number): PBRMapSe
 /**
  * Generates character-accurate painted anatomical torso shading texture (collarbone, pectorals,
  * sternum shadow, serratus ribs, and defined abdominal striations matching each fighter's portrait).
+ * Aligned with sculpted torso UVs where u = 0.5 (x = 256) is front +Z centerline.
  */
 export function createTorsoShadingMap(config: CharacterConfig, anisotropy: number): THREE.CanvasTexture {
   const size = 512;
@@ -211,43 +526,119 @@ export function createTorsoShadingMap(config: CharacterConfig, anisotropy: numbe
   const r = Math.round(baseColor.r * 255);
   const g = Math.round(baseColor.g * 255);
   const b = Math.round(baseColor.b * 255);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
 
   const [canvas, ctx] = createCanvas(size);
   ctx.fillStyle = `rgb(${r},${g},${b})`;
   ctx.fillRect(0, 0, size, size);
 
+  const shadowAmt = lum < 0.28 ? 36 : 52;
+  const hiAmt = lum < 0.28 ? 44 : 32;
   const shadow = (alpha: number) =>
-    `rgba(${Math.max(0, r - 52)}, ${Math.max(0, g - 44)}, ${Math.max(0, b - 38)}, ${alpha})`;
+    `rgba(${Math.max(0, r - shadowAmt)}, ${Math.max(0, g - Math.round(shadowAmt * 0.85))}, ${Math.max(0, b - Math.round(shadowAmt * 0.72))}, ${alpha})`;
   const highlight = (alpha: number) =>
-    `rgba(${Math.min(255, r + 34)}, ${Math.min(255, g + 28)}, ${Math.min(255, b + 22)}, ${alpha})`;
+    `rgba(${Math.min(255, r + hiAmt)}, ${Math.min(255, g + Math.round(hiAmt * 0.82))}, ${Math.min(255, b + Math.round(hiAmt * 0.65))}, ${alpha})`;
 
-  // Center of front chest on LatheGeometry UV is near x = size * 0.25 or 0.75; draw symmetric shading band
-  // Soft chest highlight & lower-pec shadow across front arc
-  const pecGrad = ctx.createLinearGradient(0, size * 0.12, 0, size * 0.45);
-  pecGrad.addColorStop(0, highlight(0.18));
-  pecGrad.addColorStop(0.58, highlight(0.24));
-  pecGrad.addColorStop(0.75, shadow(0.32));
-  pecGrad.addColorStop(1, 'rgba(0,0,0,0)');
-  ctx.fillStyle = pecGrad;
-  ctx.fillRect(0, size * 0.12, size, size * 0.34);
+  // Front ambient warmth + back/side depth wrap (u=0.5 center front, u=0/1 back spine)
+  const wrapShade = ctx.createLinearGradient(0, 0, size, 0);
+  wrapShade.addColorStop(0, shadow(0.28));
+  wrapShade.addColorStop(0.22, shadow(0.1));
+  wrapShade.addColorStop(0.5, highlight(0.14));
+  wrapShade.addColorStop(0.78, shadow(0.1));
+  wrapShade.addColorStop(1, shadow(0.28));
+  ctx.fillStyle = wrapShade;
+  ctx.fillRect(0, 0, size, size);
 
-  // Subtle horizontal abdominal separation lines
+  // Clavicles & upper chest shelf
+  [-1, 1].forEach((side) => {
+    const cx = 256 + side * 56;
+    const clav = ctx.createRadialGradient(cx, size * 0.16, 4, cx, size * 0.16, 62);
+    clav.addColorStop(0, highlight(0.32));
+    clav.addColorStop(0.55, highlight(0.1));
+    clav.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = clav;
+    ctx.fillRect(cx - 64, size * 0.08, 128, 72);
+
+    // Pectoral volume + sharp lower-pec crease
+    const px = 256 + side * 46;
+    const py = size * 0.285;
+    const pecHi = ctx.createRadialGradient(px, py - 10, 6, px, py, 56);
+    pecHi.addColorStop(0, highlight(0.36));
+    pecHi.addColorStop(0.65, highlight(0.12));
+    pecHi.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = pecHi;
+    ctx.fillRect(px - 60, py - 60, 120, 110);
+
+    ctx.strokeStyle = shadow(0.38);
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(256 + side * 8, size * 0.345);
+    ctx.quadraticCurveTo(px, size * 0.385, px + side * 48, size * 0.325);
+    ctx.stroke();
+  });
+
+  // Central sternum & linea alba vertical furrow
+  const sternal = ctx.createLinearGradient(246, 0, 266, 0);
+  sternal.addColorStop(0, 'rgba(0,0,0,0)');
+  sternal.addColorStop(0.5, shadow(0.34));
+  sternal.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = sternal;
+  ctx.fillRect(246, size * 0.19, 20, size * 0.66);
+
+  // Sculpted 6-pack abdominal pads & tendinous inscriptions
   for (let row = 0; row < 3; row++) {
-    const y = size * (0.48 + row * 0.12);
-    const ag = ctx.createLinearGradient(0, y - 10, 0, y + 14);
-    ag.addColorStop(0, 'rgba(0,0,0,0)');
-    ag.addColorStop(0.5, shadow(0.22));
-    ag.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = ag;
-    ctx.fillRect(0, y - 10, size, 24);
+    const ay = size * (0.47 + row * 0.115);
+    [-1, 1].forEach((side) => {
+      const ax = 256 + side * 25;
+      const ab = ctx.createRadialGradient(ax, ay - 4, 3, ax, ay, 25);
+      ab.addColorStop(0, highlight(0.28));
+      ab.addColorStop(0.7, 'rgba(0,0,0,0)');
+      ab.addColorStop(1, shadow(0.24));
+      ctx.fillStyle = ab;
+      ctx.fillRect(ax - 26, ay - 26, 52, 52);
+    });
+
+    ctx.strokeStyle = shadow(0.24);
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(214, ay + 24);
+    ctx.lineTo(298, ay + 24);
+    ctx.stroke();
   }
+
+  // Serratus anterior & external oblique rib lines
+  [-1, 1].forEach((side) => {
+    ctx.strokeStyle = shadow(0.22);
+    ctx.lineWidth = 3.5;
+    for (let s = 0; s < 3; s++) {
+      const sx = 256 + side * 78;
+      const sy = size * (0.44 + s * 0.085);
+      ctx.beginPath();
+      ctx.moveTo(sx + side * 22, sy - 14);
+      ctx.lineTo(sx - side * 14, sy + 16);
+      ctx.stroke();
+    }
+  });
+
+  // Back spinal furrow & scapular shade near u=0 and u=1
+  const spineLeft = ctx.createLinearGradient(0, 0, 22, 0);
+  spineLeft.addColorStop(0, shadow(0.36));
+  spineLeft.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = spineLeft;
+  ctx.fillRect(0, size * 0.14, 22, size * 0.72);
+
+  const spineRight = ctx.createLinearGradient(size - 22, 0, size, 0);
+  spineRight.addColorStop(0, 'rgba(0,0,0,0)');
+  spineRight.addColorStop(1, shadow(0.36));
+  ctx.fillStyle = spineRight;
+  ctx.fillRect(size - 22, size * 0.14, 22, size * 0.72);
 
   // Fine skin pore noise
   for (let i = 0; i < 6500; i++) {
     const px = Math.random() * size;
     const py = Math.random() * size;
     const d = Math.random() > 0.5 ? 7 : -7;
-    ctx.fillStyle = `rgba(${THREE.MathUtils.clamp(r + d, 0, 255)},${THREE.MathUtils.clamp(g + d, 0, 255)},${THREE.MathUtils.clamp(b + d, 0, 255)},0.22)`;
+    ctx.fillStyle = `rgba(${THREE.MathUtils.clamp(r + d, 0, 255)},${THREE.MathUtils.clamp(g + d, 0, 255)},${THREE.MathUtils.clamp(b + d, 0, 255)},0.2)`;
     ctx.fillRect(px, py, 2, 2);
   }
 
@@ -255,9 +646,8 @@ export function createTorsoShadingMap(config: CharacterConfig, anisotropy: numbe
 }
 
 /**
- * Projects the fighter's actual studio portrait face onto a spherical UV cranium albedo map,
- * seamlessly feathered into the exact procedural skin tone so the 3D head closely matches
- * the uploaded Meshy character picture even without a custom .glb upload.
+ * Projects the fighter's actual studio portrait face onto an unmirrored sculpted cranium UV map
+ * (u = 0.5 faces +Z front cleanly), layered over a hand-painted anatomical fallback face.
  */
 export function createPortraitFaceTexture(
   config: CharacterConfig,
@@ -267,56 +657,143 @@ export function createPortraitFaceTexture(
   const tex = finalizeTexture(canvas, anisotropy, true, 1, 1);
 
   const base = new THREE.Color(config.skinColor);
-  const shadow = base.clone().multiplyScalar(0.76);
+  const rBase = Math.round(base.r * 255);
+  const gBase = Math.round(base.g * 255);
+  const bBase = Math.round(base.b * 255);
+  const shadow = base.clone().multiplyScalar(0.74);
+  const midShadow = base.clone().multiplyScalar(0.84);
+  const warmFlush = base.clone().lerp(new THREE.Color(0xc25b4b), 0.28);
   const hairCol = new THREE.Color(config.hairColor);
 
   const paintBase = (portraitImg?: HTMLImageElement) => {
     ctx.fillStyle = `#${base.getHexString()}`;
     ctx.fillRect(0, 0, 512, 512);
 
-    // Subtle procedural pores & skin warmth variation
-    for (let i = 0; i < 1800; i++) {
+    // Subtle organic skin pore micro-texture
+    for (let i = 0; i < 2400; i++) {
       const x = Math.random() * 512;
       const y = Math.random() * 512;
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.035)' : 'rgba(255,255,255,0.03)';
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(0,0,0,0.032)' : 'rgba(255,255,255,0.028)';
       ctx.fillRect(x, y, 2, 2);
     }
 
-    // Back/top hair shading for natural scalp blend
+    // Hairline crown tint (skip for bald Tariq)
     if (config.hairStyle !== 'bald_beard') {
-      const scalpGrad = ctx.createLinearGradient(0, 0, 0, 210);
+      const scalpGrad = ctx.createLinearGradient(0, 0, 0, 178);
       scalpGrad.addColorStop(0, `#${hairCol.getHexString()}`);
-      scalpGrad.addColorStop(0.65, `#${hairCol.getHexString()}`);
+      scalpGrad.addColorStop(0.68, `#${hairCol.getHexString()}`);
       scalpGrad.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = scalpGrad;
-      ctx.fillRect(0, 0, 512, 200);
+      ctx.fillRect(0, 0, 512, 178);
+    } else {
+      // Subtle bald scalp crown specular warmth
+      const dome = ctx.createRadialGradient(256, 128, 6, 256, 128, 92);
+      dome.addColorStop(0, `rgba(${Math.min(255, rBase + 26)},${Math.min(255, gBase + 22)},${Math.min(255, bBase + 18)},0.34)`);
+      dome.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = dome;
+      ctx.fillRect(150, 40, 212, 176);
     }
 
-    // Subtle neck shadow at bottom of UV
-    const neckGrad = ctx.createLinearGradient(0, 410, 0, 512);
+    // Lower jaw & sub-chin neck transition
+    const neckGrad = ctx.createLinearGradient(0, 396, 0, 512);
     neckGrad.addColorStop(0, 'rgba(0,0,0,0)');
     neckGrad.addColorStop(1, `#${shadow.getHexString()}`);
     ctx.fillStyle = neckGrad;
-    ctx.fillRect(0, 410, 512, 102);
+    ctx.fillRect(0, 396, 512, 116);
+
+    // Painted fallback anatomical face aligned to sculpted cranium landmarks (u: 0.35..0.65 -> x: 179..333)
+    // Orbital eye hollows
+    [-1, 1].forEach((side) => {
+      const ex = 256 + side * 24;
+      const ey = 244;
+      const socket = ctx.createRadialGradient(ex, ey, 3, ex, ey, 19);
+      socket.addColorStop(0, `#${midShadow.getHexString()}`);
+      socket.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = socket;
+      ctx.fillRect(ex - 20, ey - 20, 40, 36);
+
+      // Almond sclera & iris
+      ctx.fillStyle = '#ede8e0';
+      ctx.beginPath();
+      ctx.ellipse(ex, ey, 8.5, 4.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = config.id === 'western' ? '#3f525c' : '#1b1410';
+      ctx.beginPath();
+      ctx.arc(ex, ey, 3.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = '#09090b';
+      ctx.beginPath();
+      ctx.arc(ex, ey, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Eyebrow arch
+      ctx.strokeStyle = `#${hairCol.getHexString()}`;
+      ctx.lineWidth = config.id === 'middle_eastern' ? 5.2 : 4.0;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(ex - side * 12, ey - 10);
+      ctx.quadraticCurveTo(ex, ey - 15, ex + side * 13, ey - 11);
+      ctx.stroke();
+    });
+
+    // Nasal bridge highlight + nostrils
+    const noseBridge = ctx.createLinearGradient(251, 238, 261, 238);
+    noseBridge.addColorStop(0, 'rgba(0,0,0,0)');
+    noseBridge.addColorStop(0.5, 'rgba(255,255,255,0.16)');
+    noseBridge.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = noseBridge;
+    ctx.fillRect(250, 236, 12, 48);
+
+    ctx.fillStyle = `#${shadow.getHexString()}`;
+    ctx.beginPath();
+    ctx.ellipse(250, 286, 3.2, 2.2, 0, 0, Math.PI * 2);
+    ctx.ellipse(262, 286, 3.2, 2.2, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Lips
+    ctx.fillStyle = `#${warmFlush.getHexString()}`;
+    ctx.beginPath();
+    ctx.ellipse(256, 316, 15, 5.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = `#${shadow.getHexString()}`;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(241, 316);
+    ctx.lineTo(271, 316);
+    ctx.stroke();
+
+    // Contoured beard texture for Tariq (middle_eastern)
+    if (config.hairStyle === 'bald_beard') {
+      ctx.fillStyle = `rgba(${Math.round(hairCol.r * 255)},${Math.round(hairCol.g * 255)},${Math.round(hairCol.b * 255)},0.84)`;
+      ctx.beginPath();
+      ctx.moveTo(196, 286);
+      ctx.quadraticCurveTo(212, 344, 256, 368);
+      ctx.quadraticCurveTo(300, 344, 316, 286);
+      ctx.lineTo(312, 354);
+      ctx.quadraticCurveTo(256, 404, 200, 354);
+      ctx.closePath();
+      ctx.fill();
+    }
 
     if (portraitImg) {
-      // Per-portrait face crop rectangle (fractions of 1024x1024 studio render)
+      // Portrait crop mapped tightly onto the sculpted frontal facial oval (u: 0.34..0.66, v: 0.25..0.75)
       const crop =
         config.id === 'middle_eastern'
-          ? { sx: 0.435, sy: 0.085, sw: 0.135, sh: 0.155 }
+          ? { sx: 0.436, sy: 0.088, sw: 0.128, sh: 0.148 }
           : config.id === 'asian'
-            ? { sx: 0.445, sy: 0.078, sw: 0.112, sh: 0.132 }
+            ? { sx: 0.446, sy: 0.08, sw: 0.108, sh: 0.128 }
             : config.id === 'african'
-              ? { sx: 0.445, sy: 0.045, sw: 0.115, sh: 0.135 }
-              : { sx: 0.442, sy: 0.072, sw: 0.118, sh: 0.14 };
+              ? { sx: 0.445, sy: 0.048, sw: 0.112, sh: 0.132 }
+              : { sx: 0.443, sy: 0.075, sw: 0.114, sh: 0.136 };
 
       const iw = portraitImg.naturalWidth || 1024;
       const ih = portraitImg.naturalHeight || 1024;
 
-      // Soft feathered elliptical clip centered on the front (+Z) UV meridian (u=0.25 on LatheGeometry or u=0.5 on Sphere)
       ctx.save();
       ctx.beginPath();
-      ctx.ellipse(256, 265, 118, 148, 0, 0, Math.PI * 2);
+      ctx.ellipse(256, 266, 78, 126, 0, 0, Math.PI * 2);
       ctx.clip();
       ctx.drawImage(
         portraitImg,
@@ -324,20 +801,19 @@ export function createPortraitFaceTexture(
         crop.sy * ih,
         crop.sw * iw,
         crop.sh * ih,
+        174,
         134,
-        112,
-        244,
-        304,
+        164,
+        258,
       );
       ctx.restore();
 
-      // Feather perimeter into exact skin color so there is never a hard seam
-      const feather = ctx.createRadialGradient(256, 265, 76, 256, 265, 126);
+      const feather = ctx.createRadialGradient(256, 266, 56, 256, 266, 114);
       feather.addColorStop(0, 'rgba(0,0,0,0)');
-      feather.addColorStop(0.75, 'rgba(0,0,0,0)');
+      feather.addColorStop(0.68, 'rgba(0,0,0,0)');
       feather.addColorStop(1, `#${base.getHexString()}`);
       ctx.fillStyle = feather;
-      ctx.fillRect(110, 95, 292, 340);
+      ctx.fillRect(140, 120, 232, 290);
     }
 
     tex.needsUpdate = true;
@@ -357,9 +833,15 @@ export function createPortraitFaceTexture(
 }
 
 /**
- * Generates photorealistic woven cotton / martial arts gi fabric PBR maps
+ * Generates photorealistic woven cotton / martial arts gi fabric PBR maps with true normalMap
+ * and optional tactical knee reinforcement panels (for Tariq's dark gi pants).
  */
-export function createFabricPBRMaps(baseHex: number, accentHex: number, anisotropy: number): PBRMapSet {
+export function createFabricPBRMaps(
+  baseHex: number,
+  accentHex: number,
+  anisotropy: number,
+  options?: { withKneePanels?: boolean },
+): PBRMapSet {
   const size = 512;
   const baseColor = new THREE.Color(baseHex);
   const accentColor = new THREE.Color(accentHex);
@@ -374,25 +856,26 @@ export function createFabricPBRMaps(baseHex: number, accentHex: number, anisotro
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
 
-  rCtx.fillStyle = '#cfcfcf';
+  rCtx.fillStyle = '#cecece';
   rCtx.fillRect(0, 0, size, size);
 
   for (let y = 0; y < size; y += 4) {
     aCtx.fillStyle = y % 8 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(0,0,0,0.055)';
     aCtx.fillRect(0, y, size, 2);
-    bCtx.fillStyle = y % 8 === 0 ? 'rgba(180,180,180,0.4)' : 'rgba(85,85,85,0.4)';
+    bCtx.fillStyle = y % 8 === 0 ? 'rgba(184,184,184,0.45)' : 'rgba(80,80,80,0.45)';
     bCtx.fillRect(0, y, size, 2);
   }
   for (let x = 0; x < size; x += 4) {
     aCtx.fillStyle = x % 8 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.045)';
     aCtx.fillRect(x, 0, 2, size);
-    bCtx.fillStyle = x % 8 === 0 ? 'rgba(165,165,165,0.35)' : 'rgba(95,95,95,0.35)';
+    bCtx.fillStyle = x % 8 === 0 ? 'rgba(170,170,170,0.4)' : 'rgba(92,92,92,0.4)';
     bCtx.fillRect(x, 0, 2, size);
   }
 
-  for (let i = 0; i < 18; i++) {
-    const x = (i / 18) * size;
-    const grad = aCtx.createLinearGradient(x, 0, x + 42, size);
+  // Subtle fabric tension drape folds in albedo & bump/normal
+  for (let i = 0; i < 16; i++) {
+    const x = (i / 16) * size;
+    const grad = aCtx.createLinearGradient(x, 0, x + 46, size);
     grad.addColorStop(0, 'rgba(0,0,0,0)');
     grad.addColorStop(
       0.5,
@@ -401,46 +884,89 @@ export function createFabricPBRMaps(baseHex: number, accentHex: number, anisotro
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     aCtx.fillStyle = grad;
     aCtx.fillRect(0, 0, size, size);
+
+    const bg = bCtx.createLinearGradient(x, 0, x + 46, size);
+    bg.addColorStop(0, 'rgba(0,0,0,0)');
+    bg.addColorStop(0.5, i % 2 === 0 ? 'rgba(210,210,210,0.22)' : 'rgba(55,55,55,0.22)');
+    bg.addColorStop(1, 'rgba(0,0,0,0)');
+    bCtx.fillStyle = bg;
+    bCtx.fillRect(0, 0, size, size);
   }
 
-  for (let i = 0; i < 7000; i++) {
+  for (let i = 0; i < 7500; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    bCtx.fillStyle = Math.random() > 0.5 ? 'rgba(190,190,190,0.22)' : 'rgba(70,70,70,0.22)';
+    bCtx.fillStyle = Math.random() > 0.5 ? 'rgba(192,192,192,0.24)' : 'rgba(68,68,68,0.24)';
     bCtx.fillRect(x, y, 2, 2);
   }
 
-  aCtx.strokeStyle = 'rgba(0,0,0,0.25)';
+  // Tailored gi side-seam stitching
+  aCtx.strokeStyle = 'rgba(0,0,0,0.28)';
   aCtx.setLineDash([6, 4]);
   aCtx.lineWidth = 2;
+  bCtx.strokeStyle = '#383838';
+  bCtx.setLineDash([6, 4]);
+  bCtx.lineWidth = 2;
   aCtx.beginPath();
+  bCtx.beginPath();
   aCtx.moveTo(16, 0);
   aCtx.lineTo(16, size);
   aCtx.moveTo(size - 16, 0);
   aCtx.lineTo(size - 16, size);
+  bCtx.moveTo(16, 0);
+  bCtx.lineTo(16, size);
+  bCtx.moveTo(size - 16, 0);
+  bCtx.lineTo(size - 16, size);
   aCtx.stroke();
+  bCtx.stroke();
+
+  if (options?.withKneePanels) {
+    // Tactical ribbed gi knee reinforcement stitching bands matching Tariq's portrait
+    [156, 204, 252].forEach((py) => {
+      aCtx.fillStyle = 'rgba(255,255,255,0.045)';
+      aCtx.fillRect(42, py, size - 84, 32);
+      aCtx.strokeStyle = 'rgba(120,126,136,0.36)';
+      aCtx.setLineDash([5, 3]);
+      aCtx.lineWidth = 2;
+      aCtx.strokeRect(42, py, size - 84, 32);
+
+      bCtx.fillStyle = 'rgba(176,176,176,0.32)';
+      bCtx.fillRect(42, py + 4, size - 84, 24);
+      bCtx.strokeStyle = '#404040';
+      bCtx.strokeRect(42, py, size - 84, 32);
+    });
+    aCtx.setLineDash([]);
+    bCtx.setLineDash([]);
+  }
 
   const map = finalizeTexture(albedoC, anisotropy, true, 2, 2);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 2, 2);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 2.0, anisotropy, 2, 2);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 2, 2);
   return {
     map,
     bumpMap,
+    normalMap,
     roughnessMap,
     dispose: () => {
       map.dispose();
       bumpMap.dispose();
+      normalMap.dispose();
       roughnessMap.dispose();
     },
   };
 }
 
 /**
- * Generates realistic weathered leather MMA glove maps with pebble grain, scuffs & stitching.
+ * Generates realistic weathered leather MMA glove maps with pebble grain, scuffs, stitching & normalMap.
  */
 export function createLeatherPBRMaps(baseHex: number, anisotropy: number): PBRMapSet {
-  const size = 256;
+  const size = 512;
   const baseColor = new THREE.Color(baseHex);
+  const rBase = Math.round(baseColor.r * 255);
+  const gBase = Math.round(baseColor.g * 255);
+  const bBase = Math.round(baseColor.b * 255);
+
   const [albedoC, aCtx] = createCanvas(size);
   const [bumpC, bCtx] = createCanvas(size);
   const [roughC, rCtx] = createCanvas(size);
@@ -449,60 +975,167 @@ export function createLeatherPBRMaps(baseHex: number, anisotropy: number): PBRMa
   aCtx.fillRect(0, 0, size, size);
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = '#626262';
+  // Matte-satin cowhide leather roughness (avoids shiny plastic glare)
+  rCtx.fillStyle = '#9a9a9a';
   rCtx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 3200; i++) {
+  // Subtle multi-tone hide dye variation & edge burnishing
+  const dyeGrad = aCtx.createRadialGradient(size * 0.5, size * 0.45, 30, size * 0.5, size * 0.5, size * 0.65);
+  dyeGrad.addColorStop(0, `rgba(${Math.min(255, rBase + 14)}, ${Math.min(255, gBase + 12)}, ${Math.min(255, bBase + 10)}, 0.18)`);
+  dyeGrad.addColorStop(0.65, 'rgba(0,0,0,0)');
+  dyeGrad.addColorStop(1, 'rgba(0,0,0,0.22)');
+  aCtx.fillStyle = dyeGrad;
+  aCtx.fillRect(0, 0, size, size);
+
+  // Dense organic pebbled hide cells (grain + inter-cell pores)
+  for (let i = 0; i < 11000; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const r = 1 + Math.random() * 2.2;
-    bCtx.fillStyle = Math.random() > 0.5 ? 'rgba(205,205,205,0.45)' : 'rgba(65,65,65,0.45)';
+    const r = 1.1 + Math.random() * 2.4;
+    const isRidge = Math.random() > 0.42;
+    bCtx.fillStyle = isRidge ? 'rgba(202,202,202,0.44)' : 'rgba(66,66,66,0.44)';
     bCtx.beginPath();
     bCtx.arc(x, y, r, 0, Math.PI * 2);
     bCtx.fill();
+
+    if (i % 4 === 0) {
+      aCtx.fillStyle = isRidge ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.055)';
+      aCtx.beginPath();
+      aCtx.arc(x, y, r, 0, Math.PI * 2);
+      aCtx.fill();
+    }
+    if (i % 7 === 0) {
+      rCtx.fillStyle = isRidge ? 'rgba(138,138,138,0.28)' : 'rgba(196,196,196,0.3)';
+      rCtx.beginPath();
+      rCtx.arc(x, y, r, 0, Math.PI * 2);
+      rCtx.fill();
+    }
   }
 
-  for (let s = 0; s < 35; s++) {
+  // Natural flex creases across the knuckle bend & impact cushion
+  for (let c = 0; c < 18; c++) {
+    const cy = size * (0.22 + c * 0.032) + (Math.random() - 0.5) * 10;
+    aCtx.strokeStyle = 'rgba(0,0,0,0.14)';
+    aCtx.lineWidth = 1.4;
+    bCtx.strokeStyle = 'rgba(62,62,62,0.42)';
+    bCtx.lineWidth = 1.8;
+    aCtx.beginPath();
+    bCtx.beginPath();
+    aCtx.moveTo(28, cy);
+    bCtx.moveTo(28, cy);
+    for (let px = 64; px <= size - 28; px += 48) {
+      const jy = cy + (Math.random() - 0.5) * 8;
+      aCtx.lineTo(px, jy);
+      bCtx.lineTo(px, jy);
+    }
+    aCtx.stroke();
+    bCtx.stroke();
+  }
+
+  // Authentic gym wear scuffs & matte distress marks
+  for (let s = 0; s < 48; s++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const len = 10 + Math.random() * 26;
-    aCtx.strokeStyle = 'rgba(215, 200, 175, 0.14)';
-    aCtx.lineWidth = 1.5;
+    const len = 12 + Math.random() * 34;
+    const dy = (Math.random() - 0.5) * 12;
+    aCtx.strokeStyle = 'rgba(220, 204, 180, 0.14)';
+    aCtx.lineWidth = 1.4;
     aCtx.beginPath();
     aCtx.moveTo(x, y);
-    aCtx.lineTo(x + len, y + (Math.random() - 0.5) * 10);
+    aCtx.lineTo(x + len, y + dy);
     aCtx.stroke();
 
-    rCtx.strokeStyle = 'rgba(170,170,170,0.45)';
+    bCtx.strokeStyle = 'rgba(68,68,68,0.5)';
+    bCtx.beginPath();
+    bCtx.moveTo(x, y);
+    bCtx.lineTo(x + len, y + dy);
+    bCtx.stroke();
+
+    rCtx.strokeStyle = 'rgba(188,188,188,0.45)';
     rCtx.beginPath();
     rCtx.moveTo(x, y);
-    rCtx.lineTo(x + len, y + (Math.random() - 0.5) * 10);
+    rCtx.lineTo(x + len, y + dy);
     rCtx.stroke();
   }
 
-  aCtx.strokeStyle = 'rgba(240, 235, 220, 0.35)';
-  aCtx.setLineDash([4, 4]);
-  aCtx.lineWidth = 1.5;
-  aCtx.strokeRect(12, 12, size - 24, size - 24);
+  // Double-needle contoured saddle stitching seams (mimics stitched leather cushion panels)
+  const drawSeam = (yPos: number, curveOffset: number) => {
+    aCtx.strokeStyle = 'rgba(244, 236, 220, 0.44)';
+    aCtx.setLineDash([6, 4]);
+    aCtx.lineWidth = 2.0;
+    bCtx.strokeStyle = '#d8d8d8';
+    bCtx.setLineDash([6, 4]);
+    bCtx.lineWidth = 2.4;
+
+    aCtx.beginPath();
+    bCtx.beginPath();
+    aCtx.moveTo(14, yPos);
+    aCtx.quadraticCurveTo(size * 0.5, yPos + curveOffset, size - 14, yPos);
+    bCtx.moveTo(14, yPos);
+    bCtx.quadraticCurveTo(size * 0.5, yPos + curveOffset, size - 14, yPos);
+    aCtx.stroke();
+    bCtx.stroke();
+  };
+  drawSeam(44, 18);
+  drawSeam(size - 44, -18);
+  drawSeam(size * 0.52, 24);
+  aCtx.setLineDash([]);
+  bCtx.setLineDash([]);
 
   const map = finalizeTexture(albedoC, anisotropy, true, 1, 1);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 1, 1);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 2.2, anisotropy, 1, 1);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 1, 1);
   return {
     map,
     bumpMap,
+    normalMap,
     roughnessMap,
     dispose: () => {
       map.dispose();
       bumpMap.dispose();
+      normalMap.dispose();
       roughnessMap.dispose();
     },
   };
 }
 
 /**
- * Generates dynamic 3D Arena Sponsored Billboard texture (loads sponsor HTTPS image safely if CORS permits,
- * always rendering a crisp branded broadcast sign with sponsor tagline and player endorsement).
+ * Crisp embossed leather/brand badge texture for 1st-person MMA glove knuckles & cuff.
+ */
+export function createGloveCrestTexture(
+  bgHex: number,
+  accentHex: string,
+  label: string,
+  anisotropy: number,
+): THREE.CanvasTexture {
+  const [canvas, ctx] = createCanvas(256, 128);
+  const c = new THREE.Color(bgHex);
+  ctx.fillStyle = `#${c.getHexString()}`;
+  ctx.fillRect(0, 0, 256, 128);
+
+  ctx.strokeStyle = accentHex;
+  ctx.lineWidth = 5;
+  ctx.strokeRect(8, 8, 240, 112);
+
+  ctx.fillStyle = '#090b10';
+  ctx.fillRect(18, 18, 220, 92);
+
+  ctx.fillStyle = accentHex;
+  ctx.font = '800 42px "Barlow Condensed", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('ARKAN', 128, 52);
+
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = '700 18px "JetBrains Mono", monospace';
+  ctx.fillText(label, 128, 90);
+
+  return finalizeTexture(canvas, anisotropy, true, 1, 1);
+}
+
+/**
+ * Generates dynamic 3D Arena Sponsored Billboard texture.
  */
 export function createSponsorBillboardTexture(
   ad: SponsoredAd | null,
@@ -513,7 +1146,6 @@ export function createSponsorBillboardTexture(
   const tex = finalizeTexture(canvas, anisotropy, true, 1, 1);
 
   const drawBase = (loadedImg?: HTMLImageElement) => {
-    // Rich broadcast backdrop
     const bg = ctx.createLinearGradient(0, 0, 512, 256);
     if (ad) {
       bg.addColorStop(0, '#0f172a');
@@ -525,7 +1157,6 @@ export function createSponsorBillboardTexture(
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, 512, 256);
 
-    // Optional sponsor artwork on left with aspect-preserving crop
     if (loadedImg) {
       ctx.save();
       ctx.beginPath();
@@ -536,7 +1167,6 @@ export function createSponsorBillboardTexture(
       ctx.restore();
     }
 
-    // Gold/Amber broadcast border
     ctx.strokeStyle = ad ? '#f59e0b' : '#475569';
     ctx.lineWidth = 8;
     ctx.strokeRect(6, 6, 500, 244);
@@ -544,7 +1174,7 @@ export function createSponsorBillboardTexture(
     if (ad) {
       const textX = loadedImg ? 252 : 34;
       ctx.fillStyle = '#f59e0b';
-      ctx.font = '700 17px "Inter", sans-serif';
+      ctx.font = '700 17px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'left';
       ctx.fillText(`OFFICIAL SPONSOR · ${ad.targetPlayerName.toUpperCase()}`, textX, 54);
 
@@ -553,11 +1183,10 @@ export function createSponsorBillboardTexture(
       ctx.fillText(ad.brandName.toUpperCase().slice(0, 18), textX, 118);
 
       ctx.fillStyle = '#cbd5e1';
-      ctx.font = '600 21px "Inter", sans-serif';
+      ctx.font = '600 21px "Plus Jakarta Sans", sans-serif';
       const tag = ad.tagline || 'Championship Arena Partner';
       ctx.fillText(tag.slice(0, 28), textX, 162);
 
-      // Clean domain host pill
       let host = 'arken-sponsor';
       try {
         host = new URL(ad.linkUrl).hostname.replace(/^www\./, '');
@@ -567,11 +1196,11 @@ export function createSponsorBillboardTexture(
       ctx.fillStyle = '#f59e0b';
       ctx.fillRect(textX, 188, 220, 34);
       ctx.fillStyle = '#090b10';
-      ctx.font = '700 17px "Inter", sans-serif';
+      ctx.font = '700 17px "Plus Jakarta Sans", sans-serif';
       ctx.fillText(host.slice(0, 22), textX + 12, 211);
     } else {
       ctx.fillStyle = '#f59e0b';
-      ctx.font = '700 20px "Inter", sans-serif';
+      ctx.font = '700 20px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(`ARKAN ARENA · ${slotLabel}`, 256, 76);
 
@@ -580,7 +1209,7 @@ export function createSponsorBillboardTexture(
       ctx.fillText('SPONSOR THIS FIGHTER', 256, 144);
 
       ctx.fillStyle = '#94a3b8';
-      ctx.font = '600 20px "Inter", sans-serif';
+      ctx.font = '600 20px "Plus Jakarta Sans", sans-serif';
       ctx.fillText('Open Sponsors Hub to place your arena ad sign', 256, 194);
     }
 
@@ -634,7 +1263,6 @@ export function createFlagBannerTexture(
       ctx.fillRect(0, 0, 512, 20);
     }
 
-    // Fighter Portrait Card on the left side of the arena banner
     const cardX = 20;
     const cardY = 26;
     const cardW = 166;
@@ -672,7 +1300,6 @@ export function createFlagBannerTexture(
     ctx.lineWidth = 4;
     ctx.strokeRect(cardX, cardY, cardW, cardH);
 
-    // Right side Country Badge & Fighter Info
     ctx.textAlign = 'center';
     const rightCenter = 346;
     if (!loadedFlag) {
@@ -680,7 +1307,7 @@ export function createFlagBannerTexture(
       ctx.font = '900 104px "Barlow Condensed", sans-serif';
       ctx.fillText(countryCode.toUpperCase() || 'AR', rightCenter, 138);
       ctx.fillStyle = '#fbbf24';
-      ctx.font = '700 20px "Inter", sans-serif';
+      ctx.font = '700 20px "Plus Jakarta Sans", sans-serif';
       ctx.fillText('ARKAN FIGHTER', rightCenter, 186);
     } else {
       ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
@@ -693,7 +1320,6 @@ export function createFlagBannerTexture(
       ctx.fillText(countryCode.toUpperCase() || 'AR', rightCenter, 146);
     }
 
-    // Dark bottom ribbon for crisp fighter name + country
     ctx.fillStyle = 'rgba(8, 10, 16, 0.86)';
     ctx.fillRect(0, 240, 512, 80);
 
@@ -741,43 +1367,44 @@ export function createStreetAsphaltPBR(anisotropy: number): PBRMapSet {
   rCtx.fillStyle = '#d8d8d8';
   rCtx.fillRect(0, 0, size, size);
 
-  for (let p = 0; p < 14; p++) {
+  // Realistic rain-damp puddles (dark glossy pools surrounded by dry rough stone)
+  for (let p = 0; p < 16; p++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
-    const rad = 55 + Math.random() * 125;
+    const rad = 55 + Math.random() * 130;
     const rg = rCtx.createRadialGradient(x, y, 8, x, y, rad);
-    rg.addColorStop(0, 'rgba(32, 32, 32, 0.9)');
-    rg.addColorStop(0.65, 'rgba(65, 65, 65, 0.55)');
+    rg.addColorStop(0, 'rgba(22, 22, 22, 0.94)');
+    rg.addColorStop(0.6, 'rgba(56, 56, 56, 0.62)');
     rg.addColorStop(1, 'rgba(216, 216, 216, 0)');
     rCtx.fillStyle = rg;
     rCtx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
 
     const ag = aCtx.createRadialGradient(x, y, 8, x, y, rad);
-    ag.addColorStop(0, 'rgba(10, 12, 16, 0.35)');
+    ag.addColorStop(0, 'rgba(8, 10, 14, 0.42)');
     ag.addColorStop(1, 'rgba(0, 0, 0, 0)');
     aCtx.fillStyle = ag;
     aCtx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
   }
 
-  for (let i = 0; i < 38000; i++) {
+  for (let i = 0; i < 42000; i++) {
     const x = Math.random() * size;
     const y = Math.random() * size;
     const v = 24 + Math.floor(Math.random() * 44);
     aCtx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
     aCtx.fillRect(x, y, 2, 2);
 
-    const bv = 70 + Math.floor(Math.random() * 115);
+    const bv = 68 + Math.floor(Math.random() * 118);
     bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
     bCtx.fillRect(x, y, 2, 2);
   }
 
-  for (let c = 0; c < 11; c++) {
+  for (let c = 0; c < 12; c++) {
     let x = Math.random() * size;
     let y = Math.random() * size;
-    aCtx.strokeStyle = 'rgba(10, 11, 14, 0.85)';
+    aCtx.strokeStyle = 'rgba(10, 11, 14, 0.88)';
     aCtx.lineWidth = 3.5;
-    bCtx.strokeStyle = 'rgba(25, 25, 25, 0.9)';
-    bCtx.lineWidth = 4;
+    bCtx.strokeStyle = 'rgba(20, 20, 20, 0.94)';
+    bCtx.lineWidth = 4.5;
     aCtx.beginPath();
     bCtx.beginPath();
     aCtx.moveTo(x, y);
@@ -792,7 +1419,7 @@ export function createStreetAsphaltPBR(anisotropy: number): PBRMapSet {
     bCtx.stroke();
   }
 
-  aCtx.strokeStyle = 'rgba(245, 158, 11, 0.52)';
+  aCtx.strokeStyle = 'rgba(245, 158, 11, 0.62)';
   aCtx.lineWidth = 10;
   aCtx.strokeRect(48, 48, size - 96, size - 96);
   aCtx.beginPath();
@@ -801,14 +1428,17 @@ export function createStreetAsphaltPBR(anisotropy: number): PBRMapSet {
 
   const map = finalizeTexture(albedoC, anisotropy, true, 1, 1);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 1, 1);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 2.2, anisotropy, 1, 1);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 1, 1);
   return {
     map,
     bumpMap,
+    normalMap,
     roughnessMap,
     dispose: () => {
       map.dispose();
       bumpMap.dispose();
+      normalMap.dispose();
       roughnessMap.dispose();
     },
   };
@@ -830,22 +1460,22 @@ export function createRingCanvasPBR(anisotropy: number): PBRMapSet {
   for (let y = 0; y < size; y += 4) {
     aCtx.fillStyle = 'rgba(0,0,0,0.03)';
     aCtx.fillRect(0, y, size, 1);
-    bCtx.fillStyle = y % 8 === 0 ? 'rgba(170,170,170,0.35)' : 'rgba(95,95,95,0.35)';
+    bCtx.fillStyle = y % 8 === 0 ? 'rgba(174,174,174,0.38)' : 'rgba(90,90,90,0.38)';
     bCtx.fillRect(0, y, size, 2);
   }
   for (let x = 0; x < size; x += 4) {
     aCtx.fillStyle = 'rgba(0,0,0,0.03)';
     aCtx.fillRect(x, 0, 1, size);
-    bCtx.fillStyle = x % 8 === 0 ? 'rgba(165,165,165,0.3)' : 'rgba(100,100,100,0.3)';
+    bCtx.fillStyle = x % 8 === 0 ? 'rgba(168,168,168,0.34)' : 'rgba(98,98,98,0.34)';
     bCtx.fillRect(x, 0, 2, size);
   }
 
-  for (let i = 0; i < 120; i++) {
-    const x = size * 0.2 + Math.random() * size * 0.6;
-    const y = size * 0.2 + Math.random() * size * 0.6;
+  for (let i = 0; i < 140; i++) {
+    const x = size * 0.18 + Math.random() * size * 0.64;
+    const y = size * 0.18 + Math.random() * size * 0.64;
     const rad = 14 + Math.random() * 44;
     const g = aCtx.createRadialGradient(x, y, 2, x, y, rad);
-    g.addColorStop(0, i % 3 === 0 ? 'rgba(255,255,255,0.16)' : 'rgba(85,78,66,0.09)');
+    g.addColorStop(0, i % 3 === 0 ? 'rgba(255,255,255,0.16)' : 'rgba(85,78,66,0.1)');
     g.addColorStop(1, 'rgba(0,0,0,0)');
     aCtx.fillStyle = g;
     aCtx.fillRect(x - rad, y - rad, rad * 2, rad * 2);
@@ -861,7 +1491,7 @@ export function createRingCanvasPBR(anisotropy: number): PBRMapSet {
 
   aCtx.beginPath();
   aCtx.arc(size / 2, size / 2, 185, 0, Math.PI * 2);
-  aCtx.fillStyle = 'rgba(16, 20, 28, 0.92)';
+  aCtx.fillStyle = 'rgba(16, 20, 28, 0.94)';
   aCtx.fill();
   aCtx.lineWidth = 10;
   aCtx.strokeStyle = '#f59e0b';
@@ -869,7 +1499,7 @@ export function createRingCanvasPBR(anisotropy: number): PBRMapSet {
 
   rCtx.beginPath();
   rCtx.arc(size / 2, size / 2, 185, 0, Math.PI * 2);
-  rCtx.fillStyle = '#787878';
+  rCtx.fillStyle = '#686868';
   rCtx.fill();
 
   aCtx.fillStyle = '#f8fafc';
@@ -880,14 +1510,17 @@ export function createRingCanvasPBR(anisotropy: number): PBRMapSet {
 
   const map = finalizeTexture(albedoC, anisotropy, true, 1, 1);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 1, 1);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 1.75, anisotropy, 1, 1);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 1, 1);
   return {
     map,
     bumpMap,
+    normalMap,
     roughnessMap,
     dispose: () => {
       map.dispose();
       bumpMap.dispose();
+      normalMap.dispose();
       roughnessMap.dispose();
     },
   };
@@ -901,14 +1534,14 @@ export function createMallTerrazzoPBR(anisotropy: number): PBRMapSet {
 
   aCtx.fillStyle = '#eae6de';
   aCtx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#909090';
+  bCtx.fillStyle = '#949494';
   bCtx.fillRect(0, 0, size, size);
-  rCtx.fillStyle = '#484848';
+  rCtx.fillStyle = '#404040';
   rCtx.fillRect(0, 0, size, size);
 
-  aCtx.strokeStyle = 'rgba(148, 142, 132, 0.22)';
+  aCtx.strokeStyle = 'rgba(148, 142, 132, 0.24)';
   aCtx.lineWidth = 2;
-  for (let v = 0; v < 20; v++) {
+  for (let v = 0; v < 22; v++) {
     let x = Math.random() * size;
     let y = Math.random() * size;
     aCtx.beginPath();
@@ -933,7 +1566,7 @@ export function createMallTerrazzoPBR(anisotropy: number): PBRMapSet {
   const step = 128;
   aCtx.strokeStyle = 'rgba(110, 108, 102, 0.45)';
   aCtx.lineWidth = 3;
-  bCtx.strokeStyle = '#2a2a2a';
+  bCtx.strokeStyle = '#242424';
   bCtx.lineWidth = 4;
   rCtx.strokeStyle = '#e5e5e5';
   rCtx.lineWidth = 4;
@@ -962,14 +1595,17 @@ export function createMallTerrazzoPBR(anisotropy: number): PBRMapSet {
 
   const map = finalizeTexture(albedoC, anisotropy, true, 5, 5);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 5, 5);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 1.85, anisotropy, 5, 5);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 5, 5);
   return {
     map,
     bumpMap,
+    normalMap,
     roughnessMap,
     dispose: () => {
       map.dispose();
       bumpMap.dispose();
+      normalMap.dispose();
       roughnessMap.dispose();
     },
   };
@@ -989,9 +1625,9 @@ export function createBeachSandPBR(anisotropy: number): PBRMapSet {
   rCtx.fillRect(0, 0, size, size);
 
   for (let y = 0; y < size; y += 8) {
-    aCtx.strokeStyle = y % 16 === 0 ? 'rgba(255,244,210,0.32)' : 'rgba(165,126,66,0.22)';
+    aCtx.strokeStyle = y % 16 === 0 ? 'rgba(255,244,210,0.34)' : 'rgba(165,126,66,0.22)';
     aCtx.lineWidth = 4;
-    bCtx.strokeStyle = y % 16 === 0 ? 'rgba(215,215,215,0.55)' : 'rgba(60,60,60,0.55)';
+    bCtx.strokeStyle = y % 16 === 0 ? 'rgba(218,218,218,0.58)' : 'rgba(56,56,56,0.58)';
     bCtx.lineWidth = 4;
     aCtx.beginPath();
     bCtx.beginPath();
@@ -1014,22 +1650,25 @@ export function createBeachSandPBR(anisotropy: number): PBRMapSet {
     const y = Math.random() * size;
     aCtx.fillStyle = Math.random() > 0.5 ? 'rgba(255,248,225,0.32)' : 'rgba(145,108,58,0.26)';
     aCtx.fillRect(x, y, 2, 2);
-    if (i % 12 === 0) {
-      rCtx.fillStyle = '#404040';
+    if (i % 10 === 0) {
+      rCtx.fillStyle = '#383838';
       rCtx.fillRect(x, y, 1.5, 1.5);
     }
   }
 
   const map = finalizeTexture(albedoC, anisotropy, true, 7, 7);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 7, 7);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 2.35, anisotropy, 7, 7);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 7, 7);
   return {
     map,
     bumpMap,
+    normalMap,
     roughnessMap,
     dispose: () => {
       map.dispose();
       bumpMap.dispose();
+      normalMap.dispose();
       roughnessMap.dispose();
     },
   };
@@ -1043,7 +1682,7 @@ export function createBrickPBR(anisotropy: number): PBRMapSet {
 
   aCtx.fillStyle = '#3b2c27';
   aCtx.fillRect(0, 0, size, size);
-  bCtx.fillStyle = '#303030';
+  bCtx.fillStyle = '#282828';
   bCtx.fillRect(0, 0, size, size);
   rCtx.fillStyle = '#e5e5e5';
   rCtx.fillRect(0, 0, size, size);
@@ -1057,21 +1696,24 @@ export function createBrickPBR(anisotropy: number): PBRMapSet {
       aCtx.fillStyle = `rgb(${shade + 26}, ${shade - 10}, ${shade - 16})`;
       aCtx.fillRect(col * brickW + offset + 3, row * brickH + 3, brickW - 6, brickH - 6);
 
-      bCtx.fillStyle = `rgb(${165 + Math.floor(Math.random() * 40)},180,180)`;
+      bCtx.fillStyle = `rgb(${168 + Math.floor(Math.random() * 42)},180,180)`;
       bCtx.fillRect(col * brickW + offset + 3, row * brickH + 3, brickW - 6, brickH - 6);
     }
   }
 
   const map = finalizeTexture(albedoC, anisotropy, true, 3, 3);
   const bumpMap = finalizeTexture(bumpC, anisotropy, false, 3, 3);
+  const normalMap = heightCanvasToNormalTexture(bumpC, 2.5, anisotropy, 3, 3);
   const roughnessMap = finalizeTexture(roughC, anisotropy, false, 3, 3);
   return {
     map,
     bumpMap,
+    normalMap,
     roughnessMap,
     dispose: () => {
       map.dispose();
       bumpMap.dispose();
+      normalMap.dispose();
       roughnessMap.dispose();
     },
   };

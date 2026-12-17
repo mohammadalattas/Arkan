@@ -742,9 +742,14 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <rect x="15" y="34" width="14" height="2.4" fill="#EF4444" />
           </svg>
           <div>
-            <h1 className="font-display text-3xl md:text-4xl font-extrabold tracking-wider text-white leading-none">
-              ARKAN
-            </h1>
+            <div className="flex items-center gap-2">
+              <h1 className="font-display text-3xl md:text-4xl font-extrabold tracking-wider text-white leading-none">
+                ARKAN
+              </h1>
+              <span className="hidden sm:inline-block text-[10px] font-mono-nums font-bold uppercase tracking-[0.2em] text-amber-400 border border-amber-400/35 bg-amber-500/10 px-1.5 py-0.5 rounded-sm">
+                CHAMPIONSHIP
+              </span>
+            </div>
             <p className="text-[11px] text-slate-300 mt-1 tracking-wide">
               3D Martial Arts Arena · PvP, Champions &amp; Spectator Replays
             </p>
@@ -929,7 +934,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
       {/* Bottom Match Setup Console */}
       <div className="relative z-10 pointer-events-auto w-full max-w-6xl mx-auto">
-        <div className="bg-[#11151C]/94 border border-white/12 rounded-xl p-4 md:p-5 shadow-2xl">
+        <div className="bg-[#0E1219]/94 border border-white/14 border-t-amber-400/35 rounded-xl p-4 md:p-5 shadow-2xl">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-end">
             {/* Fighter Selection (4 Portrait-Accurate 3D Fighters) */}
             <div className="lg:col-span-5">
@@ -1106,10 +1111,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               <button
                 type="button"
                 onClick={onStartMatch}
-                className={`w-full py-3 px-4 rounded-lg active:scale-[0.98] font-display text-2xl font-extrabold tracking-wider transition-all cursor-pointer whitespace-nowrap shadow-lg ${
+                className={`w-full py-3 px-4 rounded-lg active:scale-[0.98] font-display text-2xl font-extrabold tracking-wider transition-all cursor-pointer whitespace-nowrap shadow-lg border ${
                   isFrozen
-                    ? 'bg-red-600 hover:bg-red-500 text-white'
-                    : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                    ? 'bg-red-600 hover:bg-red-500 border-red-400/60 text-white'
+                    : 'bg-gradient-to-b from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 border-amber-300/70 text-slate-950'
                 }`}
               >
                 {isFrozen ? 'UNLOCK ACCOUNT' : 'FIGHT'}

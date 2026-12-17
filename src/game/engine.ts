@@ -1,5 +1,9 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ArenaBuildResult, buildArena } from './arenas';
 import { soundEngine } from './audio';
 import {
@@ -10,7 +14,7 @@ import {
   FighterRig,
   FirstPersonRig,
 } from './fighterMesh';
-import { createContactShadowTexture } from './textures';
+import { createArenaEnvironmentMap, createContactShadowTexture } from './textures';
 import {
   AiDifficultyId,
   AimZone,
@@ -176,6 +180,72 @@ const _projVec = new THREE.Vector3();
 const _dummy = new THREE.Object3D();
 const _color = new THREE.Color();
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const _ptZone = new THREE.Vector3();
+const _ptHead = new THREE.Vector3();
+const _ptChest = new THREE.Vector3();
+const _ptHips = new THREE.Vector3();
+const _ptElbow = new THREE.Vector3();
+const _ptStrike = new THREE.Vector3();
+const _ptStrikeTip = new THREE.Vector3();
+const _ptTarget = new THREE.Vector3();
+const _ptTargetTop = new THREE.Vector3();
+const _ptTargetBot = new THREE.Vector3();
+const _ptClosestLimb = new THREE.Vector3();
+const _ptClosestBody = new THREE.Vector3();
+const _ptContact = new THREE.Vector3();
+const _ptGrab = new THREE.Vector3();
+const _segU = new THREE.Vector3();
+const _segV = new THREE.Vector3();
+const _segW = new THREE.Vector3();
+
+function closestSegmentToSegmentSq(
+  p1: THREE.Vector3,
+  q1: THREE.Vector3,
+  p2: THREE.Vector3,
+  q2: THREE.Vector3,
+  outC1: THREE.Vector3,
+  outC2: THREE.Vector3,
+): number {
+  _segU.subVectors(q1, p1);
+  _segV.subVectors(q2, p2);
+  _segW.subVectors(p1, p2);
+  const a = _segU.dot(_segU);
+  const e = _segV.dot(_segV);
+  const f = _segV.dot(_segW);
+
+  let s = 0;
+  let t = 0;
+
+  if (a <= 1e-8 && e <= 1e-8) {
+    outC1.copy(p1);
+    outC2.copy(p2);
+    return outC1.distanceToSquared(outC2);
+  }
+  if (a <= 1e-8) {
+    t = THREE.MathUtils.clamp(f / e, 0, 1);
+  } else {
+    const c = _segU.dot(_segW);
+    if (e <= 1e-8) {
+      s = THREE.MathUtils.clamp(-c / a, 0, 1);
+    } else {
+      const b = _segU.dot(_segV);
+      const denom = a * e - b * b;
+      s = denom !== 0 ? THREE.MathUtils.clamp((b * f - c * e) / denom, 0, 1) : 0;
+      t = (b * s + f) / e;
+      if (t < 0) {
+        t = 0;
+        s = THREE.MathUtils.clamp(-c / a, 0, 1);
+      } else if (t > 1) {
+        t = 1;
+        s = THREE.MathUtils.clamp((b - c) / a, 0, 1);
+      }
+    }
+  }
+
+  outC1.copy(p1).addScaledVector(_segU, s);
+  outC2.copy(p2).addScaledVector(_segV, t);
+  return outC1.distanceToSquared(outC2);
+}
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -191,17 +261,65 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
+interface ImpactWave {
+  active: boolean;
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
+  maxScale: number;
+}
+
+const MAX_WAVES = 8;
+
+const BroadcastCinemaShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uChroma: { value: 0 },
+    uVignette: { value: 0.14 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float uChroma;
+    uniform float uVignette;
+    varying vec2 vUv;
+    void main() {
+      vec2 dir = vUv - vec2(0.5);
+      float dist = length(dir);
+      vec2 offset = dir * uChroma * 0.004;
+      float r = texture2D(tDiffuse, vUv + offset).r;
+      float g = texture2D(tDiffuse, vUv).g;
+      float b = texture2D(tDiffuse, vUv - offset).b;
+      vec3 col = vec3(r, g, b);
+      float vig = smoothstep(0.45, 1.04, dist * 1.414);
+      col *= 1.0 - vig * uVignette;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+};
+
 export class ArkanEngine {
   private container: HTMLElement;
   private callbacks: EngineCallbacks;
   private isSoftwareGl: boolean;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private msaaTarget: THREE.WebGLRenderTarget | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private cinemaPass: ShaderPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private keyLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private rimLight: THREE.DirectionalLight;
-  private envTexture: THREE.Texture;
+  private envTexture: THREE.Texture | null = null;
   private shadowTexture: THREE.CanvasTexture;
 
   private arenaBuild: ArenaBuildResult | null = null;
@@ -210,6 +328,7 @@ export class ArkanEngine {
   private fpRig: FirstPersonRig | null = null;
   private particleMesh: THREE.InstancedMesh;
   private particles: ImpactParticle[] = [];
+  private impactWaves: ImpactWave[] = [];
   private aimRingMesh: THREE.Mesh;
 
   private config: MatchConfig = {
@@ -298,7 +417,7 @@ export class ArkanEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
+    this.renderer.toneMappingExposure = 0.98;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -313,7 +432,7 @@ export class ArkanEngine {
     this.camera = new THREE.PerspectiveCamera(
       68,
       (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight),
-      0.08,
+      0.045,
       260,
     );
     this.camera.rotation.order = 'YXZ';
@@ -321,15 +440,10 @@ export class ArkanEngine {
     this.camera.lookAt(this.camLookAt);
     this.scene.add(this.camera);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environment = this.envTexture;
-    pmrem.dispose();
-
-    this.hemiLight = new THREE.HemisphereLight(0x7da2d4, 0x262220, 0.92);
+    this.hemiLight = new THREE.HemisphereLight(0x7da2d4, 0x262220, 0.62);
     this.scene.add(this.hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffe4c4, 2.25);
+    this.keyLight = new THREE.DirectionalLight(0xffe4c4, 1.75);
     this.keyLight.position.set(12, 22, 14);
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(2048, 2048);
@@ -343,7 +457,7 @@ export class ArkanEngine {
     this.keyLight.shadow.normalBias = 0.02;
     this.scene.add(this.keyLight);
 
-    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 0.95);
+    this.rimLight = new THREE.DirectionalLight(0x93c5fd, 0.58);
     this.rimLight.position.set(-14, 11, -15);
     this.scene.add(this.rimLight);
 
@@ -375,6 +489,30 @@ export class ArkanEngine {
     }
     this.particleMesh.instanceMatrix.needsUpdate = true;
 
+    const waveGeo = new THREE.RingGeometry(0.22, 0.34, 36);
+    for (let i = 0; i < MAX_WAVES; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        transparent: true,
+        opacity: 0.85,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(waveGeo, mat);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      this.scene.add(mesh);
+      this.impactWaves.push({
+        active: false,
+        mesh,
+        mat,
+        life: 0,
+        maxLife: 0.32,
+        maxScale: 3.5,
+      });
+    }
+
     const aimRingGeo = new THREE.RingGeometry(0.28, 0.39, 28);
     const aimRingMat = new THREE.MeshBasicMaterial({
       color: 0xf59e0b,
@@ -388,6 +526,30 @@ export class ArkanEngine {
     this.aimRingMesh.position.y = 0.03;
     this.aimRingMesh.visible = false;
     this.scene.add(this.aimRingMesh);
+
+    if (!this.isSoftwareGl) {
+      const initW = container.clientWidth || window.innerWidth;
+      const initH = container.clientHeight || window.innerHeight;
+      const dpr = Math.min(window.devicePixelRatio, 2);
+      this.msaaTarget = new THREE.WebGLRenderTarget(initW, initH, {
+        type: THREE.HalfFloatType,
+        samples: 4,
+      });
+      this.composer = new EffectComposer(this.renderer, this.msaaTarget);
+      this.composer.setPixelRatio(dpr);
+      this.composer.setSize(initW, initH);
+      this.composer.addPass(new RenderPass(this.scene, this.camera));
+      this.bloomPass = new UnrealBloomPass(
+        new THREE.Vector2(initW, initH),
+        0.07,
+        0.16,
+        2.8,
+      );
+      this.composer.addPass(this.bloomPass);
+      this.cinemaPass = new ShaderPass(BroadcastCinemaShader);
+      this.composer.addPass(this.cinemaPass);
+      this.composer.addPass(new OutputPass());
+    }
 
     this.setupSoloScene(this.config, true);
 
@@ -449,6 +611,12 @@ export class ArkanEngine {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    if (this.composer && !this.isSoftwareGl) {
+      const dpr = Math.min(window.devicePixelRatio, 2);
+      this.composer.setPixelRatio(dpr);
+      this.composer.setSize(w, h);
+      this.bloomPass?.resolution.set(w, h);
+    }
   };
 
   private handleWindowBlur = (): void => {
@@ -602,9 +770,12 @@ export class ArkanEngine {
           player.rotY -= e.movementX * sens;
           this.fpsPitch = THREE.MathUtils.clamp(this.fpsPitch - e.movementY * sens, -0.78, 0.72);
         } else {
-          const unlockedSens = 0.0042;
-          player.rotY -= e.movementX * unlockedSens;
-          this.fpsPitch = THREE.MathUtils.clamp(this.mouseNdc.y * 0.52, -0.68, 0.62);
+          // Only turn yaw when dragging with mouse button so hovering/aiming does not twist off-target
+          if ((e.buttons & 1) !== 0 || (e.buttons & 4) !== 0) {
+            const unlockedSens = 0.0042;
+            player.rotY -= e.movementX * unlockedSens;
+          }
+          this.fpsPitch = THREE.MathUtils.clamp(this.mouseNdc.y * 0.48, -0.68, 0.62);
         }
       }
     }
@@ -766,6 +937,17 @@ export class ArkanEngine {
       nextRig.root.rotation.y = f.rotY;
       this.scene.add(nextRig.root);
       f.rig = nextRig;
+    }
+    const player = this.fighters.find((f) => f.isPlayer);
+    if (player) {
+      if (this.fpRig) {
+        this.camera.remove(this.fpRig.root);
+        this.fpRig.dispose();
+        this.fpRig = null;
+      }
+      const pCharCfg = getCharacterConfig(player.characterId);
+      this.fpRig = createFirstPersonRig(pCharCfg, maxAniso);
+      this.camera.add(this.fpRig.root);
     }
     this.syncFirstPersonVisibility();
   }
@@ -1274,6 +1456,17 @@ export class ArkanEngine {
     this.scene.add(this.arenaBuild.group);
     this.arenaBuild.setSponsoredAds(this.activeAds);
 
+    const prevEnv = this.envTexture;
+    const nextEnv = createArenaEnvironmentMap(arenaId, this.renderer);
+    this.envTexture = nextEnv;
+    this.scene.environment = nextEnv;
+    if (prevEnv) {
+      prevEnv.dispose();
+    }
+
+    this.renderer.toneMappingExposure =
+      arenaId === 'mall' ? 0.92 : arenaId === 'beach' ? 0.94 : arenaId === 'ring' ? 0.98 : 0.98;
+
     this.scene.background = new THREE.Color(this.arenaBuild.backgroundHex);
     this.scene.fog = new THREE.Fog(
       this.arenaBuild.fogColorHex,
@@ -1644,12 +1837,20 @@ export class ArkanEngine {
       this.updateCamera(dt);
     } else if (this.phase === 'gameover') {
       this.updateParticles(dt);
+      this.updateImpactWaves(dt);
       this.crowdHype = THREE.MathUtils.damp(this.crowdHype, 0.78, 2, dt);
       this.arenaBuild?.update(this.elapsedTime, dt, this.crowdHype);
       this.updateCamera(dt);
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.cinemaPass) {
+      this.cinemaPass.uniforms.uChroma.value = Math.min(1.0, this.shakeIntensity * 8.5);
+    }
+    if (this.composer && !this.isSoftwareGl) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
     this.scheduleNextFrame();
   };
 
@@ -1890,7 +2091,13 @@ export class ArkanEngine {
       };
       animateFighterRig(f.rig, animParams);
       if (f.isPlayer && this.fpRig && this.cameraMode === 'fps') {
-        animateFirstPersonRig(this.fpRig, animParams);
+        animateFirstPersonRig(this.fpRig, { ...animParams, fpsPitch: this.fpsPitch });
+        const desiredFov = f.isRunning && (f.state === 'run' || f.state === 'move') ? 72.5 : 68;
+        const nextFov = THREE.MathUtils.damp(this.camera.fov, desiredFov, 9, dt);
+        if (Math.abs(nextFov - this.camera.fov) > 0.02) {
+          this.camera.fov = nextFov;
+          this.camera.updateProjectionMatrix();
+        }
       }
     }
 
@@ -1904,6 +2111,7 @@ export class ArkanEngine {
     }
 
     this.updateParticles(dt);
+    this.updateImpactWaves(dt);
     this.arenaBuild?.update(this.elapsedTime, dt, this.crowdHype);
 
     this.justPressedKeys.clear();
@@ -1924,6 +2132,176 @@ export class ArkanEngine {
     }
   }
 
+  private getFighterZoneWorldPos(
+    f: FighterActor,
+    zone:
+      | 'head'
+      | 'chest'
+      | 'hips'
+      | 'lhand'
+      | 'rhand'
+      | 'lelbow'
+      | 'relbow'
+      | 'lfoot'
+      | 'rfoot'
+      | 'lknee'
+      | 'rknee',
+    out: THREE.Vector3,
+  ): THREE.Vector3 {
+    f.rig.root.updateMatrixWorld(true);
+    const glb = f.rig.glbInstance;
+    const pitchBiasY =
+      f.isPlayer &&
+      this.isFreeLook360Active() &&
+      zone !== 'head' &&
+      zone !== 'chest' &&
+      zone !== 'hips'
+        ? THREE.MathUtils.clamp(Math.sin(this.fpsPitch) * 0.36, -0.30, 0.34)
+        : 0;
+
+    if (glb && glb.hasSkeleton) {
+      const usingHandFallback =
+        (zone === 'lhand' && !glb.bones.leftHand) || (zone === 'rhand' && !glb.bones.rightHand);
+      const usingFootFallback =
+        (zone === 'lfoot' && !glb.bones.leftFoot) || (zone === 'rfoot' && !glb.bones.rightFoot);
+      const bone =
+        zone === 'head'
+          ? glb.bones.head ?? glb.bones.neck
+          : zone === 'chest'
+            ? glb.bones.chest ?? glb.bones.spine
+            : zone === 'hips'
+              ? glb.bones.hips
+              : zone === 'lelbow'
+                ? glb.bones.leftForeArm ?? glb.bones.leftArm
+                : zone === 'relbow'
+                  ? glb.bones.rightForeArm ?? glb.bones.rightArm
+                  : zone === 'lhand'
+                    ? glb.bones.leftHand ?? glb.bones.leftForeArm
+                    : zone === 'rhand'
+                      ? glb.bones.rightHand ?? glb.bones.rightForeArm
+                      : zone === 'lknee'
+                        ? glb.bones.leftLeg ?? glb.bones.leftUpLeg
+                        : zone === 'rknee'
+                          ? glb.bones.rightLeg ?? glb.bones.rightUpLeg
+                          : zone === 'lfoot'
+                            ? glb.bones.leftFoot ?? glb.bones.leftLeg
+                            : glb.bones.rightFoot ?? glb.bones.rightLeg;
+      if (bone) {
+        bone.getWorldPosition(out);
+        if (zone === 'lhand' || zone === 'rhand' || zone === 'lfoot' || zone === 'rfoot') {
+          const ext = usingFootFallback
+            ? 0.36
+            : usingHandFallback
+              ? 0.25
+              : 0.07;
+          out.x += Math.sin(f.rotY) * ext;
+          out.z += Math.cos(f.rotY) * ext;
+        }
+        out.y += pitchBiasY;
+        return out;
+      }
+    }
+
+    if (!glb) {
+      if (zone === 'head') {
+        out.set(0, 0.125, 0);
+        f.rig.headGroup.localToWorld(out);
+        return out;
+      }
+      if (zone === 'chest') {
+        out.set(0, 0.32, 0);
+        f.rig.torsoGroup.localToWorld(out);
+        return out;
+      }
+      if (zone === 'hips') {
+        out.set(0, 0.88, 0);
+        f.rig.bodyPivot.localToWorld(out);
+        return out;
+      }
+      if (zone === 'lelbow') {
+        out.set(0, 0.01, -0.02);
+        f.rig.leftElbow.localToWorld(out);
+        out.y += pitchBiasY;
+        return out;
+      }
+      if (zone === 'relbow') {
+        out.set(0, 0.01, -0.02);
+        f.rig.rightElbow.localToWorld(out);
+        out.y += pitchBiasY;
+        return out;
+      }
+      if (zone === 'lhand') {
+        out.set(0, -0.32, 0.02);
+        f.rig.leftElbow.localToWorld(out);
+        out.y += pitchBiasY;
+        return out;
+      }
+      if (zone === 'rhand') {
+        out.set(0, -0.32, 0.02);
+        f.rig.rightElbow.localToWorld(out);
+        out.y += pitchBiasY;
+        return out;
+      }
+      if (zone === 'lknee') {
+        out.set(0, 0.0, 0.02);
+        f.rig.leftKnee.localToWorld(out);
+        out.y += pitchBiasY;
+        return out;
+      }
+      if (zone === 'rknee') {
+        out.set(0, 0.0, 0.02);
+        f.rig.rightKnee.localToWorld(out);
+        out.y += pitchBiasY;
+        return out;
+      }
+      if (zone === 'lfoot') {
+        out.set(0, -0.40, 0.07);
+        f.rig.leftKnee.localToWorld(out);
+        out.y += pitchBiasY;
+        return out;
+      }
+      out.set(0, -0.40, 0.07);
+      f.rig.rightKnee.localToWorld(out);
+      out.y += pitchBiasY;
+      return out;
+    }
+
+    const fwdX = Math.sin(f.rotY);
+    const fwdZ = Math.cos(f.rotY);
+    if (f.state === 'downed' || f.state === 'ko') {
+      if (zone === 'head') return out.set(f.x - fwdX * 0.68, 0.24, f.z - fwdZ * 0.68);
+      if (zone === 'chest') return out.set(f.x - fwdX * 0.22, 0.24, f.z - fwdZ * 0.22);
+      if (zone === 'lfoot' || zone === 'rfoot') return out.set(f.x + fwdX * 0.66, 0.22, f.z + fwdZ * 0.66);
+      return out.set(f.x, 0.24, f.z);
+    }
+
+    if (zone === 'head') return out.set(f.x, 1.62 + f.jumpY, f.z);
+    if (zone === 'chest') return out.set(f.x, 1.24 + f.jumpY, f.z);
+    if (zone === 'hips') return out.set(f.x, 0.88 + f.jumpY, f.z);
+    if (zone === 'lelbow' || zone === 'relbow') {
+      return out.set(f.x + fwdX * 0.34, 1.30 + f.jumpY + pitchBiasY, f.z + fwdZ * 0.34);
+    }
+    if (zone === 'lknee' || zone === 'rknee') {
+      return out.set(
+        f.x + fwdX * 0.42,
+        (f.state === 'attack_kick' ? 1.08 : 0.48) + f.jumpY + pitchBiasY,
+        f.z + fwdZ * 0.42,
+      );
+    }
+    const isFoot = zone === 'rfoot' || zone === 'lfoot';
+    const reachOffset = isFoot ? 0.80 : 0.62;
+    const height = isFoot
+      ? f.state === 'attack_kick'
+        ? f.attackAimHead
+          ? 1.52
+          : 1.12
+        : 0.12
+      : f.attackAimHead
+        ? 1.54
+        : 1.22;
+    return out.set(f.x + fwdX * reachOffset, height + f.jumpY + pitchBiasY, f.z + fwdZ * reachOffset);
+  }
+
   private updateAiming(): void {
     const player = this.fighters.find((f) => f.isPlayer);
     if (!player) return;
@@ -1934,28 +2312,22 @@ export class ArkanEngine {
 
       const target = this.findAimedEnemy(player);
       if (target) {
+        this.getFighterZoneWorldPos(target, 'head', _ptHead);
+        this.getFighterZoneWorldPos(target, 'chest', _ptChest);
+        _vec3.subVectors(_ptHead, _rayOrigin).normalize();
+        _vec3B.subVectors(_ptChest, _rayOrigin).normalize();
+        const dotHead = _vec3.dot(_rayDir);
+        const dotBody = _vec3B.dot(_rayDir);
+
         if (target.state === 'downed') {
-          const headX = target.x - Math.sin(target.rotY) * 0.68;
-          const headZ = target.z - Math.cos(target.rotY) * 0.68;
-          _vec3.set(headX - _rayOrigin.x, 0.24 - _rayOrigin.y, headZ - _rayOrigin.z).normalize();
-          const dotHead = _vec3.dot(_rayDir);
           this.playerAimZone = dotHead > 0.94 || this.fpsPitch < -0.3 ? 'head' : 'body';
         } else if (this.cameraMode === 'third') {
-          // Over-the-shoulder 360° chase camera: pitch above horizon or ray aligned to head targets head
-          _vec3.set(target.x - _rayOrigin.x, 1.68 - _rayOrigin.y, target.z - _rayOrigin.z).normalize();
-          _vec3B.set(target.x - _rayOrigin.x, 1.08 - _rayOrigin.y, target.z - _rayOrigin.z).normalize();
-          const dotHead = _vec3.dot(_rayDir);
-          const dotBody = _vec3B.dot(_rayDir);
           this.playerAimZone =
             this.fpsPitch >= 0.04 || (dotHead > dotBody - 0.006 && this.fpsPitch > -0.04)
               ? 'head'
               : 'body';
         } else {
-          _vec3.set(target.x - _rayOrigin.x, 1.68 - _rayOrigin.y, target.z - _rayOrigin.z).normalize();
-          _vec3B.set(target.x - _rayOrigin.x, 1.08 - _rayOrigin.y, target.z - _rayOrigin.z).normalize();
-          const dotHead = _vec3.dot(_rayDir);
-          const dotBody = _vec3B.dot(_rayDir);
-          this.playerAimZone = dotHead > dotBody - 0.008 && this.fpsPitch > -0.1 ? 'head' : 'body';
+          this.playerAimZone = dotHead > dotBody + 0.004 || this.fpsPitch > 0.06 ? 'head' : 'body';
         }
       } else {
         this.playerAimZone = this.fpsPitch >= (this.cameraMode === 'third' ? 0.04 : -0.02) ? 'head' : 'body';
@@ -1974,15 +2346,14 @@ export class ArkanEngine {
 
     const target = this.findAimedEnemy(player);
     if (target) {
-      _projVec.set(target.x, target.state === 'downed' ? 0.25 : 1.48, target.z);
+      this.getFighterZoneWorldPos(target, 'head', _ptHead);
+      _projVec.copy(_ptHead);
       _projVec.project(this.camera);
       const headNdcY = _projVec.y;
       if (target.state === 'downed') {
-        const headWorldX = target.x - Math.sin(target.rotY) * 0.72;
-        const headWorldZ = target.z - Math.cos(target.rotY) * 0.72;
         const distToHead = Math.hypot(
-          this.mouseWorldPoint.x - headWorldX,
-          this.mouseWorldPoint.z - headWorldZ,
+          this.mouseWorldPoint.x - _ptHead.x,
+          this.mouseWorldPoint.z - _ptHead.z,
         );
         this.playerAimZone = distToHead < 1.35 || this.mouseNdc.y > headNdcY ? 'head' : 'body';
       } else {
@@ -2174,19 +2545,35 @@ export class ArkanEngine {
     }
 
     if (this.cameraMode === 'third' && !this.mobileCameraMode) {
-      const dxAim = this.mouseWorldPoint.x - p.x;
-      const dzAim = this.mouseWorldPoint.z - p.z;
+      // Prevent elevated broadcast camera ground-plane parallax from rotating strikes past/beside nearby enemies
+      const aimTarget = this.findAimedEnemy(p);
+      let dxAim = this.mouseWorldPoint.x - p.x;
+      let dzAim = this.mouseWorldPoint.z - p.z;
+      if (aimTarget) {
+        const distToTarget = Math.hypot(aimTarget.x - p.x, aimTarget.z - p.z);
+        const mouseToTarget = Math.hypot(
+          aimTarget.x - this.mouseWorldPoint.x,
+          aimTarget.z - this.mouseWorldPoint.z,
+        );
+        _ptChest.set(aimTarget.x, 1.24 + aimTarget.jumpY, aimTarget.z);
+        _projVec.copy(_ptChest).project(this.camera);
+        const screenDist = Math.hypot(_projVec.x - this.mouseNdc.x, _projVec.y - this.mouseNdc.y);
+        if (distToTarget < 2.4 || mouseToTarget < 1.75 || screenDist < 0.24) {
+          dxAim = aimTarget.x - p.x;
+          dzAim = aimTarget.z - p.z;
+        }
+      }
       if (dxAim * dxAim + dzAim * dzAim > 0.04) {
         const targetAngle = Math.atan2(dxAim, dzAim);
         let diff = targetAngle - p.rotY;
         while (diff > Math.PI) diff -= Math.PI * 2;
         while (diff < -Math.PI) diff += Math.PI * 2;
-        p.rotY += diff * (1 - Math.exp(-15 * dt));
+        p.rotY += diff * (1 - Math.exp(-16 * dt));
       }
     } else if (this.cameraMode === 'fps' && !this.pointerLocked && !touchRecentlyActive) {
-      if (Math.abs(this.mouseNdc.x) > 0.58) {
-        const edgeForce = (Math.abs(this.mouseNdc.x) - 0.58) / 0.42;
-        p.rotY -= Math.sign(this.mouseNdc.x) * edgeForce * 2.2 * dt;
+      if (Math.abs(this.mouseNdc.x) > 0.86) {
+        const edgeForce = (Math.abs(this.mouseNdc.x) - 0.86) / 0.14;
+        p.rotY -= Math.sign(this.mouseNdc.x) * edgeForce * 1.9 * dt;
       }
     }
 
@@ -2251,7 +2638,7 @@ export class ArkanEngine {
             this.startJumpAttack(p, this.playerAimZone === 'head', target);
             return;
           }
-          if (dist > 2.35 && dist < 4.6) {
+          if (dist > 1.72 && dist < 4.2) {
             p.vx = Math.sin(p.rotY) * 6.0;
             p.vz = Math.cos(p.rotY) * 6.0;
             this.fpsRoll = -0.1;
@@ -2454,6 +2841,20 @@ export class ArkanEngine {
       ai.state === 'breaking' ||
       ai.state === 'stunned'
     ) {
+      // Track moving opponent briefly during early strike windup so AI swings stay centered
+      if (
+        (ai.state === 'attack_left' || ai.state === 'attack_right' || ai.state === 'attack_kick') &&
+        ai.stateTime < 0.09
+      ) {
+        const trackTarget = this.findNearestEnemy(ai);
+        if (trackTarget) {
+          const desired = Math.atan2(trackTarget.x - ai.x, trackTarget.z - ai.z);
+          let d = desired - ai.rotY;
+          while (d > Math.PI) d -= Math.PI * 2;
+          while (d < -Math.PI) d += Math.PI * 2;
+          ai.rotY += d * (1 - Math.exp(-aiTuning.turnRate * 1.4 * dt));
+        }
+      }
       return;
     }
 
@@ -2481,7 +2882,7 @@ export class ArkanEngine {
         target.state === 'attack_right' ||
         target.state === 'attack_kick' ||
         target.state === 'jump_attack') &&
-      dist < 2.75;
+      dist < 1.85;
 
     if (enemyAttacking && ai.aiDecisionTimer <= (diffLevel === 'extreme' ? 0.24 : 0.16)) {
       const roll = Math.random();
@@ -2524,7 +2925,7 @@ export class ArkanEngine {
 
     if (
       target.state === 'downed' &&
-      dist < 2.15 &&
+      dist < 1.65 &&
       ai.aiDecisionTimer <= 0 &&
       Math.random() < aiTuning.downedGroundCaptureChance &&
       this.tryCaptureIncomingAttack(ai)
@@ -2538,12 +2939,19 @@ export class ArkanEngine {
       return;
     }
 
-    if (dist < 2.2 && ai.aiDecisionTimer <= 0) {
+    const aiStyleCfg = getFightStyleConfig(ai.style);
+    const maxAiMelee = 1.70 * aiStyleCfg.reachMult;
+    const maxAiPunch = ai.style === 1 ? 1.24 : 1.40 * aiStyleCfg.reachMult;
+    if (dist < maxAiMelee && ai.aiDecisionTimer <= 0) {
+      // Square shoulders directly toward target before committing strike so strafing never aims sideways
+      ai.rotY = desiredAngle;
       const roll = Math.random();
       const aimHeadProb =
         target.headshotCount === 1 ? aiTuning.headshotFinishAim : aiTuning.aimHeadChance;
       const aimHead = Math.random() < aimHeadProb;
-      if (roll < 0.34) {
+      if (dist > maxAiPunch && roll < aiTuning.jumpBackThreshold) {
+        this.startAttack(ai, 'attack_kick', aimHead);
+      } else if (roll < 0.34) {
         this.startAttack(ai, 'attack_left', aimHead);
       } else if (roll < 0.68) {
         this.startAttack(ai, 'attack_right', aimHead);
@@ -2557,6 +2965,7 @@ export class ArkanEngine {
     }
 
     if (dist >= 2.7 && dist <= 4.6 && ai.aiDecisionTimer <= 0 && Math.random() < aiTuning.jumpGapChance) {
+      ai.rotY = desiredAngle;
       this.startJumpAttack(ai, diffLevel === 'extreme' && Math.random() < 0.45, target);
       ai.aiDecisionTimer = aiTuning.jumpGapCooldown;
       return;
@@ -2579,9 +2988,12 @@ export class ArkanEngine {
 
     const wantRun = dist > (diffLevel === 'extreme' ? 3.8 : 5.0);
     ai.isRunning = wantRun;
-    const speed = wantRun ? aiTuning.runSpeed : aiTuning.walkSpeed;
-    const approachWeight = dist > 1.75 ? 1.0 : -0.15;
-    const strafeWeight = dist < 3.5 ? 0.55 : 0.15;
+    const speed =
+      (wantRun ? aiTuning.runSpeed : aiTuning.walkSpeed) * (0.92 + aiStyleCfg.speedMult * 0.08);
+    const pocketDist =
+      ai.style === 1 ? 0.96 : ai.style === 2 ? 1.12 : ai.style === 3 ? 1.24 : 1.16;
+    const approachWeight = dist > pocketDist ? 1.0 : -0.15;
+    const strafeWeight = dist < 3.5 ? 0.52 : 0.15;
 
     const moveX = dirX * approachWeight + strafeX * strafeWeight;
     const moveZ = dirZ * approachWeight + strafeZ * strafeWeight;
@@ -2601,15 +3013,19 @@ export class ArkanEngine {
     const isKick = kind === 'attack_kick';
     const baseDur = isKick
       ? f.style === 3
-        ? 0.5
+        ? 0.50
         : f.style === 4
-          ? 0.44
-          : 0.46
+          ? 0.42
+          : f.style === 2
+            ? 0.40
+            : 0.46
       : f.style === 2
-        ? 0.28
+        ? 0.25
         : f.style === 1
-          ? 0.34
-          : 0.31;
+          ? 0.33
+          : f.style === 4
+            ? 0.29
+            : 0.32;
     f.state = kind;
     f.stateTime = 0;
     f.stateDuration = baseDur / styleCfg.speedMult;
@@ -2617,7 +3033,38 @@ export class ArkanEngine {
     f.attackAimHead = aimHead;
     f.attackLimb = isKick ? 'leg' : 'arm';
 
-    const lunge = isKick ? (f.style === 3 ? 3.5 : 3.2) : f.style === 4 ? 2.55 : 2.2;
+    if (f.isPlayer) {
+      const target = this.findAimedEnemy(f) ?? this.findNearestEnemy(f);
+      if (target) {
+        const dx = target.x - f.x;
+        const dz = target.z - f.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 0.01 && dist < 2.35) {
+          const fwdX = Math.sin(f.rotY);
+          const fwdZ = Math.cos(f.rotY);
+          const dot = (dx * fwdX + dz * fwdZ) / dist;
+          if (dot >= 0.45) {
+            f.rotY = Math.atan2(dx, dz);
+          }
+        }
+      }
+    }
+
+    const lunge = isKick
+      ? f.style === 3
+        ? 3.40
+        : f.style === 4
+          ? 3.25
+          : f.style === 2
+            ? 3.15
+            : 3.05
+      : f.style === 4
+        ? 2.95
+        : f.style === 1
+          ? 2.80
+          : f.style === 3
+            ? 2.45
+            : 2.35;
     f.vx = Math.sin(f.rotY) * lunge;
     f.vz = Math.cos(f.rotY) * lunge;
     const whooshPitch = isKick
@@ -2684,8 +3131,10 @@ export class ArkanEngine {
 
   private tryCaptureIncomingAttack(defender: FighterActor): boolean {
     const styleCfg = getFightStyleConfig(defender.style);
-    const captureRange = 2.65 + styleCfg.captureWindowBonus * 2.0;
+    const captureRange = 1.40 + styleCfg.captureWindowBonus * 0.65;
     const defenderDowned = defender.state === 'downed';
+    const defFwdX = Math.sin(defender.rotY);
+    const defFwdZ = Math.cos(defender.rotY);
 
     for (const attacker of this.fighters) {
       if (attacker.id === defender.id || attacker.team === defender.team) continue;
@@ -2711,84 +3160,101 @@ export class ArkanEngine {
         continue;
       }
 
-      const dist = Math.hypot(attacker.x - defender.x, attacker.z - defender.z);
-      const effectiveRange = !isIncomingStrike && !isGroundTarget && defenderDowned ? captureRange * 0.92 : captureRange;
-      if (dist <= effectiveRange) {
-        const limb: 'arm' | 'leg' =
-          attacker.state === 'attack_kick' ||
-          attacker.state === 'jump_attack' ||
-          defenderDowned ||
-          attacker.state === 'downed'
-            ? 'leg'
-            : 'arm';
+      const dx = attacker.x - defender.x;
+      const dz = attacker.z - defender.z;
+      const dist = Math.hypot(dx, dz);
+      const effectiveRange =
+        !isIncomingStrike && !isGroundTarget && defenderDowned ? captureRange * 0.92 : captureRange;
+      if (dist > effectiveRange) continue;
 
-        defender.state = 'capturing';
-        defender.stateTime = 0;
-        defender.stateDuration = 2.0;
-        defender.captureTimer = 2.0;
-        defender.capturePartnerId = attacker.id;
-        defender.capturedPart = limb;
-        defender.isBlocking = false;
-        defender.downedTimer = 0;
-        defender.jumpY = 0;
-        defender.vx = 0;
-        defender.vz = 0;
-
-        attacker.state = 'captured';
-        attacker.stateTime = 0;
-        attacker.stateDuration = 2.0;
-        attacker.captureTimer = 2.0;
-        attacker.capturePartnerId = defender.id;
-        attacker.capturedPart = limb;
-        attacker.jumpY = 0;
-        attacker.jumpHitApplied = true;
-        attacker.attackHitApplied = true;
-        attacker.vx = 0;
-        attacker.vz = 0;
-        const diffLevel = this.getActiveAiDifficulty();
-        const escapeBase = diffLevel === 'extreme' ? 0.45 : diffLevel === 'hard' ? 0.82 : 1.2;
-        const escapeSpan = diffLevel === 'extreme' ? 0.32 : diffLevel === 'hard' ? 0.48 : 0.65;
-        attacker.aiEscapeTimer = escapeBase + Math.random() * escapeSpan;
-
-        const angle = Math.atan2(attacker.x - defender.x, attacker.z - defender.z);
-        defender.rotY = angle;
-        attacker.rotY = angle + Math.PI;
-        attacker.x = defender.x + Math.sin(angle) * 1.18;
-        attacker.z = defender.z + Math.cos(angle) * 1.18;
-
-        const defenderIsLocalAuth = defender.isPlayer || (!defender.isRemoteHuman && this.pvpIsHost);
-        const attackerIsRemoteAuth = attacker.isRemoteHuman || (!attacker.isPlayer && !this.pvpIsHost);
-        if (this.playMode === 'pvp' && defenderIsLocalAuth && attackerIsRemoteAuth) {
-          multiplayerClient.sendCombatEvent({
-            type: 'capture',
-            attackerSeat: defender.seatIndex,
-            targetSeat: attacker.seatIndex,
-            limb,
-          });
-        }
-        this.forcePvpSyncNow();
-
-        this.hitstopTimer = 0.065;
-        this.crowdHype = Math.min(1, this.crowdHype + 0.45);
-        soundEngine.playCaptureLock();
-        soundEngine.triggerCrowdCheer(0.65);
-        this.spawnBurst(
-          (defender.x + attacker.x) * 0.5,
-          limb === 'leg' ? 0.9 : 1.3,
-          (defender.z + attacker.z) * 0.5,
-          14,
-          0x38bdf8,
-        );
-        this.spawnCallout(
-          attacker.x,
-          1.95,
-          attacker.z,
-          `${limb.toUpperCase()} CAPTURED!`,
-          '#38BDF8',
-          defender.isPlayer ? 'PRESS [V] TO BREAK!' : 'PRESS [SHIFT] TO ESCAPE!',
-        );
-        return true;
+      if (!defenderDowned && !isGroundTarget) {
+        const dot = (dx * defFwdX + dz * defFwdZ) / Math.max(dist, 0.001);
+        if (dot < 0.25) continue;
       }
+
+      const limb: 'arm' | 'leg' =
+        attacker.state === 'attack_kick' ||
+        attacker.state === 'jump_attack' ||
+        defenderDowned ||
+        attacker.state === 'downed'
+          ? 'leg'
+          : 'arm';
+
+      const grabbedZone =
+        limb === 'leg'
+          ? 'rfoot'
+          : attacker.state === 'attack_left'
+            ? 'lhand'
+            : 'rhand';
+      this.getFighterZoneWorldPos(attacker, grabbedZone, _ptStrike);
+      if (!defenderDowned) {
+        this.getFighterZoneWorldPos(defender, 'rhand', _ptGrab);
+        _ptContact.lerpVectors(_ptStrike, _ptGrab, 0.45);
+      } else {
+        _ptContact.copy(_ptStrike);
+      }
+
+      defender.state = 'capturing';
+      defender.stateTime = 0;
+      defender.stateDuration = 2.0;
+      defender.captureTimer = 2.0;
+      defender.capturePartnerId = attacker.id;
+      defender.capturedPart = limb;
+      defender.isBlocking = false;
+      defender.downedTimer = 0;
+      defender.jumpY = 0;
+      defender.vx = 0;
+      defender.vz = 0;
+
+      attacker.state = 'captured';
+      attacker.stateTime = 0;
+      attacker.stateDuration = 2.0;
+      attacker.captureTimer = 2.0;
+      attacker.capturePartnerId = defender.id;
+      attacker.capturedPart = limb;
+      attacker.jumpY = 0;
+      attacker.jumpHitApplied = true;
+      attacker.attackHitApplied = true;
+      attacker.vx = 0;
+      attacker.vz = 0;
+      const diffLevel = this.getActiveAiDifficulty();
+      const escapeBase = diffLevel === 'extreme' ? 0.45 : diffLevel === 'hard' ? 0.82 : 1.2;
+      const escapeSpan = diffLevel === 'extreme' ? 0.32 : diffLevel === 'hard' ? 0.48 : 0.65;
+      attacker.aiEscapeTimer = escapeBase + Math.random() * escapeSpan;
+
+      const angle = Math.atan2(dx, dz);
+      const holdDist = limb === 'leg' ? 1.12 : 0.94;
+      defender.rotY = angle;
+      attacker.rotY = angle + Math.PI;
+      attacker.x = defender.x + Math.sin(angle) * holdDist;
+      attacker.z = defender.z + Math.cos(angle) * holdDist;
+
+      const defenderIsLocalAuth = defender.isPlayer || (!defender.isRemoteHuman && this.pvpIsHost);
+      const attackerIsRemoteAuth = attacker.isRemoteHuman || (!attacker.isPlayer && !this.pvpIsHost);
+      if (this.playMode === 'pvp' && defenderIsLocalAuth && attackerIsRemoteAuth) {
+        multiplayerClient.sendCombatEvent({
+          type: 'capture',
+          attackerSeat: defender.seatIndex,
+          targetSeat: attacker.seatIndex,
+          limb,
+        });
+      }
+      this.forcePvpSyncNow();
+
+      this.hitstopTimer = 0.065;
+      this.crowdHype = Math.min(1, this.crowdHype + 0.45);
+      soundEngine.playCaptureLock();
+      soundEngine.triggerCrowdCheer(0.65);
+      this.spawnBurst(_ptContact.x, Math.max(0.25, _ptContact.y), _ptContact.z, 16, 0x38bdf8);
+      this.spawnCallout(
+        attacker.x,
+        1.95,
+        attacker.z,
+        `${limb.toUpperCase()} CAPTURED!`,
+        '#38BDF8',
+        defender.isPlayer ? 'PRESS [V] TO BREAK!' : 'PRESS [SHIFT] TO ESCAPE!',
+      );
+      return true;
     }
     return false;
   }
@@ -2873,6 +3339,7 @@ export class ArkanEngine {
     soundEngine.playLimbBreak();
     soundEngine.triggerCrowdCheer(1.0);
     this.spawnBurst(victim.x, 1.1, victim.z, 28, 0xef4444);
+    this.spawnImpactWave(victim.x, 0.06, victim.z, 0xef4444, 5.2, true);
     this.spawnCallout(
       victim.x,
       1.95,
@@ -2891,6 +3358,15 @@ export class ArkanEngine {
       const partner = this.fighters.find((x) => x.id === f.capturePartnerId);
       if (partner) {
         partner.captureTimer = f.captureTimer;
+        const holdDist = f.capturedPart === 'leg' ? 1.12 : 0.94;
+        const angle = f.rotY;
+        const partnerLocalAuth =
+          partner.isPlayer || (!partner.isRemoteHuman && (this.playMode !== 'pvp' || this.pvpIsHost));
+        if (partnerLocalAuth) {
+          partner.x = f.x + Math.sin(angle) * holdDist;
+          partner.z = f.z + Math.cos(angle) * holdDist;
+          partner.rotY = angle + Math.PI;
+        }
       }
       if (f.captureTimer <= 0) {
         this.releaseCapture(f, false);
@@ -2917,10 +3393,17 @@ export class ArkanEngine {
     if (
       (f.state === 'attack_left' || f.state === 'attack_right' || f.state === 'attack_kick') &&
       !f.attackHitApplied &&
-      f.stateTime >= f.stateDuration * 0.34
+      f.stateDuration > 0
     ) {
-      f.attackHitApplied = true;
-      this.evaluateMeleeStrike(f);
+      const t = f.stateTime / f.stateDuration;
+      if (t >= 0.18 && t <= 0.62) {
+        const hit = this.evaluateMeleeStrike(f);
+        if (hit || t >= 0.62) {
+          f.attackHitApplied = true;
+        }
+      } else if (t > 0.62) {
+        f.attackHitApplied = true;
+      }
     }
 
     if (f.state === 'jump_attack' || f.state === 'jump_back') {
@@ -2992,25 +3475,28 @@ export class ArkanEngine {
     isKick: boolean,
     isJumpStomp: boolean,
     isJumpFace: boolean,
+    contactX?: number,
+    contactY?: number,
+    contactZ?: number,
   ): void {
     const fwdX = Math.sin(attacker.rotY);
     const fwdZ = Math.cos(attacker.rotY);
+    const fx = contactX ?? (attacker.x + victim.x) * 0.5;
+    const fy = contactY ?? (aimHead ? 1.58 : 1.15);
+    const fz = contactZ ?? (attacker.z + victim.z) * 0.5;
 
     if (victim.isBlocking || victim.state === 'block') {
       const chipDmg = isJumpStomp ? 2 : 1;
       victim.hp = Math.max(0, victim.hp - chipDmg);
       attacker.damageDealt += chipDmg;
-      victim.hitFlash = 0.25;
+      victim.hitFlash = victim.isPlayer ? 0.35 : 0.25;
       victim.consecutiveHitsTaken = 0;
       victim.headshotCount = 0;
+      if (victim.isPlayer) {
+        this.shakeIntensity = Math.max(this.shakeIntensity, 0.11);
+      }
       soundEngine.playBlock();
-      this.spawnBurst(
-        (attacker.x + victim.x) * 0.5,
-        aimHead ? 1.55 : 1.15,
-        (attacker.z + victim.z) * 0.5,
-        10,
-        0x38bdf8,
-      );
+      this.spawnBurst(fx, fy, fz, 12, 0x38bdf8);
       victim.vx += fwdX * 2.4;
       victim.vz += fwdZ * 2.4;
       if (victim.hp <= 0) {
@@ -3039,6 +3525,7 @@ export class ArkanEngine {
         soundEngine.playLimbBreak();
         soundEngine.triggerCrowdCheer(1.0);
         this.spawnBurst(victim.x, 0.3, victim.z, 30, 0xef4444);
+        this.spawnImpactWave(victim.x, 0.06, victim.z, 0xef4444, 5.4, true);
         this.applyKO(attacker, victim, 'FACE STOMP FINISHER!');
         return;
       }
@@ -3053,6 +3540,7 @@ export class ArkanEngine {
       soundEngine.playKnockdown();
       soundEngine.triggerCrowdCheer(0.7);
       this.spawnBurst(victim.x, 0.9, victim.z, 20, 0xf59e0b);
+      this.spawnImpactWave(victim.x, 0.06, victim.z, 0xf59e0b, 3.8, true);
       if (victim.hp <= 0) {
         this.applyKO(attacker, victim, 'BODY STOMP KO!');
       } else {
@@ -3096,14 +3584,26 @@ export class ArkanEngine {
     attacker.damageDealt += totalDamage;
     victim.hitFlash = 1.0;
 
-    const impactY = aimHead ? 1.62 : 1.15;
+    const impactX = contactX ?? victim.x;
+    const impactY = contactY ?? (aimHead ? 1.62 : 1.15);
+    const impactZ = contactZ ?? victim.z;
     this.spawnBurst(
-      victim.x,
+      impactX,
       impactY,
-      victim.z,
+      impactZ,
       isHeadshotKnockdown ? 22 : 10 + victim.consecutiveHitsTaken * 2,
       aimHead ? 0xf59e0b : 0xef4444,
     );
+    if (isHeadshotKnockdown || streakDmg >= 8 || victim.hp <= 0) {
+      this.spawnImpactWave(
+        impactX,
+        victim.hp <= 0 ? 0.06 : impactY,
+        impactZ,
+        aimHead ? 0xf59e0b : 0xef4444,
+        victim.hp <= 0 || isHeadshotKnockdown ? 4.4 : 2.8,
+        victim.hp <= 0,
+      );
+    }
 
     const knockbackMult = attacker.style === 1 ? 1.25 : 1.0;
 
@@ -3161,25 +3661,128 @@ export class ArkanEngine {
     }
   }
 
-  private evaluateMeleeStrike(attacker: FighterActor): void {
+  private evaluateMeleeStrike(attacker: FighterActor): boolean {
     const styleCfg = getFightStyleConfig(attacker.style);
     const isKick = attacker.state === 'attack_kick';
-    const reach = (isKick ? 2.45 : 2.05) * styleCfg.reachMult;
-    const minDot = attacker.style === 3 && isKick ? 0.08 : 0.35;
+    const isElbow = attacker.style === 1 && !isKick;
+    const maxCenterDist = isElbow
+      ? 1.44
+      : (isKick ? 1.85 : 1.56) * styleCfg.reachMult;
+    const minDot = attacker.style === 3 && isKick ? 0.05 : isKick ? 0.40 : 0.42;
     const fwdX = Math.sin(attacker.rotY);
     const fwdZ = Math.cos(attacker.rotY);
 
+    const isLeft = attacker.state === 'attack_left';
+    const baseZone = isKick ? 'rknee' : isLeft ? 'lelbow' : 'relbow';
+    const tipZone = isKick ? 'rfoot' : isLeft ? 'lhand' : 'rhand';
+
+    this.getFighterZoneWorldPos(attacker, baseZone, _ptElbow);
+    this.getFighterZoneWorldPos(attacker, tipZone, _ptStrike);
+
+    if (isElbow) {
+      // Muay Thai slashing elbow + upper-to-mid forearm arc
+      _ptStrikeTip.lerpVectors(_ptElbow, _ptStrike, 0.72);
+    } else {
+      // Extend along forearm/shin axis toward knuckle/instep impact surface
+      _vec3.subVectors(_ptStrike, _ptElbow);
+      const len = _vec3.length();
+      if (len > 0.001) {
+        _ptStrikeTip.copy(_ptStrike).addScaledVector(_vec3, (isKick ? 0.07 : 0.08) / len);
+      } else {
+        _ptStrikeTip.copy(_ptStrike);
+      }
+    }
+
+    const primaryRadius = isElbow ? 0.36 : isKick ? 0.40 : 0.36;
+    const primaryRadiusSq = primaryRadius * primaryRadius;
+    const secondaryRadiusSq = 0.34 * 0.34;
+
+    let anyHit = false;
     for (const victim of this.fighters) {
       if (victim.id === attacker.id || victim.team === attacker.team) continue;
       if (victim.state === 'ko' || victim.state === 'downed' || victim.state === 'jump_back') continue;
 
       const dx = victim.x - attacker.x;
       const dz = victim.z - attacker.z;
-      const dist = Math.hypot(dx, dz);
-      if (dist > reach) continue;
+      const horizDist = Math.hypot(dx, dz);
+      if (horizDist > maxCenterDist) continue;
 
-      const dot = (dx * fwdX + dz * fwdZ) / Math.max(dist, 0.001);
+      const dot = (dx * fwdX + dz * fwdZ) / Math.max(horizDist, 0.001);
       if (dot < minDot) continue;
+
+      this.getFighterZoneWorldPos(victim, 'head', _ptHead);
+      this.getFighterZoneWorldPos(victim, 'chest', _ptChest);
+      this.getFighterZoneWorldPos(victim, 'hips', _ptHips);
+
+      let landedHead = attacker.attackAimHead;
+      let connected = false;
+
+      if (attacker.attackAimHead) {
+        _ptTargetTop.copy(_ptHead).setY(_ptHead.y + 0.11);
+        _ptTargetBot.copy(_ptHead).setY(_ptHead.y - 0.14);
+        const headDistSq = closestSegmentToSegmentSq(
+          _ptElbow,
+          _ptStrikeTip,
+          _ptTargetTop,
+          _ptTargetBot,
+          _ptClosestLimb,
+          _ptClosestBody,
+        );
+        if (headDistSq <= primaryRadiusSq) {
+          connected = true;
+          landedHead = true;
+        } else {
+          // If punch grazed upper chest/collarbone cleanly instead of head, register as a real body hit
+          _ptTargetTop.copy(_ptChest).setY(_ptChest.y + 0.1);
+          _ptTargetBot.copy(_ptHips).setY(_ptHips.y - 0.12);
+          const bodyDistSq = closestSegmentToSegmentSq(
+            _ptElbow,
+            _ptStrikeTip,
+            _ptTargetTop,
+            _ptTargetBot,
+            _ptClosestLimb,
+            _ptClosestBody,
+          );
+          if (bodyDistSq <= secondaryRadiusSq) {
+            connected = true;
+            landedHead = false;
+          }
+        }
+      } else {
+        _ptTargetTop.copy(_ptChest).setY(_ptChest.y + 0.1);
+        _ptTargetBot.copy(_ptHips).setY(_ptHips.y - (isKick ? 0.18 : 0.12));
+        const bodyDistSq = closestSegmentToSegmentSq(
+          _ptElbow,
+          _ptStrikeTip,
+          _ptTargetTop,
+          _ptTargetBot,
+          _ptClosestLimb,
+          _ptClosestBody,
+        );
+        if (bodyDistSq <= primaryRadiusSq) {
+          connected = true;
+          landedHead = false;
+        } else {
+          _ptTargetTop.copy(_ptHead).setY(_ptHead.y + 0.1);
+          _ptTargetBot.copy(_ptHead).setY(_ptHead.y - 0.14);
+          const headDistSq = closestSegmentToSegmentSq(
+            _ptElbow,
+            _ptStrikeTip,
+            _ptTargetTop,
+            _ptTargetBot,
+            _ptClosestLimb,
+            _ptClosestBody,
+          );
+          if (headDistSq <= secondaryRadiusSq) {
+            connected = true;
+            landedHead = true;
+          }
+        }
+      }
+
+      if (!connected) continue;
+
+      _ptContact.lerpVectors(_ptClosestBody, _ptClosestLimb, 0.25);
 
       const attackerIsLocalAuth = attacker.isPlayer || (!attacker.isRemoteHuman && this.pvpIsHost);
       const victimIsRemoteAuth = victim.isRemoteHuman || (!victim.isPlayer && !this.pvpIsHost);
@@ -3189,15 +3792,27 @@ export class ArkanEngine {
           attackerSeat: attacker.seatIndex,
           targetSeat: victim.seatIndex,
           attackKind: isKick ? 'kick' : attacker.state === 'attack_left' ? 'left' : 'right',
-          aimZone: attacker.attackAimHead ? 'head' : 'body',
+          aimZone: landedHead ? 'head' : 'body',
         });
       }
 
-      this.applyIncomingDamageOnVictim(attacker, victim, attacker.attackAimHead, isKick, false, false);
+      this.applyIncomingDamageOnVictim(
+        attacker,
+        victim,
+        landedHead,
+        isKick,
+        false,
+        false,
+        _ptContact.x,
+        _ptContact.y,
+        _ptContact.z,
+      );
+      anyHit = true;
       if (!(attacker.style === 3 && isKick)) {
-        break;
+        return true;
       }
     }
+    return anyHit;
   }
 
   private evaluateJumpLanding(attacker: FighterActor): void {
@@ -3255,7 +3870,11 @@ export class ArkanEngine {
         const dx = b.x - a.x;
         const dz = b.z - a.z;
         const dist = Math.hypot(dx, dz);
-        const minDist = 1.02;
+        const aLunging =
+          a.state === 'attack_left' || a.state === 'attack_right' || a.state === 'attack_kick';
+        const bLunging =
+          b.state === 'attack_left' || b.state === 'attack_right' || b.state === 'attack_kick';
+        const minDist = aLunging || bLunging ? 0.64 : 0.76;
         if (dist > 0.001 && dist < minDist) {
           const push = (minDist - dist) * 0.5;
           const nx = dx / dist;
@@ -3642,6 +4261,53 @@ export class ArkanEngine {
     }
   }
 
+  private spawnImpactWave(
+    x: number,
+    y: number,
+    z: number,
+    colorHex: number,
+    maxScale: number,
+    horizontal: boolean,
+  ): void {
+    for (let i = 0; i < this.impactWaves.length; i++) {
+      const w = this.impactWaves[i];
+      if (!w.active) {
+        w.active = true;
+        w.life = 0;
+        w.maxLife = horizontal ? 0.34 : 0.25;
+        w.maxScale = maxScale;
+        w.mat.color.setHex(colorHex);
+        w.mat.opacity = 0.88;
+        w.mesh.position.set(x, y, z);
+        if (horizontal) {
+          w.mesh.rotation.set(-Math.PI / 2, 0, 0);
+        } else {
+          w.mesh.lookAt(this.camera.position);
+        }
+        w.mesh.scale.setScalar(0.35);
+        w.mesh.visible = true;
+        return;
+      }
+    }
+  }
+
+  private updateImpactWaves(dt: number): void {
+    for (let i = 0; i < this.impactWaves.length; i++) {
+      const w = this.impactWaves[i];
+      if (!w.active) continue;
+      w.life += dt;
+      const t = w.life / w.maxLife;
+      if (t >= 1) {
+        w.active = false;
+        w.mesh.visible = false;
+        continue;
+      }
+      const ease = 1 - Math.pow(1 - t, 3);
+      w.mesh.scale.setScalar(0.4 + ease * w.maxScale);
+      w.mat.opacity = (1 - t) * 0.85;
+    }
+  }
+
   private spawnCallout(
     worldX: number,
     worldY: number,
@@ -3788,10 +4454,21 @@ export class ArkanEngine {
     }
     this.particleMesh.geometry.dispose();
     (this.particleMesh.material as THREE.Material).dispose();
+    if (this.impactWaves.length > 0) {
+      this.impactWaves[0].mesh.geometry.dispose();
+      this.impactWaves.forEach((w) => {
+        this.scene.remove(w.mesh);
+        w.mat.dispose();
+      });
+    }
     this.aimRingMesh.geometry.dispose();
     (this.aimRingMesh.material as THREE.Material).dispose();
     this.shadowTexture.dispose();
-    this.envTexture.dispose();
+    this.envTexture?.dispose();
+    this.bloomPass?.dispose();
+    this.cinemaPass?.dispose();
+    this.composer?.dispose();
+    this.msaaTarget?.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {
       this.container.removeChild(this.renderer.domElement);
