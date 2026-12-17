@@ -65,29 +65,65 @@ export function sanitizeOptionalHttpsUrl(url: string): string {
   return isSafeHttpsMediaUrl(normalized) ? normalized : '';
 }
 
+function normalizeModerationStatus(val: unknown): PlayerProfile['flagStatus'] {
+  return val === 'flagged' || val === 'removed' ? val : 'active';
+}
+
+function clampSafeInt(val: unknown, max: number): number {
+  const num = Number(val);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.min(max, Math.round(num));
+}
+
 function normalizeProfile(raw: Partial<PlayerProfile> & { uid: string }): PlayerProfile {
+  const country = getCountryOption(typeof raw.countryCode === 'string' ? raw.countryCode : 'US');
+  const rawPrice = Number(raw.adSlotPriceUsd);
+  const adSlotPriceUsd = Number.isFinite(rawPrice)
+    ? Math.min(100000, Math.max(1, roundUsd(rawPrice) || 50))
+    : 50;
+  const subDueRaw = roundUsd(Number(raw.subscriptionDueUsd ?? 0));
+  const subscriptionDueUsd = Number.isFinite(subDueRaw)
+    ? Math.min(1000000, Math.max(0, subDueRaw))
+    : 0;
+  const rawSubStatus = raw.subscriptionStatus;
+  const subscriptionStatus: PlayerProfile['subscriptionStatus'] =
+    subscriptionDueUsd <= 0
+      ? 'clear'
+      : rawSubStatus === 'due' || rawSubStatus === 'payment_sent' || rawSubStatus === 'frozen'
+        ? rawSubStatus
+        : 'due';
+
   return {
     uid: raw.uid,
-    displayName: raw.displayName || 'Arkan Fighter',
-    countryCode: raw.countryCode || 'US',
-    countryName: raw.countryName || 'United States',
-    points: raw.points ?? 0,
-    wins: raw.wins ?? 0,
-    losses: raw.losses ?? 0,
-    kos: raw.kos ?? 0,
-    limbsBroken: raw.limbsBroken ?? 0,
-    headshotsLanded: raw.headshotsLanded ?? 0,
-    adSlotPriceUsd: roundUsd(raw.adSlotPriceUsd ?? 50) || 50,
-    paymentLink: raw.paymentLink || '',
-    flagImageUrl: raw.flagImageUrl || '',
-    flagStatus: raw.flagStatus || 'active',
-    entranceSongUrl: raw.entranceSongUrl || '',
-    entranceSongTitle: raw.entranceSongTitle || 'Arkan Arena Walkout',
-    songStatus: raw.songStatus || 'active',
-    subscriptionDueUsd: roundUsd(raw.subscriptionDueUsd ?? 0),
-    subscriptionDueAt: raw.subscriptionDueAt ?? null,
-    subscriptionStatus: raw.subscriptionStatus || 'clear',
-    subscriptionPaymentNote: raw.subscriptionPaymentNote || '',
+    displayName:
+      (typeof raw.displayName === 'string' ? raw.displayName.trim().slice(0, 40) : '') ||
+      'Arkan Fighter',
+    countryCode: country.code,
+    countryName: country.name,
+    points: clampSafeInt(raw.points, 1000000),
+    wins: clampSafeInt(raw.wins, 100000),
+    losses: clampSafeInt(raw.losses, 100000),
+    kos: clampSafeInt(raw.kos, 500000),
+    limbsBroken: clampSafeInt(raw.limbsBroken, 500000),
+    headshotsLanded: clampSafeInt(raw.headshotsLanded, 500000),
+    adSlotPriceUsd,
+    paymentLink: sanitizeOptionalHttpsUrl(typeof raw.paymentLink === 'string' ? raw.paymentLink : ''),
+    flagImageUrl: sanitizeOptionalHttpsUrl(typeof raw.flagImageUrl === 'string' ? raw.flagImageUrl : ''),
+    flagStatus: normalizeModerationStatus(raw.flagStatus),
+    entranceSongUrl: sanitizeOptionalHttpsUrl(
+      typeof raw.entranceSongUrl === 'string' ? raw.entranceSongUrl : '',
+    ),
+    entranceSongTitle:
+      (typeof raw.entranceSongTitle === 'string' ? raw.entranceSongTitle.trim().slice(0, 60) : '') ||
+      'Arkan Arena Walkout',
+    songStatus: normalizeModerationStatus(raw.songStatus),
+    subscriptionDueUsd,
+    subscriptionDueAt: subscriptionDueUsd <= 0 ? null : (raw.subscriptionDueAt ?? null),
+    subscriptionStatus,
+    subscriptionPaymentNote:
+      subscriptionDueUsd <= 0 || typeof raw.subscriptionPaymentNote !== 'string'
+        ? ''
+        : raw.subscriptionPaymentNote.slice(0, 120),
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
   };
@@ -178,47 +214,168 @@ function saveCachedActiveAds(ads: SponsoredAd[]): void {
   }
 }
 
-function buildMissingLegacyPlayerPatch(
-  raw: Record<string, unknown>,
-): Record<string, unknown> | null {
-  const patch: Record<string, unknown> = {};
-  if (!('displayName' in raw) || typeof raw.displayName !== 'string' || !raw.displayName.trim()) {
-    patch.displayName = 'Arkan Fighter';
-  }
-  if (!('countryCode' in raw) || typeof raw.countryCode !== 'string' || !/^[A-Z]{2}$/.test(raw.countryCode)) {
-    patch.countryCode = 'US';
-  }
-  if (!('countryName' in raw) || typeof raw.countryName !== 'string' || raw.countryName.trim().length < 2) {
-    patch.countryName = 'United States';
-  }
-  if (!('points' in raw) || typeof raw.points !== 'number') patch.points = 0;
-  if (!('wins' in raw) || typeof raw.wins !== 'number') patch.wins = 0;
-  if (!('losses' in raw) || typeof raw.losses !== 'number') patch.losses = 0;
-  if (!('kos' in raw) || typeof raw.kos !== 'number') patch.kos = 0;
-  if (!('limbsBroken' in raw) || typeof raw.limbsBroken !== 'number') patch.limbsBroken = 0;
-  if (!('headshotsLanded' in raw) || typeof raw.headshotsLanded !== 'number') patch.headshotsLanded = 0;
-  if (!('adSlotPriceUsd' in raw) || typeof raw.adSlotPriceUsd !== 'number') patch.adSlotPriceUsd = 50;
-  if (!('paymentLink' in raw) || typeof raw.paymentLink !== 'string') patch.paymentLink = '';
-  if (!('flagImageUrl' in raw) || typeof raw.flagImageUrl !== 'string') patch.flagImageUrl = '';
-  if (!('flagStatus' in raw)) patch.flagStatus = 'active';
-  if (!('entranceSongUrl' in raw) || typeof raw.entranceSongUrl !== 'string') patch.entranceSongUrl = '';
-  if (!('entranceSongTitle' in raw) || typeof raw.entranceSongTitle !== 'string') {
-    patch.entranceSongTitle = 'Arkan Arena Walkout';
-  }
-  if (!('songStatus' in raw)) patch.songStatus = 'active';
-  if (!('subscriptionDueUsd' in raw) || typeof raw.subscriptionDueUsd !== 'number') {
-    patch.subscriptionDueUsd = 0;
-  }
-  if (!('subscriptionDueAt' in raw)) patch.subscriptionDueAt = null;
-  if (!('subscriptionStatus' in raw)) patch.subscriptionStatus = 'clear';
-  if (!('subscriptionPaymentNote' in raw) || typeof raw.subscriptionPaymentNote !== 'string') {
-    patch.subscriptionPaymentNote = '';
-  }
-  if (!('createdAt' in raw) || raw.createdAt == null) patch.createdAt = serverTimestamp();
+const PLAYER_SCHEMA_KEYS = [
+  'uid',
+  'displayName',
+  'countryCode',
+  'countryName',
+  'points',
+  'wins',
+  'losses',
+  'kos',
+  'limbsBroken',
+  'headshotsLanded',
+  'adSlotPriceUsd',
+  'paymentLink',
+  'flagImageUrl',
+  'flagStatus',
+  'entranceSongUrl',
+  'entranceSongTitle',
+  'songStatus',
+  'subscriptionDueUsd',
+  'subscriptionDueAt',
+  'subscriptionStatus',
+  'subscriptionPaymentNote',
+  'createdAt',
+  'updatedAt',
+] as const;
 
-  if (Object.keys(patch).length === 0) return null;
-  patch.updatedAt = serverTimestamp();
-  return patch;
+const PLAYER_SCHEMA_KEY_SET = new Set<string>(PLAYER_SCHEMA_KEYS);
+
+function isFirestoreTimestamp(val: unknown): val is Timestamp {
+  return val instanceof Timestamp;
+}
+
+function isCleanPlayerFirestoreDoc(raw: Record<string, unknown>, uid: string): boolean {
+  const keys = Object.keys(raw);
+  for (const reqKey of PLAYER_SCHEMA_KEYS) {
+    if (!(reqKey in raw)) return false;
+  }
+  for (const key of keys) {
+    if (!PLAYER_SCHEMA_KEY_SET.has(key)) return false;
+  }
+  if (raw.uid !== uid) return false;
+  if (typeof raw.displayName !== 'string' || raw.displayName.length < 1 || raw.displayName.length > 40) {
+    return false;
+  }
+  if (typeof raw.countryCode !== 'string' || !/^[A-Z]{2}$/.test(raw.countryCode)) {
+    return false;
+  }
+  if (typeof raw.countryName !== 'string' || raw.countryName.length < 2 || raw.countryName.length > 48) {
+    return false;
+  }
+  const numBounds: Array<[string, number, number]> = [
+    ['points', 0, 1000000],
+    ['wins', 0, 100000],
+    ['losses', 0, 100000],
+    ['kos', 0, 500000],
+    ['limbsBroken', 0, 500000],
+    ['headshotsLanded', 0, 500000],
+    ['adSlotPriceUsd', 1, 100000],
+    ['subscriptionDueUsd', 0, 1000000],
+  ];
+  for (const [k, min, max] of numBounds) {
+    const v = raw[k];
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < min || v > max) return false;
+  }
+  for (const urlKey of ['paymentLink', 'flagImageUrl', 'entranceSongUrl']) {
+    const u = raw[urlKey];
+    if (typeof u !== 'string') return false;
+    if (u !== '' && (u.length < 8 || u.length > 500 || !u.startsWith('https://'))) return false;
+  }
+  if (typeof raw.entranceSongTitle !== 'string' || raw.entranceSongTitle.length > 60) return false;
+  if (raw.flagStatus !== 'active' && raw.flagStatus !== 'flagged' && raw.flagStatus !== 'removed') {
+    return false;
+  }
+  if (raw.songStatus !== 'active' && raw.songStatus !== 'flagged' && raw.songStatus !== 'removed') {
+    return false;
+  }
+  if (
+    raw.subscriptionStatus !== 'clear' &&
+    raw.subscriptionStatus !== 'due' &&
+    raw.subscriptionStatus !== 'payment_sent' &&
+    raw.subscriptionStatus !== 'frozen'
+  ) {
+    return false;
+  }
+  if (raw.subscriptionDueAt !== null && !isFirestoreTimestamp(raw.subscriptionDueAt)) return false;
+  if (typeof raw.subscriptionPaymentNote !== 'string' || raw.subscriptionPaymentNote.length > 120) {
+    return false;
+  }
+  if (raw.subscriptionDueUsd === 0 && raw.subscriptionStatus !== 'clear') return false;
+  if (!isFirestoreTimestamp(raw.createdAt) || !isFirestoreTimestamp(raw.updatedAt)) return false;
+  return true;
+}
+
+function buildSanitizedPlayerWriteDoc(
+  raw: Record<string, unknown>,
+  uid: string,
+  overrides?: {
+    displayName: string;
+    countryCode: string;
+    countryName: string;
+    adSlotPriceUsd: number;
+    paymentLink: string;
+    flagImageUrl: string;
+    entranceSongUrl: string;
+    entranceSongTitle: string;
+  },
+): PlayerProfile {
+  const base = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
+  const createdAt = isFirestoreTimestamp(raw.createdAt) ? raw.createdAt : serverTimestamp();
+  const subscriptionDueUsd =
+    typeof raw.subscriptionDueUsd === 'number' &&
+    Number.isFinite(raw.subscriptionDueUsd) &&
+    raw.subscriptionDueUsd >= 0 &&
+    raw.subscriptionDueUsd <= 1000000
+      ? raw.subscriptionDueUsd
+      : 0;
+  const subscriptionDueAt =
+    subscriptionDueUsd === 0
+      ? null
+      : isFirestoreTimestamp(raw.subscriptionDueAt)
+        ? raw.subscriptionDueAt
+        : null;
+  const subscriptionStatus: PlayerProfile['subscriptionStatus'] =
+    subscriptionDueUsd === 0
+      ? 'clear'
+      : raw.subscriptionStatus === 'due' ||
+          raw.subscriptionStatus === 'payment_sent' ||
+          raw.subscriptionStatus === 'frozen'
+        ? raw.subscriptionStatus
+        : 'due';
+  const subscriptionPaymentNote =
+    subscriptionDueUsd === 0
+      ? ''
+      : typeof raw.subscriptionPaymentNote === 'string'
+        ? raw.subscriptionPaymentNote.slice(0, 120)
+        : '';
+
+  return {
+    uid,
+    displayName: overrides ? overrides.displayName : base.displayName,
+    countryCode: overrides ? overrides.countryCode : base.countryCode,
+    countryName: overrides ? overrides.countryName : base.countryName,
+    points: base.points,
+    wins: base.wins,
+    losses: base.losses,
+    kos: base.kos,
+    limbsBroken: base.limbsBroken,
+    headshotsLanded: base.headshotsLanded,
+    adSlotPriceUsd: overrides ? overrides.adSlotPriceUsd : base.adSlotPriceUsd,
+    paymentLink: overrides ? overrides.paymentLink : base.paymentLink,
+    flagImageUrl: overrides ? overrides.flagImageUrl : base.flagImageUrl,
+    flagStatus: base.flagStatus,
+    entranceSongUrl: overrides ? overrides.entranceSongUrl : base.entranceSongUrl,
+    entranceSongTitle: overrides ? overrides.entranceSongTitle : base.entranceSongTitle,
+    songStatus: base.songStatus,
+    subscriptionDueUsd,
+    subscriptionDueAt,
+    subscriptionStatus,
+    subscriptionPaymentNote,
+    createdAt,
+    updatedAt: serverTimestamp(),
+  };
 }
 
 export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
@@ -234,20 +391,24 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
     clearFirestoreReadQuotaExceeded();
 
     if (snap.exists()) {
-      const rawData = snap.data() as Partial<PlayerProfile> & { uid: string };
-      const profile = normalizeProfile(rawData);
+      const rawData = snap.data() as Record<string, unknown>;
+      const profile = normalizeProfile({ ...(rawData as Partial<PlayerProfile>), uid: user.uid });
 
-      // One-time backfill of any missing schema fields on legacy player docs
-      const legacyPatch = buildMissingLegacyPlayerPatch(rawData as unknown as Record<string, unknown>);
-      if (legacyPatch && !isFirestoreWriteQuotaExceeded() && user.emailVerified) {
-        await updateDoc(publicRef, legacyPatch)
+      // Single-write schema migration / zero-due self-heal if legacy or stale doc detected
+      if (
+        !isCleanPlayerFirestoreDoc(rawData, user.uid) &&
+        !isFirestoreWriteQuotaExceeded() &&
+        user.emailVerified
+      ) {
+        const sanitized = buildSanitizedPlayerWriteDoc(rawData, user.uid);
+        await setDoc(publicRef, sanitized)
           .then(() => clearFirestoreWriteQuotaExceeded())
           .catch((err) => {
             if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
           });
       }
 
-      // Only write back on profile load when freezing an overdue unpaid subscription
+      // Only write back on profile load when freezing an overdue unpaid subscription (> $0)
       const dueMs = timestampToMillis(profile.subscriptionDueAt);
       const shouldFreeze =
         profile.subscriptionStatus === 'due' &&
@@ -309,12 +470,13 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       return profile;
     }
 
-    if (isFirestoreWriteQuotaExceeded()) {
+    if (isFirestoreWriteQuotaExceeded() || !user.emailVerified) {
       return buildFallbackProfileFromUser(user);
     }
 
     const defaultName =
-      (user.displayName || 'Arkan Fighter').trim().slice(0, 40) || 'Arkan Fighter';
+      (user.displayName || user.email?.split('@')[0] || 'Arkan Fighter').trim().slice(0, 40) ||
+      'Arkan Fighter';
     const newProfile: PlayerProfile = {
       uid: user.uid,
       displayName: defaultName,
@@ -402,13 +564,13 @@ export async function updatePlayerProfile(
   const safeSong = sanitizeOptionalHttpsUrl(updates.entranceSongUrl);
   const rawPrice = Number(updates.adSlotPriceUsd);
   const safePrice = Number.isFinite(rawPrice)
-    ? Math.min(100000, Math.max(1, roundUsd(rawPrice)))
+    ? Math.min(100000, Math.max(1, roundUsd(rawPrice) || 50))
     : 50;
   const safeName = updates.displayName.trim().slice(0, 40) || 'Arkan Fighter';
   const safeTitle = updates.entranceSongTitle.trim().slice(0, 60) || 'Arkan Arena Walkout';
 
-  const buildLocalUpdated = (): PlayerProfile => {
-    const base = getCachedPlayerProfile(uid) ?? normalizeProfile({ uid });
+  const buildLocalUpdated = (baseProfile?: PlayerProfile): PlayerProfile => {
+    const base = baseProfile ?? getCachedPlayerProfile(uid) ?? normalizeProfile({ uid });
     const next = normalizeProfile({
       ...base,
       uid,
@@ -430,15 +592,19 @@ export async function updatePlayerProfile(
   }
 
   try {
-    const existingSnap = await getDoc(ref).catch((err) => {
+    let existingSnap;
+    try {
+      existingSnap = await getDoc(ref);
+      clearFirestoreReadQuotaExceeded();
+    } catch (err) {
       if (isQuotaError(err)) {
         markFirestoreQuotaExceededFromError(err);
-        return null;
+        return buildLocalUpdated();
       }
-      return null;
-    });
+      throw err;
+    }
 
-    if (existingSnap && !existingSnap.exists()) {
+    if (!existingSnap.exists()) {
       const createdProfile: PlayerProfile = {
         uid,
         displayName: safeName,
@@ -475,21 +641,15 @@ export async function updatePlayerProfile(
       return normalized;
     }
 
-    if (existingSnap?.exists()) {
-      const raw = existingSnap.data() as Record<string, unknown>;
-      const curProfile = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
-      if (isPlayerAccountFrozen(curProfile)) {
-        throw new Error(
-          'Your account is frozen pending your 20% monthly subscription payment. Settle it in Sponsor Ads Control before saving profile edits.',
-        );
-      }
-      const legacyPatch = buildMissingLegacyPlayerPatch(raw);
-      if (legacyPatch) {
-        await updateDoc(ref, legacyPatch);
-      }
+    const raw = existingSnap.data() as Record<string, unknown>;
+    const curProfile = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
+    if (isPlayerAccountFrozen(curProfile)) {
+      throw new Error(
+        `Your account is frozen pending your 20% monthly subscription balance ($${curProfile.subscriptionDueUsd.toFixed(2)}). Settle it in Sponsor Ads Control before saving profile edits.`,
+      );
     }
 
-    await updateDoc(ref, {
+    const profileOverrides = {
       displayName: safeName,
       countryCode: country.code,
       countryName: country.name,
@@ -498,16 +658,21 @@ export async function updatePlayerProfile(
       flagImageUrl: safeFlag,
       entranceSongUrl: safeSong,
       entranceSongTitle: safeTitle,
-      updatedAt: serverTimestamp(),
-    });
-    clearFirestoreWriteQuotaExceeded();
-    const updated = await getDoc(ref).catch(() => null);
-    if (updated?.exists()) {
-      const normalized = normalizeProfile(updated.data() as PlayerProfile);
-      saveCachedPlayerProfile(normalized);
-      return normalized;
+    };
+
+    if (!isCleanPlayerFirestoreDoc(raw, uid)) {
+      // One atomic write normalizes legacy/missing/extra fields & applies profile edits
+      const migratedDoc = buildSanitizedPlayerWriteDoc(raw, uid, profileOverrides);
+      await setDoc(ref, migratedDoc);
+    } else {
+      await updateDoc(ref, {
+        ...profileOverrides,
+        updatedAt: serverTimestamp(),
+      });
     }
-    return buildLocalUpdated();
+
+    clearFirestoreWriteQuotaExceeded();
+    return buildLocalUpdated(curProfile);
   } catch (err) {
     if (isQuotaError(err)) {
       markFirestoreQuotaExceededFromError(err);
@@ -838,17 +1003,39 @@ export async function submitMonthlySubscriptionPayment(
   uid: string,
   paymentNote: string,
 ): Promise<PlayerProfile> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== uid || !currentUser.emailVerified) {
+    throw new Error('Sign in with a verified Google account to submit your 20% platform fee payment.');
+  }
+
   const ref = doc(db, 'players', uid);
   try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      throw new Error('Fighter profile not found.');
+    }
+    const cur = normalizeProfile(snap.data() as PlayerProfile);
+    if (cur.subscriptionDueUsd <= 0) {
+      throw new Error('You have $0.00 due — no 20% platform fee payment is needed.');
+    }
+    const note = paymentNote.trim().slice(0, 120) || 'Monthly 20% platform subscription paid';
     await updateDoc(ref, {
       subscriptionStatus: 'payment_sent',
-      subscriptionPaymentNote:
-        paymentNote.trim().slice(0, 120) || 'Monthly 20% platform subscription paid',
+      subscriptionPaymentNote: note,
       updatedAt: serverTimestamp(),
     });
-    const refreshed = await getDoc(ref);
-    return normalizeProfile(refreshed.data() as PlayerProfile);
+    clearFirestoreWriteQuotaExceeded();
+    const updated = normalizeProfile({
+      ...cur,
+      subscriptionStatus: 'payment_sent',
+      subscriptionPaymentNote: note,
+    });
+    saveCachedPlayerProfile(updated);
+    return updated;
   } catch (err) {
+    if (err instanceof Error && (err.message.includes('$0.00 due') || err.message.includes('not found'))) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
   }
 }
@@ -874,11 +1061,20 @@ export async function adminSetAccountFreeze(uid: string, frozen: boolean): Promi
     const snap = await getDoc(ref);
     if (!snap.exists()) return;
     const cur = normalizeProfile(snap.data() as PlayerProfile);
+    if (frozen && cur.subscriptionDueUsd <= 0) {
+      throw new Error('This fighter owes $0.00 in 20% platform fees and cannot be frozen.');
+    }
     await updateDoc(ref, {
       subscriptionStatus: frozen ? 'frozen' : cur.subscriptionDueUsd > 0 ? 'due' : 'clear',
+      ...(frozen || cur.subscriptionDueUsd > 0
+        ? {}
+        : { subscriptionDueAt: null, subscriptionPaymentNote: '' }),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
+    if (err instanceof Error && err.message.includes('$0.00')) {
+      throw err;
+    }
     handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
   }
 }

@@ -334,8 +334,8 @@ export const AdminModerationModal: React.FC<{
       );
       await loadAll();
       onModerationChanged();
-    } catch {
-      onNotify('Could not update account freeze state.');
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update account freeze state.');
     } finally {
       setBusyId(null);
     }
@@ -759,9 +759,9 @@ export const AdminModerationModal: React.FC<{
                           ) : (
                             <button
                               type="button"
-                              disabled={busyId === p.uid}
+                              disabled={busyId === p.uid || p.subscriptionDueUsd <= 0}
                               onClick={() => handleToggleFreeze(p, true)}
-                              className="flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/25 cursor-pointer"
+                              className="flex items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-3 py-2 text-xs font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-45 cursor-pointer"
                             >
                               <Snowflake className="h-3.5 w-3.5" />
                               Freeze Account

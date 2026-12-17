@@ -89,6 +89,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     e.preventDefault();
     setError(null);
 
+    if (!displayName.trim()) {
+      setError('Fighter name cannot be empty.');
+      return;
+    }
     if (paymentLink.trim() && !isSafeHttpsUrl(paymentLink)) {
       setError('Payment link URL must be a valid https:// link (under 500 chars).');
       return;
@@ -126,17 +130,22 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     } catch (err) {
       let friendly = 'Could not save profile changes. Please try again.';
       if (err instanceof Error) {
+        let rawMsg = err.message;
         try {
           const parsed = JSON.parse(err.message) as { error?: string };
           if (parsed && typeof parsed.error === 'string') {
-            friendly = parsed.error.toLowerCase().includes('permission')
-              ? 'Permission denied while saving profile. Make sure your account is verified and not frozen due to an unpaid 20% subscription.'
-              : parsed.error;
-          } else {
-            friendly = err.message;
+            rawMsg = parsed.error;
           }
         } catch {
-          friendly = err.message;
+          // Not JSON; keep err.message
+        }
+        if (rawMsg.toLowerCase().includes('permission')) {
+          friendly =
+            accountFrozen && profile.subscriptionDueUsd > 0
+              ? `Account frozen pending your $${profile.subscriptionDueUsd.toFixed(2)} monthly 20% fee. Settle it in Ads → Monthly 20% Billing first.`
+              : 'Could not save profile changes due to Firestore access rules. Please verify your Google email is verified, URLs start with https://, or sign out and sign back in.';
+        } else {
+          friendly = rawMsg;
         }
       }
       setError(friendly);

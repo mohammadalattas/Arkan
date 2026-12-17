@@ -606,8 +606,10 @@ export function getAdRemainingDays(ad: SponsoredAd, nowMs = Date.now()): number 
 
 export function isPlayerAccountFrozen(profile: PlayerProfile | null, nowMs = Date.now()): boolean {
   if (!profile) return false;
+  const dueUsd = Number(profile.subscriptionDueUsd || 0);
+  if (!Number.isFinite(dueUsd) || dueUsd <= 0) return false;
   if (profile.subscriptionStatus === 'frozen') return true;
-  if (profile.subscriptionStatus === 'due' && (profile.subscriptionDueUsd || 0) > 0) {
+  if (profile.subscriptionStatus === 'due') {
     const dueMs = timestampToMillis(profile.subscriptionDueAt);
     if (dueMs !== null && dueMs <= nowMs) return true;
   }

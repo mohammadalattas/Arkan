@@ -78,40 +78,47 @@ service cloud.firestore {
     }
 
     function existingSubDue(data) {
-      return ('subscriptionDueUsd' in data) ? data.subscriptionDueUsd : 0;
+      return ('subscriptionDueUsd' in data && data.subscriptionDueUsd is number) ? data.subscriptionDueUsd : 0;
     }
 
     function existingSubStatus(data) {
-      return ('subscriptionStatus' in data) ? data.subscriptionStatus : 'clear';
+      return ('subscriptionStatus' in data && data.subscriptionStatus is string) ? data.subscriptionStatus : 'clear';
     }
 
     function existingSubNote(data) {
-      return ('subscriptionPaymentNote' in data) ? data.subscriptionPaymentNote : '';
+      return ('subscriptionPaymentNote' in data && data.subscriptionPaymentNote is string) ? data.subscriptionPaymentNote : '';
     }
 
     function existingFlagStatus(data) {
-      return ('flagStatus' in data) ? data.flagStatus : 'active';
+      return ('flagStatus' in data && data.flagStatus is string) ? data.flagStatus : 'active';
     }
 
     function existingSongStatus(data) {
-      return ('songStatus' in data) ? data.songStatus : 'active';
+      return ('songStatus' in data && data.songStatus is string) ? data.songStatus : 'active';
     }
 
     function existingStat(data, key) {
-      return (key in data && data[key] is number) ? data[key] : 0;
+      return (key in data && data[key] is number && data[key] >= 0) ? data[key] : 0;
+    }
+
+    // Account is only frozen for the 20% fee when there is an actual unpaid balance (> $0)
+    function existingIsUnpaidFrozen(data) {
+      return existingSubDue(data) > 0 && existingSubStatus(data) == 'frozen';
     }
 
     function isPlayerFrozen(uid) {
       let p = get(/databases/$(database)/documents/players/$(uid)).data;
-      return ('subscriptionStatus' in p) && (
-        p.subscriptionStatus == 'frozen'
-        || (
-          p.subscriptionStatus == 'due'
-          && ('subscriptionDueUsd' in p) && p.subscriptionDueUsd > 0
-          && ('subscriptionDueAt' in p) && p.subscriptionDueAt is timestamp
-          && p.subscriptionDueAt < request.time
-        )
-      );
+      return ('subscriptionDueUsd' in p)
+        && p.subscriptionDueUsd is number
+        && p.subscriptionDueUsd > 0
+        && ('subscriptionStatus' in p) && (
+          p.subscriptionStatus == 'frozen'
+          || (
+            p.subscriptionStatus == 'due'
+            && ('subscriptionDueAt' in p) && p.subscriptionDueAt is timestamp
+            && p.subscriptionDueAt < request.time
+          )
+        );
     }
 
     // --- Validation Blueprints (Anti-Update-Gap) ---
@@ -188,6 +195,12 @@ service cloud.firestore {
         && data.subscriptionPaymentNote is string && data.subscriptionPaymentNote.size() <= 120
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isCleanPlayerDoc(data, uid) {
+      return isValidPlayerProfile(data, uid)
+        && ('paymentLink' in data)
+        && !(existingSubDue(data) == 0 && existingSubStatus(data) != 'clear');
     }
 
     function isValidPlayerPrivate(data, uid) {
@@ -445,7 +458,7 @@ service cloud.firestore {
       allow update: if isValidId(uid)
         && isVerifiedUser()
         && isValidPlayerProfile(incoming(), uid)
-        && incoming().uid == existing().uid
+        && (!('uid' in existing()) || incoming().uid == existing().uid)
         && (
           ('createdAt' in existing() && existing().createdAt is timestamp)
             ? incoming().createdAt == existing().createdAt
@@ -456,49 +469,101 @@ service cloud.firestore {
           // Admin moderation & monthly subscription verification / freeze / unfreeze
           isAdmin()
           || (
-            // Owner one-time backfill of missing legacy fields (existing values stay immutable)
+            // Owner one-time schema migration / legacy key cleanup / stale zero-due self-heal
             isOwner(uid)
-            && !existing().keys().hasAll([
-              'displayName', 'countryCode', 'countryName',
-              'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
-              'adSlotPriceUsd', 'paymentLink', 'flagImageUrl', 'flagStatus',
-              'entranceSongUrl', 'entranceSongTitle', 'songStatus',
-              'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
-              'createdAt'
-            ])
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'countryCode', 'countryName',
+            && !existingIsUnpaidFrozen(existing())
+            && !isCleanPlayerDoc(existing(), uid)
+            && incoming().diff(existing()).addedKeys().hasOnly([
+              'uid', 'displayName', 'countryCode', 'countryName',
               'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
               'adSlotPriceUsd', 'paymentLink', 'flagImageUrl', 'flagStatus',
               'entranceSongUrl', 'entranceSongTitle', 'songStatus',
               'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
               'createdAt', 'updatedAt'
             ])
-            && (!('displayName' in existing()) || incoming().displayName == existing().displayName)
-            && (!('countryCode' in existing()) || incoming().countryCode == existing().countryCode)
-            && (!('countryName' in existing()) || incoming().countryName == existing().countryName)
-            && (!('adSlotPriceUsd' in existing()) || incoming().adSlotPriceUsd == existing().adSlotPriceUsd)
-            && (!('paymentLink' in existing()) ? incoming().paymentLink == '' : incoming().paymentLink == existing().paymentLink)
-            && (!('flagImageUrl' in existing()) ? incoming().flagImageUrl == '' : incoming().flagImageUrl == existing().flagImageUrl)
-            && (!('entranceSongUrl' in existing()) ? incoming().entranceSongUrl == '' : incoming().entranceSongUrl == existing().entranceSongUrl)
-            && (!('entranceSongTitle' in existing()) || incoming().entranceSongTitle == existing().entranceSongTitle)
-            && (!('points' in existing()) ? incoming().points == 0 : incoming().points == existing().points)
-            && (!('wins' in existing()) ? incoming().wins == 0 : incoming().wins == existing().wins)
-            && (!('losses' in existing()) ? incoming().losses == 0 : incoming().losses == existing().losses)
-            && (!('kos' in existing()) ? incoming().kos == 0 : incoming().kos == existing().kos)
-            && (!('limbsBroken' in existing()) ? incoming().limbsBroken == 0 : incoming().limbsBroken == existing().limbsBroken)
-            && (!('headshotsLanded' in existing()) ? incoming().headshotsLanded == 0 : incoming().headshotsLanded == existing().headshotsLanded)
-            && (!('flagStatus' in existing()) ? incoming().flagStatus == 'active' : incoming().flagStatus == existing().flagStatus)
-            && (!('songStatus' in existing()) ? incoming().songStatus == 'active' : incoming().songStatus == existing().songStatus)
-            && (!('subscriptionDueUsd' in existing()) ? incoming().subscriptionDueUsd == 0 : incoming().subscriptionDueUsd == existing().subscriptionDueUsd)
-            && (!('subscriptionDueAt' in existing()) ? incoming().subscriptionDueAt == null : incoming().subscriptionDueAt == existing().subscriptionDueAt)
-            && (!('subscriptionStatus' in existing()) ? incoming().subscriptionStatus == 'clear' : incoming().subscriptionStatus == existing().subscriptionStatus)
-            && (!('subscriptionPaymentNote' in existing()) ? incoming().subscriptionPaymentNote == '' : incoming().subscriptionPaymentNote == existing().subscriptionPaymentNote)
+            && incoming().diff(existing()).changedKeys().hasOnly([
+              'uid', 'displayName', 'countryCode', 'countryName',
+              'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
+              'adSlotPriceUsd', 'paymentLink', 'flagImageUrl', 'flagStatus',
+              'entranceSongUrl', 'entranceSongTitle', 'songStatus',
+              'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
+              'createdAt', 'updatedAt'
+            ])
+            && incoming().flagStatus == (
+              ('flagStatus' in existing() && existing().flagStatus in ['active', 'flagged', 'removed'])
+                ? existing().flagStatus
+                : 'active'
+            )
+            && incoming().songStatus == (
+              ('songStatus' in existing() && existing().songStatus in ['active', 'flagged', 'removed'])
+                ? existing().songStatus
+                : 'active'
+            )
+            && incoming().points == (
+              ('points' in existing() && existing().points is number && existing().points >= 0 && existing().points <= 1000000)
+                ? existing().points
+                : 0
+            )
+            && incoming().wins == (
+              ('wins' in existing() && existing().wins is number && existing().wins >= 0 && existing().wins <= 100000)
+                ? existing().wins
+                : 0
+            )
+            && incoming().losses == (
+              ('losses' in existing() && existing().losses is number && existing().losses >= 0 && existing().losses <= 100000)
+                ? existing().losses
+                : 0
+            )
+            && incoming().kos == (
+              ('kos' in existing() && existing().kos is number && existing().kos >= 0 && existing().kos <= 500000)
+                ? existing().kos
+                : 0
+            )
+            && incoming().limbsBroken == (
+              ('limbsBroken' in existing() && existing().limbsBroken is number && existing().limbsBroken >= 0 && existing().limbsBroken <= 500000)
+                ? existing().limbsBroken
+                : 0
+            )
+            && incoming().headshotsLanded == (
+              ('headshotsLanded' in existing() && existing().headshotsLanded is number && existing().headshotsLanded >= 0 && existing().headshotsLanded <= 500000)
+                ? existing().headshotsLanded
+                : 0
+            )
+            && incoming().subscriptionDueUsd == (
+              ('subscriptionDueUsd' in existing() && existing().subscriptionDueUsd is number && existing().subscriptionDueUsd >= 0 && existing().subscriptionDueUsd <= 1000000)
+                ? existing().subscriptionDueUsd
+                : 0
+            )
+            && (
+              incoming().subscriptionDueUsd == 0
+                ? (
+                  incoming().subscriptionDueAt == null
+                  && incoming().subscriptionStatus == 'clear'
+                  && incoming().subscriptionPaymentNote == ''
+                )
+                : (
+                  incoming().subscriptionDueAt == (
+                    ('subscriptionDueAt' in existing() && isOptionalTimestamp(existing().subscriptionDueAt))
+                      ? existing().subscriptionDueAt
+                      : null
+                  )
+                  && incoming().subscriptionStatus == (
+                    ('subscriptionStatus' in existing() && existing().subscriptionStatus in ['due', 'payment_sent', 'frozen'])
+                      ? existing().subscriptionStatus
+                      : 'due'
+                  )
+                  && incoming().subscriptionPaymentNote == (
+                    ('subscriptionPaymentNote' in existing() && existing().subscriptionPaymentNote is string && existing().subscriptionPaymentNote.size() <= 120)
+                      ? existing().subscriptionPaymentNote
+                      : ''
+                  )
+                )
+            )
           )
           || (
-            // Owner updates profile/stats (blocked while frozen; cannot reduce subscription due or clear status)
+            // Owner updates profile/stats (blocked only when frozen WITH unpaid dues > $0)
             isOwner(uid)
-            && existingSubStatus(existing()) != 'frozen'
+            && !existingIsUnpaidFrozen(existing())
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'countryCode', 'countryName', 'adSlotPriceUsd', 'paymentLink',
               'flagImageUrl', 'entranceSongUrl', 'entranceSongTitle',
@@ -508,6 +573,7 @@ service cloud.firestore {
             && incoming().flagStatus == existingFlagStatus(existing())
             && incoming().songStatus == existingSongStatus(existing())
             && incoming().subscriptionDueUsd == existingSubDue(existing())
+            && incoming().subscriptionDueAt == (('subscriptionDueAt' in existing()) ? existing().subscriptionDueAt : null)
             && incoming().subscriptionStatus == existingSubStatus(existing())
             && incoming().subscriptionPaymentNote == existingSubNote(existing())
             && incoming().points >= existingStat(existing(), 'points') && incoming().points <= existingStat(existing(), 'points') + 500
@@ -520,7 +586,8 @@ service cloud.firestore {
           || (
             // Owner accrues 20% platform subscription fee when confirming a sponsored ad
             isOwner(uid)
-            && existingSubStatus(existing()) in ['clear', 'due', 'payment_sent']
+            && !existingIsUnpaidFrozen(existing())
+            && (existingSubStatus(existing()) in ['clear', 'due', 'payment_sent'] || existingSubDue(existing()) == 0)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'updatedAt'
             ])
@@ -556,11 +623,13 @@ service cloud.firestore {
           || (
             // Any verified user can flag an active custom flag or entrance song for admin review
             incoming().diff(existing()).affectedKeys().hasOnly(['flagStatus', 'updatedAt'])
+            && ('flagStatus' in existing())
             && existing().flagStatus == 'active'
             && incoming().flagStatus == 'flagged'
           )
           || (
             incoming().diff(existing()).affectedKeys().hasOnly(['songStatus', 'updatedAt'])
+            && ('songStatus' in existing())
             && existing().songStatus == 'active'
             && incoming().songStatus == 'flagged'
           )
@@ -581,10 +650,14 @@ service cloud.firestore {
       allow update: if isValidId(uid)
         && isOwner(uid)
         && isValidPlayerPrivate(incoming(), uid)
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
+        && (!('uid' in existing()) || incoming().uid == existing().uid)
+        && (
+          ('createdAt' in existing() && existing().createdAt is timestamp)
+            ? incoming().createdAt == existing().createdAt
+            : incoming().createdAt == request.time
+        )
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'photoURL', 'updatedAt']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'photoURL', 'createdAt', 'updatedAt']);
       allow delete: if isValidId(uid) && isAdmin();
     }
 

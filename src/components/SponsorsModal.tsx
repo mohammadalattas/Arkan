@@ -220,6 +220,20 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
     }
   };
 
+  const extractReadableError = (err: unknown, fallback: string): string => {
+    if (!(err instanceof Error)) return fallback;
+    let msg = err.message;
+    try {
+      const parsed = JSON.parse(err.message) as { error?: string };
+      if (parsed && typeof parsed.error === 'string') {
+        msg = parsed.error;
+      }
+    } catch {
+      // Keep original message
+    }
+    return msg || fallback;
+  };
+
   const handlePlayerRespond = async (ad: SponsoredAd, agree: boolean) => {
     if (isFrozen) {
       onNotify('Your account is frozen. Pay your 20% monthly subscription first.');
@@ -235,8 +249,8 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
           : 'Ad proposal declined.',
       );
       await loadAll();
-    } catch {
-      onNotify('Failed to update ad status.');
+    } catch (err) {
+      onNotify(extractReadableError(err, 'Failed to update ad status.'));
     } finally {
       setBusyId(null);
     }
@@ -248,8 +262,8 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
       await sponsorMarkAdPaid(ad, paymentNotes[ad.id] || '');
       onNotify('Marked as Paid! Waiting for the fighter to confirm receipt.');
       await loadAll();
-    } catch {
-      onNotify('Failed to mark payment.');
+    } catch (err) {
+      onNotify(extractReadableError(err, 'Failed to mark payment.'));
     } finally {
       setBusyId(null);
     }
@@ -272,8 +286,8 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
       );
       await loadAll();
       onAdsChanged();
-    } catch {
-      onNotify('Failed to confirm payment.');
+    } catch (err) {
+      onNotify(extractReadableError(err, 'Failed to confirm payment.'));
     } finally {
       setBusyId(null);
     }
@@ -282,14 +296,18 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
   const handlePayMonthlySubscription = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentProfile) return;
+    if ((currentProfile.subscriptionDueUsd || 0) <= 0) {
+      onNotify('Your balance is $0.00 — no 20% fee payment is required.');
+      return;
+    }
     setBusyId('sub_pay');
     try {
       const updated = await submitMonthlySubscriptionPayment(currentProfile.uid, subPayNote);
       onProfileUpdated(updated);
       setSubPayNote('');
       onNotify('Monthly 20% subscription payment submitted! Admin confirmation will clear your balance & unfreeze your account.');
-    } catch {
-      onNotify('Could not submit monthly subscription payment.');
+    } catch (err) {
+      onNotify(extractReadableError(err, 'Could not submit monthly subscription payment.'));
     } finally {
       setBusyId(null);
     }
