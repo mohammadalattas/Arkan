@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   orderBy,
@@ -242,8 +243,36 @@ const PLAYER_SCHEMA_KEYS = [
 
 const PLAYER_SCHEMA_KEY_SET = new Set<string>(PLAYER_SCHEMA_KEYS);
 
+function toFirestoreTimestamp(val: unknown): Timestamp | null {
+  if (val instanceof Timestamp) return val;
+  if (typeof val === 'object' && val !== null) {
+    const obj = val as {
+      seconds?: unknown;
+      nanoseconds?: unknown;
+      _seconds?: unknown;
+      _nanoseconds?: unknown;
+    };
+    const sec =
+      typeof obj.seconds === 'number'
+        ? obj.seconds
+        : typeof obj._seconds === 'number'
+          ? obj._seconds
+          : null;
+    const nano =
+      typeof obj.nanoseconds === 'number'
+        ? obj.nanoseconds
+        : typeof obj._nanoseconds === 'number'
+          ? obj._nanoseconds
+          : 0;
+    if (sec !== null && Number.isFinite(sec) && Number.isFinite(nano)) {
+      return new Timestamp(sec, nano);
+    }
+  }
+  return null;
+}
+
 function isFirestoreTimestamp(val: unknown): val is Timestamp {
-  return val instanceof Timestamp;
+  return toFirestoreTimestamp(val) !== null;
 }
 
 function isCleanPlayerFirestoreDoc(raw: Record<string, unknown>, uid: string): boolean {
@@ -302,7 +331,17 @@ function isCleanPlayerFirestoreDoc(raw: Record<string, unknown>, uid: string): b
   if (typeof raw.subscriptionPaymentNote !== 'string' || raw.subscriptionPaymentNote.length > 120) {
     return false;
   }
-  if (raw.subscriptionDueUsd === 0 && raw.subscriptionStatus !== 'clear') return false;
+  if (
+    raw.subscriptionDueUsd === 0 &&
+    (raw.subscriptionStatus !== 'clear' ||
+      raw.subscriptionDueAt !== null ||
+      raw.subscriptionPaymentNote !== '')
+  ) {
+    return false;
+  }
+  if (typeof raw.subscriptionDueUsd === 'number' && raw.subscriptionDueUsd > 0 && raw.subscriptionStatus === 'clear') {
+    return false;
+  }
   if (!isFirestoreTimestamp(raw.createdAt) || !isFirestoreTimestamp(raw.updatedAt)) return false;
   return true;
 }
@@ -326,7 +365,8 @@ function buildSanitizedPlayerWriteDoc(
   },
 ): PlayerProfile {
   const base = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
-  const createdAt = isFirestoreTimestamp(raw.createdAt) ? raw.createdAt : serverTimestamp();
+  const existingCreatedAt = toFirestoreTimestamp(raw.createdAt);
+  const createdAt = existingCreatedAt ?? serverTimestamp();
   const subscriptionDueUsd =
     typeof raw.subscriptionDueUsd === 'number' &&
     Number.isFinite(raw.subscriptionDueUsd) &&
@@ -335,11 +375,7 @@ function buildSanitizedPlayerWriteDoc(
       ? raw.subscriptionDueUsd
       : 0;
   const subscriptionDueAt =
-    subscriptionDueUsd === 0
-      ? null
-      : isFirestoreTimestamp(raw.subscriptionDueAt)
-        ? raw.subscriptionDueAt
-        : null;
+    subscriptionDueUsd === 0 ? null : toFirestoreTimestamp(raw.subscriptionDueAt);
   const subscriptionStatus: PlayerProfile['subscriptionStatus'] =
     subscriptionDueUsd === 0
       ? 'clear'
@@ -351,8 +387,8 @@ function buildSanitizedPlayerWriteDoc(
   const subscriptionPaymentNote =
     subscriptionDueUsd === 0
       ? ''
-      : typeof raw.subscriptionPaymentNote === 'string'
-        ? raw.subscriptionPaymentNote.slice(0, 120)
+      : typeof raw.subscriptionPaymentNote === 'string' && raw.subscriptionPaymentNote.length <= 120
+        ? raw.subscriptionPaymentNote
         : '';
 
   return {
@@ -507,7 +543,17 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       updatedAt: serverTimestamp(),
     };
 
-    await setDoc(publicRef, newProfile);
+    try {
+      await setDoc(publicRef, newProfile);
+    } catch (createErr) {
+      const msg = createErr instanceof Error ? createErr.message.toLowerCase() : '';
+      if (msg.includes('permission')) {
+        await user.getIdToken(true).catch(() => {});
+        await setDoc(publicRef, newProfile);
+      } else {
+        throw createErr;
+      }
+    }
     clearFirestoreWriteQuotaExceeded();
     await setDoc(privateRef, {
       uid: user.uid,
@@ -605,7 +651,7 @@ export async function updatePlayerProfile(
   try {
     let existingSnap;
     try {
-      existingSnap = await getDoc(ref);
+      existingSnap = await getDocFromServer(ref).catch(() => getDoc(ref));
       clearFirestoreReadQuotaExceeded();
     } catch (err) {
       if (isQuotaError(err)) {
@@ -641,7 +687,17 @@ export async function updatePlayerProfile(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      await setDoc(ref, createdProfile);
+      try {
+        await setDoc(ref, createdProfile);
+      } catch (createErr) {
+        const msg = createErr instanceof Error ? createErr.message.toLowerCase() : '';
+        if (msg.includes('permission')) {
+          await currentUser.getIdToken(true).catch(() => {});
+          await setDoc(ref, createdProfile);
+        } else {
+          throw createErr;
+        }
+      }
       clearFirestoreWriteQuotaExceeded();
       const normalized = normalizeProfile({
         ...createdProfile,
@@ -671,9 +727,23 @@ export async function updatePlayerProfile(
       entranceSongTitle: safeTitle,
     };
 
-    if (!isCleanPlayerFirestoreDoc(raw, uid)) {
+    const writeWithMigration = async () => {
       const migratedDoc = buildSanitizedPlayerWriteDoc(raw, uid, profileOverrides);
       await setDoc(ref, migratedDoc);
+    };
+
+    if (!isCleanPlayerFirestoreDoc(raw, uid)) {
+      try {
+        await writeWithMigration();
+      } catch (migrateErr) {
+        const msg = migrateErr instanceof Error ? migrateErr.message.toLowerCase() : '';
+        if (msg.includes('permission')) {
+          await currentUser.getIdToken(true).catch(() => {});
+          await writeWithMigration();
+        } else {
+          throw migrateErr;
+        }
+      }
     } else {
       try {
         await updateDoc(ref, {
@@ -683,9 +753,8 @@ export async function updatePlayerProfile(
       } catch (updateErr) {
         const msg = updateErr instanceof Error ? updateErr.message.toLowerCase() : '';
         if (msg.includes('permission')) {
-          // Self-heal full document schema if partial update hit any unexpected legacy field mismatch
-          const migratedDoc = buildSanitizedPlayerWriteDoc(raw, uid, profileOverrides);
-          await setDoc(ref, migratedDoc);
+          await currentUser.getIdToken(true).catch(() => {});
+          await writeWithMigration();
         } else {
           throw updateErr;
         }
