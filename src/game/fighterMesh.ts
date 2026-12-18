@@ -2338,8 +2338,10 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     ry -= 0.06 * kickCurve;
   } else if (state === 'block') {
     // High tight peekaboo/shell cover blocking head & jaw while keeping center clear on mobile
-    lx = isCompact ? -0.2 : -0.17;
-    ly = isCompact ? -0.28 : -0.23;
+    const guardSway = moveSpeed > 0.25 ? Math.sin(time * 8.4) * 0.01 : 0;
+    const guardBob = moveSpeed > 0.25 ? Math.abs(Math.cos(time * 8.4)) * 0.01 : 0;
+    lx = (isCompact ? -0.2 : -0.17) + guardSway * 0.4;
+    ly = (isCompact ? -0.28 : -0.23) + guardBob;
     lz = isCompact ? 0.12 : 0.08;
     lShX = -0.12;
     lShY = -0.32;
@@ -2348,8 +2350,8 @@ export function animateFirstPersonRig(fp: FirstPersonRig, p: FighterAnimParams):
     lWrZ = 1.05;
     lCurl = 0.94;
 
-    rx = isCompact ? 0.2 : 0.17;
-    ry = isCompact ? -0.28 : -0.23;
+    rx = (isCompact ? 0.2 : 0.17) + guardSway * 0.4;
+    ry = (isCompact ? -0.28 : -0.23) + guardBob;
     rz = isCompact ? 0.12 : 0.08;
     rShX = -0.12;
     rShY = 0.32;
@@ -2941,6 +2943,8 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
     lHipZ = 0.06;
     lKneeX = 0.14;
   } else if (state === 'block') {
+    const moveBlend = moveSpeed > 0.2 ? Math.min(1, moveSpeed / 3.8) : 0;
+    const cycle = Math.sin(time * 8.4) * moveBlend;
     torsoX = 0.16;
     torsoY = 0;
     lShX = -1.55;
@@ -2951,11 +2955,11 @@ export function animateFighterRig(rig: FighterRig, p: FighterAnimParams): void {
     rShZ = 0.34;
     rElX = -1.85;
     rForeY = -0.22;
-    lHipX = -0.32;
-    rHipX = -0.16;
-    lKneeX = 0.46;
-    rKneeX = 0.36;
-    rig.bodyPivot.position.y -= 0.04;
+    lHipX = THREE.MathUtils.lerp(-0.32, cycle * 0.36, moveBlend);
+    rHipX = THREE.MathUtils.lerp(-0.16, -cycle * 0.36, moveBlend);
+    lKneeX = THREE.MathUtils.lerp(0.46, Math.max(0.18, -cycle * 0.34 + 0.34), moveBlend);
+    rKneeX = THREE.MathUtils.lerp(0.36, Math.max(0.18, cycle * 0.34 + 0.34), moveBlend);
+    rig.bodyPivot.position.y += -0.04 + Math.abs(Math.cos(time * 8.4)) * 0.028 * moveBlend;
   } else if (state === 'jump_attack') {
     if (style === 1) {
       // Muay Thai Khao Loi: Flying Thai Knee + double clinch pull

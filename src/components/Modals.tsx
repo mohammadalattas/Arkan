@@ -11,7 +11,7 @@ const CONTROL_ROWS: Array<{ key: string; action: string }> = [
   { key: 'Q', action: 'Left hand punch (style-authentic technique)' },
   { key: 'E', action: 'Right hand punch (style-authentic technique)' },
   { key: 'F', action: 'Kick (Muay Thai shin, Shaolin crescent, Capoeira Meia Lua, Karate Mawashi)' },
-  { key: 'Shift', action: 'Block attack (very low 1–2 HP chip dmg) or escape if captured' },
+  { key: 'Shift', action: 'Block while moving (1–2 HP chip dmg · mobile tracks nearest target) or escape capture' },
   { key: 'Shift + C', action: 'Capture attacking or grounded limb (standing or on ground)' },
   { key: 'V', action: 'Break captured limb within 2s (standing or on ground · instant KO)' },
   { key: 'Space', action: 'Big jump attack forward (or back-off leap with S)' },

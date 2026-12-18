@@ -103,22 +103,20 @@ service cloud.firestore {
 
     // Account is only frozen for the 20% fee when there is an actual unpaid balance (> $0)
     function existingIsUnpaidFrozen(data) {
-      return existingSubDue(data) > 0 && existingSubStatus(data) == 'frozen';
+      return existingSubDue(data) > 0 && (
+        existingSubStatus(data) == 'frozen'
+        || (
+          existingSubStatus(data) == 'due'
+          && ('subscriptionDueAt' in data)
+          && data.subscriptionDueAt is timestamp
+          && data.subscriptionDueAt < request.time
+        )
+      );
     }
 
     function isPlayerFrozen(uid) {
       let p = get(/databases/$(database)/documents/players/$(uid)).data;
-      return ('subscriptionDueUsd' in p)
-        && p.subscriptionDueUsd is number
-        && p.subscriptionDueUsd > 0
-        && ('subscriptionStatus' in p) && (
-          p.subscriptionStatus == 'frozen'
-          || (
-            p.subscriptionStatus == 'due'
-            && ('subscriptionDueAt' in p) && p.subscriptionDueAt is timestamp
-            && p.subscriptionDueAt < request.time
-          )
-        );
+      return existingIsUnpaidFrozen(p);
     }
 
     // --- Validation Blueprints (Anti-Update-Gap) ---
@@ -195,12 +193,6 @@ service cloud.firestore {
         && data.subscriptionPaymentNote is string && data.subscriptionPaymentNote.size() <= 120
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
-    }
-
-    function isCleanPlayerDoc(data, uid) {
-      return isValidPlayerProfile(data, uid)
-        && ('paymentLink' in data)
-        && !(existingSubDue(data) == 0 && existingSubStatus(data) != 'clear');
     }
 
     function isValidPlayerPrivate(data, uid) {
@@ -458,7 +450,6 @@ service cloud.firestore {
       allow update: if isValidId(uid)
         && isVerifiedUser()
         && isValidPlayerProfile(incoming(), uid)
-        && (!('uid' in existing()) || incoming().uid == existing().uid)
         && (
           ('createdAt' in existing() && existing().createdAt is timestamp)
             ? incoming().createdAt == existing().createdAt
@@ -469,10 +460,9 @@ service cloud.firestore {
           // Admin moderation & monthly subscription verification / freeze / unfreeze
           isAdmin()
           || (
-            // Owner one-time schema migration / legacy key cleanup / stale zero-due self-heal
+            // Owner full profile save + optional legacy schema normalization / zero-due self-heal
             isOwner(uid)
             && !existingIsUnpaidFrozen(existing())
-            && !isCleanPlayerDoc(existing(), uid)
             && incoming().diff(existing()).addedKeys().hasOnly([
               'uid', 'displayName', 'countryCode', 'countryName',
               'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
@@ -563,6 +553,7 @@ service cloud.firestore {
           || (
             // Owner updates profile/stats (blocked only when frozen WITH unpaid dues > $0)
             isOwner(uid)
+            && (!('uid' in existing()) || incoming().uid == existing().uid)
             && !existingIsUnpaidFrozen(existing())
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'countryCode', 'countryName', 'adSlotPriceUsd', 'paymentLink',
@@ -586,6 +577,7 @@ service cloud.firestore {
           || (
             // Owner accrues 20% platform subscription fee when confirming a sponsored ad
             isOwner(uid)
+            && (!('uid' in existing()) || incoming().uid == existing().uid)
             && !existingIsUnpaidFrozen(existing())
             && (existingSubStatus(existing()) in ['clear', 'due', 'payment_sent'] || existingSubDue(existing()) == 0)
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -601,6 +593,7 @@ service cloud.firestore {
           || (
             // Owner submits monthly 20% subscription payment (moves due/frozen -> payment_sent awaiting admin verification)
             isOwner(uid)
+            && (!('uid' in existing()) || incoming().uid == existing().uid)
             && existingSubStatus(existing()) in ['due', 'frozen']
             && existingSubDue(existing()) > 0
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -612,6 +605,7 @@ service cloud.firestore {
           || (
             // Auto-freeze write when monthly subscription due date has passed without payment
             isOwner(uid)
+            && (!('uid' in existing()) || incoming().uid == existing().uid)
             && existingSubStatus(existing()) == 'due'
             && existingSubDue(existing()) > 0
             && ('subscriptionDueAt' in existing())

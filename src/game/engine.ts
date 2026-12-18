@@ -348,6 +348,8 @@ export class ArkanEngine {
   private touchAutoAimHeld = false;
   private cameraTurnTargetYaw: number | null = null;
   private cameraPitchTarget: number | null = null;
+  private lockedTargetId: string | null = null;
+  private manualLookOverrideUntil = 0;
   private touchMove = { x: 0, y: 0 };
   private touchBlockHeld = false;
   private touchBlockJustPressed = false;
@@ -576,8 +578,13 @@ export class ArkanEngine {
     this.justPressedKeys.clear();
     this.touchMove.x = 0;
     this.touchMove.y = 0;
+    this.touchAutoAimHeld = false;
     this.touchBlockHeld = false;
     this.touchBlockJustPressed = false;
+    this.cameraTurnTargetYaw = null;
+    this.cameraPitchTarget = null;
+    this.lockedTargetId = null;
+    this.manualLookOverrideUntil = 0;
   };
 
   private isFreeLook360Active(): boolean {
@@ -590,6 +597,8 @@ export class ArkanEngine {
     this.touchAutoAimHeld = false;
     this.cameraTurnTargetYaw = null;
     this.cameraPitchTarget = null;
+    this.lockedTargetId = null;
+    this.manualLookOverrideUntil = 0;
     this.renderer.setPixelRatio(this.getEffectivePixelRatio());
     if (this.cameraMode === 'third') {
       this.camera.fov = enabled ? 62 : 48;
@@ -601,18 +610,59 @@ export class ArkanEngine {
     this.emitHud();
   }
 
+  private findTrackTarget(player: FighterActor): FighterActor | null {
+    const aliveEnemies = this.fighters.filter(
+      (f) => f.id !== player.id && f.team !== player.team && f.state !== 'ko',
+    );
+    if (aliveEnemies.length === 0) {
+      this.lockedTargetId = null;
+      return null;
+    }
+
+    let nearest: FighterActor | null = null;
+    let nearestDist = Infinity;
+    let currentLocked: FighterActor | null = null;
+    let currentLockedDist = Infinity;
+
+    for (const f of aliveEnemies) {
+      const d = Math.hypot(f.x - player.x, f.z - player.z);
+      if (d < nearestDist) {
+        nearestDist = d;
+        nearest = f;
+      }
+      if (f.id === this.lockedTargetId) {
+        currentLocked = f;
+        currentLockedDist = d;
+      }
+    }
+
+    // Keep current locked target unless another enemy is clearly closer (hysteresis prevents snap-jitter)
+    const chosen =
+      currentLocked && nearest && currentLocked.id !== nearest.id && nearestDist + 0.75 >= currentLockedDist
+        ? currentLocked
+        : nearest;
+    this.lockedTargetId = chosen ? chosen.id : null;
+    return chosen;
+  }
+
   public setTouchAutoAim(active: boolean): void {
     this.touchAutoAimHeld = active;
-    if (!active) return;
+    if (!active) {
+      if (!(this.mobileCameraMode && this.touchBlockHeld)) {
+        this.lockedTargetId = null;
+      }
+      return;
+    }
 
     if (this.phase !== 'playing') return;
     if (this.playMode !== 'solo' && this.playMode !== 'pvp') return;
     this.lastTouchActivityAt = this.elapsedTime;
+    this.manualLookOverrideUntil = 0;
 
     const player = this.fighters.find((f) => f.isPlayer);
     if (!player || player.state === 'ko') return;
 
-    const enemy = this.findNearestEnemy(player);
+    const enemy = this.findTrackTarget(player);
     if (enemy) {
       this.cameraTurnTargetYaw = Math.atan2(enemy.x - player.x, enemy.z - player.z);
       if (enemy.state === 'downed') {
@@ -635,7 +685,10 @@ export class ArkanEngine {
     const player = this.fighters.find((f) => f.isPlayer);
     if (!player || player.state === 'ko') return;
 
-    // Manual swipe immediately takes over from auto-aim turn
+    // Manual swipe immediately takes over and pauses auto-aim briefly so player retains full look freedom
+    if (Math.hypot(dx, dy) > 0.55) {
+      this.manualLookOverrideUntil = this.elapsedTime + 0.45;
+    }
     if (Math.abs(dx) > 0.4) this.cameraTurnTargetYaw = null;
     if (Math.abs(dy) > 0.4) this.cameraPitchTarget = null;
 
@@ -659,11 +712,38 @@ export class ArkanEngine {
 
   public setTouchBlock(held: boolean): void {
     this.lastTouchActivityAt = this.elapsedTime;
-    if (held && !this.touchBlockHeld) {
+    const justPressed = held && !this.touchBlockHeld;
+    if (justPressed) {
       this.touchBlockJustPressed = true;
       this.shiftPressTimestamp = this.elapsedTime;
     }
     this.touchBlockHeld = held;
+
+    if (!held) {
+      if (!this.touchAutoAimHeld) {
+        this.lockedTargetId = null;
+      }
+      return;
+    }
+
+    if (
+      justPressed &&
+      this.mobileCameraMode &&
+      this.phase === 'playing' &&
+      (this.playMode === 'solo' || this.playMode === 'pvp')
+    ) {
+      this.manualLookOverrideUntil = 0;
+      const player = this.fighters.find((f) => f.isPlayer);
+      if (player && player.state !== 'ko') {
+        const enemy = this.findTrackTarget(player);
+        if (enemy) {
+          this.cameraTurnTargetYaw = Math.atan2(enemy.x - player.x, enemy.z - player.z);
+          if (enemy.state === 'downed') {
+            this.cameraPitchTarget = -0.38;
+          }
+        }
+      }
+    }
   }
 
   public triggerTouchAction(action: TouchFightAction): void {
@@ -927,8 +1007,13 @@ export class ArkanEngine {
     this.rightMouseJustPressed = false;
     this.touchMove.x = 0;
     this.touchMove.y = 0;
+    this.touchAutoAimHeld = false;
     this.touchBlockHeld = false;
     this.touchBlockJustPressed = false;
+    this.cameraTurnTargetYaw = null;
+    this.cameraPitchTarget = null;
+    this.lockedTargetId = null;
+    this.manualLookOverrideUntil = 0;
     this.recordedFrames = [];
     this.recordSampleAccum = 0;
     this.activeReplay = null;
@@ -2464,28 +2549,34 @@ export class ArkanEngine {
 
     const touchRecentlyActive = this.elapsedTime - this.lastTouchActivityAt < 2.0;
 
-    // Auto-aim to nearest target ONLY when the player presses/holds the AIM button
-    if (this.touchAutoAimHeld) {
-      const enemy = this.findNearestEnemy(p);
-      if (enemy) {
-        this.cameraTurnTargetYaw = Math.atan2(enemy.x - p.x, enemy.z - p.z);
-        if (enemy.state === 'downed') {
-          this.cameraPitchTarget = -0.38;
+    // In Mobile mode, holding BLOCK or AIM locks & traces the nearest enemy while preserving swipe-look & movement freedom
+    const mobileTrackActive = this.touchAutoAimHeld || (this.mobileCameraMode && this.touchBlockHeld);
+    if (mobileTrackActive) {
+      if (this.elapsedTime >= this.manualLookOverrideUntil) {
+        const enemy = this.findTrackTarget(p);
+        if (enemy) {
+          this.cameraTurnTargetYaw = Math.atan2(enemy.x - p.x, enemy.z - p.z);
+          if (this.touchAutoAimHeld && enemy.state === 'downed') {
+            this.cameraPitchTarget = -0.38;
+          }
         }
       }
+    } else {
+      this.lockedTargetId = null;
     }
 
     if (this.cameraTurnTargetYaw !== null) {
       let diff = this.cameraTurnTargetYaw - p.rotY;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      if (Math.abs(diff) < 0.025) {
+      const trackRate = this.touchAutoAimHeld ? 20 : this.mobileCameraMode && this.touchBlockHeld ? 13 : 22;
+      if (Math.abs(diff) < 0.022) {
         p.rotY = this.cameraTurnTargetYaw;
-        if (!this.touchAutoAimHeld) {
+        if (!mobileTrackActive || this.elapsedTime < this.manualLookOverrideUntil) {
           this.cameraTurnTargetYaw = null;
         }
       } else {
-        p.rotY += diff * (1 - Math.exp(-22 * dt));
+        p.rotY += diff * (1 - Math.exp(-trackRate * dt));
       }
     }
     if (this.cameraPitchTarget !== null) {
@@ -2534,15 +2625,13 @@ export class ArkanEngine {
     if (shiftHeld) {
       const wasBlocking = p.isBlocking || p.state === 'block';
       p.isBlocking = true;
-      if (p.state === 'idle' || p.state === 'move' || p.state === 'run') {
+      p.isRunning = false;
+      if (p.state === 'idle' || p.state === 'move' || p.state === 'run' || p.state === 'block') {
         p.state = 'block';
       }
-      p.vx *= 0.8;
-      p.vz *= 0.8;
       if (!wasBlocking) {
         this.forcePvpSyncNow(p);
       }
-      return;
     } else {
       const wasBlocking = p.isBlocking || p.state === 'block';
       p.isBlocking = false;
@@ -2554,8 +2643,8 @@ export class ArkanEngine {
       }
     }
 
-    const canAct = p.state === 'idle' || p.state === 'move' || p.state === 'run';
-    if (canAct) {
+    const canAttackOrJump = !shiftHeld && (p.state === 'idle' || p.state === 'move' || p.state === 'run');
+    if (canAttackOrJump) {
       if (this.justPressedKeys.has('Space')) {
         if (this.heldKeys.has('KeyS') || this.touchMove.y < -0.35) {
           this.startJumpBack(p);
@@ -2620,7 +2709,11 @@ export class ArkanEngine {
           return;
         }
       }
+    }
 
+    const canMove =
+      p.state === 'idle' || p.state === 'move' || p.state === 'run' || p.state === 'block';
+    if (canMove) {
       let moveX = 0;
       let moveZ = 0;
 
@@ -2654,14 +2747,20 @@ export class ArkanEngine {
         moveX = (moveX / len) * mag;
         moveZ = (moveZ / len) * mag;
         const styleCfg = getFightStyleConfig(p.style);
-        const speed = (p.isRunning ? 7.8 : 4.6) * (0.9 + styleCfg.speedMult * 0.12);
+        const baseSpeed = p.isBlocking ? 4.6 : p.isRunning ? 7.8 : 4.6;
+        const blockMoveMult = p.isBlocking ? (this.mobileCameraMode ? 0.94 : 0.78) : 1;
+        const speed = baseSpeed * blockMoveMult * (0.9 + styleCfg.speedMult * 0.12);
         p.vx = THREE.MathUtils.damp(p.vx, moveX * speed, 14, dt);
         p.vz = THREE.MathUtils.damp(p.vz, moveZ * speed, 14, dt);
-        p.state = p.isRunning ? 'run' : 'move';
+        if (!p.isBlocking) {
+          p.state = p.isRunning ? 'run' : 'move';
+        }
       } else {
         p.vx = THREE.MathUtils.damp(p.vx, 0, 14, dt);
         p.vz = THREE.MathUtils.damp(p.vz, 0, 14, dt);
-        p.state = 'idle';
+        if (!p.isBlocking) {
+          p.state = 'idle';
+        }
       }
     }
   }
@@ -4039,7 +4138,8 @@ export class ArkanEngine {
         targetPitchOverride = 0.42;
         targetRoll = 0.14;
       } else if (player.state === 'block') {
-        targetEyeY = 1.52;
+        const blockMoveMag = Math.hypot(player.vx, player.vz);
+        targetEyeY = 1.52 + (blockMoveMag > 0.35 ? Math.abs(Math.sin(this.elapsedTime * 8.4)) * 0.022 : 0);
       } else if (player.state === 'jump_attack') {
         targetPitchOverride = -0.35;
       } else if (player.state === 'move' || player.state === 'run') {

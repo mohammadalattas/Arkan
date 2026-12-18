@@ -157,7 +157,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
     lookPointerIdRef.current = null;
   };
 
-  // Direct manual Hold-to-Block (without auto-aim)
+  // Hold-to-Block (auto-aims nearest target in Mobile Mode while staying free to move & swipe-look)
   const handleBlockDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     e.preventDefault();
@@ -521,7 +521,7 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
             onPointerDown={handleBlockDown}
             onPointerUp={handleBlockEnd}
             onPointerCancel={handleBlockEnd}
-            aria-label="Hold to block (Shift)"
+            aria-label="Hold to block and track nearest target (Shift)"
             style={{ left: '18%', top: '80%' }}
             className={`absolute -translate-x-1/2 -translate-y-1/2 w-[44px] h-[44px] sm:w-[54px] sm:h-[54px] rounded-full border-2 transition-transform touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg ${
               hoveredOption === 'block' || blockPressed || player?.isBlocking

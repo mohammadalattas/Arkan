@@ -131,19 +131,28 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       let friendly = 'Could not save profile changes. Please try again.';
       if (err instanceof Error) {
         let rawMsg = err.message;
+        let emailVerified: boolean | null | undefined;
         try {
-          const parsed = JSON.parse(err.message) as { error?: string };
+          const parsed = JSON.parse(err.message) as {
+            error?: string;
+            authInfo?: { emailVerified?: boolean | null };
+          };
           if (parsed && typeof parsed.error === 'string') {
             rawMsg = parsed.error;
+            emailVerified = parsed.authInfo?.emailVerified;
           }
         } catch {
           // Not JSON; keep err.message
         }
         if (rawMsg.toLowerCase().includes('permission')) {
-          friendly =
-            accountFrozen && profile.subscriptionDueUsd > 0
-              ? `Account frozen pending your $${profile.subscriptionDueUsd.toFixed(2)} monthly 20% fee. Settle it in Ads → Monthly 20% Billing first.`
-              : 'Could not save profile changes due to Firestore access rules. Please verify your Google email is verified, URLs start with https://, or sign out and sign back in.';
+          if (accountFrozen && profile.subscriptionDueUsd > 0) {
+            friendly = `Account frozen pending your $${profile.subscriptionDueUsd.toFixed(2)} monthly 20% fee. Settle it in Ads → Monthly 20% Billing first.`;
+          } else if (emailVerified === false) {
+            friendly =
+              'Your Google account email is not marked as verified. Please verify your email in Google Account settings or sign in with a verified Google account.';
+          } else {
+            friendly = `Could not save profile changes (${rawMsg}). Please refresh or sign out and sign back in.`;
+          }
         } else {
           friendly = rawMsg;
         }

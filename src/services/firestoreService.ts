@@ -307,6 +307,10 @@ function isCleanPlayerFirestoreDoc(raw: Record<string, unknown>, uid: string): b
   return true;
 }
 
+function pickValidRawStat(val: unknown, max: number): number {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= max ? val : 0;
+}
+
 function buildSanitizedPlayerWriteDoc(
   raw: Record<string, unknown>,
   uid: string,
@@ -356,12 +360,12 @@ function buildSanitizedPlayerWriteDoc(
     displayName: overrides ? overrides.displayName : base.displayName,
     countryCode: overrides ? overrides.countryCode : base.countryCode,
     countryName: overrides ? overrides.countryName : base.countryName,
-    points: base.points,
-    wins: base.wins,
-    losses: base.losses,
-    kos: base.kos,
-    limbsBroken: base.limbsBroken,
-    headshotsLanded: base.headshotsLanded,
+    points: pickValidRawStat(raw.points, 1000000),
+    wins: pickValidRawStat(raw.wins, 100000),
+    losses: pickValidRawStat(raw.losses, 100000),
+    kos: pickValidRawStat(raw.kos, 500000),
+    limbsBroken: pickValidRawStat(raw.limbsBroken, 500000),
+    headshotsLanded: pickValidRawStat(raw.headshotsLanded, 500000),
     adSlotPriceUsd: overrides ? overrides.adSlotPriceUsd : base.adSlotPriceUsd,
     paymentLink: overrides ? overrides.paymentLink : base.paymentLink,
     flagImageUrl: overrides ? overrides.flagImageUrl : base.flagImageUrl,
@@ -544,7 +548,7 @@ export async function updatePlayerProfile(
     entranceSongTitle: string;
   },
 ): Promise<PlayerProfile> {
-  const currentUser = auth.currentUser;
+  let currentUser = auth.currentUser;
   if (!currentUser) {
     throw new Error('Please sign in with Google before saving your fighter profile.');
   }
@@ -552,8 +556,15 @@ export async function updatePlayerProfile(
     throw new Error('Signed-in account mismatch. Please refresh and sign in again.');
   }
   if (!currentUser.emailVerified) {
+    await currentUser.reload().catch(() => {});
+    currentUser = auth.currentUser;
+    if (currentUser?.emailVerified) {
+      await currentUser.getIdToken(true).catch(() => {});
+    }
+  }
+  if (!currentUser || !currentUser.emailVerified) {
     throw new Error(
-      'Your Google account email must be verified before saving cloud profile changes.',
+      `Your Google account email (${currentUser?.email || 'current account'}) is not verified yet. Verify your email in Google Account settings or sign in with a verified Google account.`,
     );
   }
 
@@ -661,14 +672,24 @@ export async function updatePlayerProfile(
     };
 
     if (!isCleanPlayerFirestoreDoc(raw, uid)) {
-      // One atomic write normalizes legacy/missing/extra fields & applies profile edits
       const migratedDoc = buildSanitizedPlayerWriteDoc(raw, uid, profileOverrides);
       await setDoc(ref, migratedDoc);
     } else {
-      await updateDoc(ref, {
-        ...profileOverrides,
-        updatedAt: serverTimestamp(),
-      });
+      try {
+        await updateDoc(ref, {
+          ...profileOverrides,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (updateErr) {
+        const msg = updateErr instanceof Error ? updateErr.message.toLowerCase() : '';
+        if (msg.includes('permission')) {
+          // Self-heal full document schema if partial update hit any unexpected legacy field mismatch
+          const migratedDoc = buildSanitizedPlayerWriteDoc(raw, uid, profileOverrides);
+          await setDoc(ref, migratedDoc);
+        } else {
+          throw updateErr;
+        }
+      }
     }
 
     clearFirestoreWriteQuotaExceeded();
