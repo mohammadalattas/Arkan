@@ -440,15 +440,21 @@ function isPermissionError(err: unknown): boolean {
 }
 
 export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
-  if (isFirestoreReadQuotaExceeded()) {
-    return buildFallbackProfileFromUser(user);
-  }
-
   const publicRef = doc(db, 'players', user.uid);
   const privateRef = doc(db, 'playersPrivate', user.uid);
 
+  if (!user.emailVerified) {
+    await user.reload().catch(() => {});
+  }
+  const verified = Boolean(auth.currentUser?.uid === user.uid ? auth.currentUser.emailVerified : user.emailVerified);
+  const currentEmail = (user.email || 'user@arkan.local').trim().slice(0, 160);
+  const currentPhotoUrl = sanitizeOptionalHttpsUrl(user.photoURL || '');
+
   try {
-    const snap = await getDocFromServer(publicRef).catch(() => getDoc(publicRef));
+    const snap = await getDocFromServer(publicRef).catch(async (readErr) => {
+      if (isQuotaError(readErr)) throw readErr;
+      return await getDoc(publicRef);
+    });
     clearFirestoreReadQuotaExceeded();
 
     if (snap.exists()) {
@@ -456,17 +462,21 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       const profile = normalizeProfile({ ...(rawData as Partial<PlayerProfile>), uid: user.uid });
 
       // Single-write schema migration / zero-due self-heal if legacy or stale doc detected
-      if (
-        !isCleanPlayerFirestoreDoc(rawData, user.uid) &&
-        !isFirestoreWriteQuotaExceeded() &&
-        user.emailVerified
-      ) {
+      if (!isCleanPlayerFirestoreDoc(rawData, user.uid) && verified) {
         const sanitized = buildSanitizedPlayerWriteDoc(rawData, user.uid);
-        await setDoc(publicRef, sanitized)
-          .then(() => clearFirestoreWriteQuotaExceeded())
-          .catch((err) => {
-            if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
-          });
+        try {
+          await setDoc(publicRef, sanitized);
+          clearFirestoreWriteQuotaExceeded();
+        } catch (migrateErr) {
+          if (isPermissionError(migrateErr)) {
+            await user.getIdToken(true).catch(() => {});
+            await setDoc(publicRef, sanitized)
+              .then(() => clearFirestoreWriteQuotaExceeded())
+              .catch(() => {});
+          } else if (isQuotaError(migrateErr)) {
+            markFirestoreQuotaExceededFromError(migrateErr);
+          }
+        }
       }
 
       // Only write back on profile load when freezing an overdue unpaid subscription (> $0)
@@ -479,7 +489,7 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
 
       if (shouldFreeze) {
         profile.subscriptionStatus = 'frozen';
-        if (!isFirestoreWriteQuotaExceeded() && user.emailVerified) {
+        if (!isFirestoreWriteQuotaExceeded() && verified) {
           await updateDoc(publicRef, {
             subscriptionStatus: 'frozen',
             updatedAt: serverTimestamp(),
@@ -491,38 +501,59 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
         }
       }
 
-      // Sync private doc at most once per browser (persisted in localStorage) unless missing
+      // Keep private PII doc synced whenever signed-in account email or photoURL changes
       const privKey = `${PRIV_SYNC_PREFIX}${user.uid}`;
-      let privAlreadySynced = false;
+      const privSignature = `${currentEmail}|${currentPhotoUrl}`;
+      let lastPrivSignature = '';
       try {
-        privAlreadySynced = localStorage.getItem(privKey) === '1';
+        lastPrivSignature = localStorage.getItem(privKey) || '';
       } catch {
-        privAlreadySynced = false;
+        lastPrivSignature = '';
       }
 
-      if (!privAlreadySynced && !isFirestoreWriteQuotaExceeded() && user.emailVerified) {
-        const privSnap = await getDoc(privateRef).catch((err) => {
-          if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
-          return null;
-        });
-        if (privSnap && !privSnap.exists() && !isFirestoreWriteQuotaExceeded()) {
-          await setDoc(privateRef, {
-            uid: user.uid,
-            email: (user.email || 'user@arkan.local').slice(0, 160),
-            photoURL: sanitizeOptionalHttpsUrl(user.photoURL || ''),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          })
-            .then(() => clearFirestoreWriteQuotaExceeded())
-            .catch((err) => {
-              if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
-            });
-        }
+      if (lastPrivSignature !== privSignature && !isFirestoreWriteQuotaExceeded() && verified) {
+        const privSnap = await getDocFromServer(privateRef)
+          .catch(() => getDoc(privateRef))
+          .catch((err) => {
+            if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
+            return null;
+          });
         if (privSnap) {
-          try {
-            localStorage.setItem(privKey, '1');
-          } catch {
-            // Ignore storage issues
+          const existingPriv = privSnap.exists()
+            ? (privSnap.data() as Record<string, unknown>)
+            : null;
+          const existingCreatedAt = existingPriv ? toFirestoreTimestamp(existingPriv.createdAt) : null;
+          const needsPrivWrite =
+            !existingPriv ||
+            existingPriv.email !== currentEmail ||
+            existingPriv.photoURL !== currentPhotoUrl ||
+            !existingCreatedAt;
+
+          if (needsPrivWrite && !isFirestoreWriteQuotaExceeded()) {
+            await setDoc(privateRef, {
+              uid: user.uid,
+              email: currentEmail,
+              photoURL: currentPhotoUrl,
+              createdAt: existingCreatedAt ?? serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            })
+              .then(() => {
+                clearFirestoreWriteQuotaExceeded();
+                try {
+                  localStorage.setItem(privKey, privSignature);
+                } catch {
+                  // Ignore storage issues
+                }
+              })
+              .catch((err) => {
+                if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
+              });
+          } else {
+            try {
+              localStorage.setItem(privKey, privSignature);
+            } catch {
+              // Ignore storage issues
+            }
           }
         }
       }
@@ -531,7 +562,7 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       return profile;
     }
 
-    if (isFirestoreWriteQuotaExceeded() || !user.emailVerified) {
+    if (!verified) {
       return buildFallbackProfileFromUser(user);
     }
 
@@ -575,21 +606,25 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       }
     }
     clearFirestoreWriteQuotaExceeded();
+    const privSignature = `${currentEmail}|${currentPhotoUrl}`;
     await setDoc(privateRef, {
       uid: user.uid,
-      email: (user.email || 'user@arkan.local').slice(0, 160),
-      photoURL: sanitizeOptionalHttpsUrl(user.photoURL || ''),
+      email: currentEmail,
+      photoURL: currentPhotoUrl,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
-    }).catch((err) => {
-      if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
-    });
+    })
+      .then(() => {
+        try {
+          localStorage.setItem(`${PRIV_SYNC_PREFIX}${user.uid}`, privSignature);
+        } catch {
+          // Ignore storage issues
+        }
+      })
+      .catch((err) => {
+        if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
+      });
 
-    try {
-      localStorage.setItem(`${PRIV_SYNC_PREFIX}${user.uid}`, '1');
-    } catch {
-      // Ignore storage issues
-    }
     const normalized = normalizeProfile({ ...newProfile, createdAt: undefined, updatedAt: undefined });
     saveCachedPlayerProfile(normalized);
     return normalized;

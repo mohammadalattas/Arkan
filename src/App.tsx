@@ -213,6 +213,7 @@ function ArkanAppInner() {
     if (!user) return;
     try {
       const updated = await ensurePlayerProfile(user);
+      if (auth.currentUser?.uid !== user.uid) return;
       setProfile(updated);
     } catch {
       // Non-blocking
@@ -264,15 +265,20 @@ function ArkanAppInner() {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
+        // Clear any previous user's profile immediately while loading the newly signed-in user
+        setProfile((prev) => (prev?.uid === user.uid ? prev : null));
+
         // Immediate check for root owner, then verify dynamic /adminEmails registry
         const rootAdmin = isAdminUser(user);
         setIsAdmin(rootAdmin);
         checkUserIsAdmin(user)
           .then(async (adminOk) => {
+            if (auth.currentUser?.uid !== user.uid) return;
             setIsAdmin(adminOk);
             if (adminOk) {
               await hydrateStoredGlbs().catch(() => {});
               const synced = await syncPendingGlbsToServer().catch(() => 0);
+              if (auth.currentUser?.uid !== user.uid) return;
               if (synced > 0) {
                 setGlbMeta(getAllGlbMeta());
                 engineRef.current?.refreshModels();
@@ -283,12 +289,19 @@ function ArkanAppInner() {
           .catch(() => {});
         try {
           const p = await ensurePlayerProfile(user);
+          if (auth.currentUser?.uid !== user.uid) return;
           setProfile(p);
           if (isFirestoreQuotaExceeded()) {
             notify('Signed in with Google — PvP & arena ready (local cache active during Firebase free-tier limit).');
           }
-        } catch {
-          notify('Signed in with Google, but could not load fighter profile.');
+        } catch (err) {
+          if (auth.currentUser?.uid !== user.uid) return;
+          setProfile(null);
+          notify(
+            err instanceof Error
+              ? err.message
+              : 'Signed in with Google, but could not load fighter profile.',
+          );
         }
       } else {
         setIsAdmin(false);
@@ -968,6 +981,7 @@ function ArkanAppInner() {
       {/* Player Profile: Country, Ad Price, Custom Flag & Entrance Audio */}
       {showProfile && profile && (
         <ProfileModal
+          key={profile.uid}
           profile={profile}
           onProfileUpdated={(updated) => setProfile(updated)}
           onNotify={notify}

@@ -44,6 +44,10 @@ const firebaseConfig = {
 const firestoreDatabaseId =
   import.meta.env.VITE_FIREBASE_DATABASE_ID || localConfig.firestoreDatabaseId || '(default)';
 
+export const isFirebaseConfigured = Boolean(
+  firebaseConfig.apiKey && firebaseConfig.projectId && firebaseConfig.appId,
+);
+
 const app = initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firestoreDatabaseId);
@@ -54,6 +58,12 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 export const ADMIN_EMAIL = 'mohammad.attas@gmail.com';
 
 async function testConnection(): Promise<void> {
+  if (!isFirebaseConfigured) {
+    console.error(
+      'Firebase configuration is missing. If hosted on GitHub Pages, configure VITE_FIREBASE_* secrets (including VITE_FIREBASE_DATABASE_ID).',
+    );
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -227,9 +237,20 @@ export async function resolvePendingRedirectSignIn(): Promise<{
 }
 
 export async function signInWithGoogle(): Promise<User | null> {
+  if (!isFirebaseConfigured) {
+    throw new Error(
+      'Firebase database/auth config is missing for this host. Add your VITE_FIREBASE_* and VITE_FIREBASE_DATABASE_ID secrets or play via the Cloud Run URL.',
+    );
+  }
   try {
     await setPersistence(auth, browserLocalPersistence).catch(() => {});
     const result = await signInWithPopup(auth, googleProvider);
+    if (result.user && !result.user.emailVerified) {
+      await result.user.reload().catch(() => {});
+    }
+    if (result.user) {
+      await result.user.getIdToken(true).catch(() => {});
+    }
     return result.user;
   } catch (err) {
     const code =
