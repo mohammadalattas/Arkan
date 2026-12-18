@@ -424,6 +424,21 @@ function buildSanitizedPlayerWriteDoc(
   };
 }
 
+function isPermissionError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err ?? '').toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    code === 'unauthenticated' ||
+    msg.includes('permission') ||
+    msg.includes('insufficient') ||
+    msg.includes('unauthenticated')
+  );
+}
+
 export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
   if (isFirestoreReadQuotaExceeded()) {
     return buildFallbackProfileFromUser(user);
@@ -433,7 +448,7 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
   const privateRef = doc(db, 'playersPrivate', user.uid);
 
   try {
-    const snap = await getDoc(publicRef);
+    const snap = await getDocFromServer(publicRef).catch(() => getDoc(publicRef));
     clearFirestoreReadQuotaExceeded();
 
     if (snap.exists()) {
@@ -552,8 +567,7 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
     try {
       await setDoc(publicRef, newProfile);
     } catch (createErr) {
-      const msg = createErr instanceof Error ? createErr.message.toLowerCase() : '';
-      if (msg.includes('permission')) {
+      if (isPermissionError(createErr)) {
         await user.getIdToken(true).catch(() => {});
         await setDoc(publicRef, newProfile);
       } else {
@@ -654,8 +668,7 @@ export async function updatePlayerProfile(
     try {
       return await getDocFromServer(ref);
     } catch (readErr) {
-      const msg = readErr instanceof Error ? readErr.message.toLowerCase() : '';
-      if (msg.includes('permission') || msg.includes('unauthenticated')) {
+      if (isPermissionError(readErr)) {
         await currentUser!.getIdToken(true).catch(() => {});
         return await getDocFromServer(ref);
       }
@@ -736,8 +749,18 @@ export async function updatePlayerProfile(
           return;
         }
         latestRaw = freshSnap.data() as Record<string, unknown>;
-      } catch {
-        // Use fallbackRaw if offline
+      } catch (readErr) {
+        if (isPermissionError(readErr)) {
+          await currentUser!.getIdToken(true).catch(() => {});
+          const retriedSnap = await getDocFromServer(ref).catch(() => null);
+          if (retriedSnap) {
+            if (!retriedSnap.exists()) {
+              await createNewProfileDoc();
+              return;
+            }
+            latestRaw = retriedSnap.data() as Record<string, unknown>;
+          }
+        }
       }
       if (!latestRaw) {
         await createNewProfileDoc();
@@ -751,8 +774,7 @@ export async function updatePlayerProfile(
       try {
         return await createNewProfileDoc();
       } catch (createErr) {
-        const msg = createErr instanceof Error ? createErr.message.toLowerCase() : '';
-        if (msg.includes('permission')) {
+        if (isPermissionError(createErr)) {
           await currentUser.getIdToken(true).catch(() => {});
           const serverRetrySnap = await getDocFromServer(ref).catch(() => null);
           if (serverRetrySnap?.exists()) {
@@ -785,8 +807,7 @@ export async function updatePlayerProfile(
       try {
         await writeWithServerMigration(raw);
       } catch (migrateErr) {
-        const msg = migrateErr instanceof Error ? migrateErr.message.toLowerCase() : '';
-        if (msg.includes('permission')) {
+        if (isPermissionError(migrateErr)) {
           await currentUser.getIdToken(true).catch(() => {});
           await writeWithServerMigration(raw);
         } else {
@@ -800,8 +821,7 @@ export async function updatePlayerProfile(
           updatedAt: serverTimestamp(),
         });
       } catch (updateErr) {
-        const msg = updateErr instanceof Error ? updateErr.message.toLowerCase() : '';
-        if (msg.includes('permission')) {
+        if (isPermissionError(updateErr)) {
           await currentUser.getIdToken(true).catch(() => {});
           await writeWithServerMigration(raw);
         } else {
@@ -834,49 +854,84 @@ export async function recordPlayerMatchStats(
   if (isFirestoreWriteQuotaExceeded() || isFirestoreReadQuotaExceeded()) {
     return getCachedPlayerProfile(uid);
   }
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== uid || !currentUser.emailVerified) {
+    return getCachedPlayerProfile(uid);
+  }
+
   const ref = doc(db, 'players', uid);
   try {
-    const snap = await getDoc(ref);
+    const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
     clearFirestoreReadQuotaExceeded();
     if (!snap.exists()) return null;
-    const cur = normalizeProfile(snap.data() as PlayerProfile);
+
+    const rawData = snap.data() as Record<string, unknown>;
+    const cur = normalizeProfile({ ...(rawData as Partial<PlayerProfile>), uid });
     if (isPlayerAccountFrozen(cur)) return cur;
 
-    const addWins = delta.won ? 1 : 0;
-    const addLosses = delta.won ? 0 : 1;
-    const addKos = Math.min(5, Math.max(0, Math.round(delta.kos)));
-    const addLimbs = Math.min(5, Math.max(0, Math.round(delta.limbsBroken)));
-    const addHeadshots = Math.min(20, Math.max(0, Math.round(delta.headshotsLanded)));
-    const ptsEarned = Math.min(
-      500,
-      (delta.won ? (delta.isPvp ? 120 : 60) : 15) +
-        addKos * 25 +
-        addLimbs * 40 +
-        addHeadshots * 5,
-    );
-
-    const nextProfile: PlayerProfile = {
-      ...cur,
-      points: Math.min(1000000, (cur.points || 0) + ptsEarned),
-      wins: Math.min(100000, (cur.wins || 0) + addWins),
-      losses: Math.min(100000, (cur.losses || 0) + addLosses),
-      kos: Math.min(500000, (cur.kos || 0) + addKos),
-      limbsBroken: Math.min(500000, (cur.limbsBroken || 0) + addLimbs),
-      headshotsLanded: Math.min(500000, (cur.headshotsLanded || 0) + addHeadshots),
+    const computeUpdatedStats = (base: PlayerProfile) => {
+      const addWins = delta.won ? 1 : 0;
+      const addLosses = delta.won ? 0 : 1;
+      const addKos = Math.min(5, Math.max(0, Math.round(delta.kos)));
+      const addLimbs = Math.min(5, Math.max(0, Math.round(delta.limbsBroken)));
+      const addHeadshots = Math.min(20, Math.max(0, Math.round(delta.headshotsLanded)));
+      const ptsEarned = Math.min(
+        500,
+        (delta.won ? (delta.isPvp ? 120 : 60) : 15) +
+          addKos * 25 +
+          addLimbs * 40 +
+          addHeadshots * 5,
+      );
+      return {
+        points: Math.min(1000000, (base.points || 0) + ptsEarned),
+        wins: Math.min(100000, (base.wins || 0) + addWins),
+        losses: Math.min(100000, (base.losses || 0) + addLosses),
+        kos: Math.min(500000, (base.kos || 0) + addKos),
+        limbsBroken: Math.min(500000, (base.limbsBroken || 0) + addLimbs),
+        headshotsLanded: Math.min(500000, (base.headshotsLanded || 0) + addHeadshots),
+      };
     };
 
-    await updateDoc(ref, {
-      points: nextProfile.points,
-      wins: nextProfile.wins,
-      losses: nextProfile.losses,
-      kos: nextProfile.kos,
-      limbsBroken: nextProfile.limbsBroken,
-      headshotsLanded: nextProfile.headshotsLanded,
-      updatedAt: serverTimestamp(),
-    });
+    const statsUpdate = computeUpdatedStats(cur);
+    const nextProfile: PlayerProfile = normalizeProfile({ ...cur, ...statsUpdate });
+
+    const writeMigratedStats = async (serverRaw: Record<string, unknown>) => {
+      const baseCur = normalizeProfile({ ...(serverRaw as Partial<PlayerProfile>), uid });
+      const freshStats = computeUpdatedStats(baseCur);
+      const migratedDoc: PlayerProfile = {
+        ...buildSanitizedPlayerWriteDoc(serverRaw, uid),
+        ...freshStats,
+        updatedAt: serverTimestamp(),
+      };
+      await setDoc(ref, migratedDoc);
+      return normalizeProfile({ ...baseCur, ...freshStats });
+    };
+
+    let savedProfile = nextProfile;
+    if (!isCleanPlayerFirestoreDoc(rawData, uid)) {
+      savedProfile = await writeMigratedStats(rawData);
+    } else {
+      try {
+        await updateDoc(ref, {
+          ...statsUpdate,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (updateErr) {
+        if (isPermissionError(updateErr)) {
+          await currentUser.getIdToken(true).catch(() => {});
+          const freshSnap = await getDocFromServer(ref).catch(() => null);
+          if (freshSnap?.exists()) {
+            savedProfile = await writeMigratedStats(freshSnap.data() as Record<string, unknown>);
+          }
+        } else {
+          throw updateErr;
+        }
+      }
+    }
+
     clearFirestoreWriteQuotaExceeded();
-    saveCachedPlayerProfile(nextProfile);
-    return nextProfile;
+    saveCachedPlayerProfile(savedProfile);
+    return savedProfile;
   } catch (err) {
     if (isQuotaError(err)) {
       markFirestoreQuotaExceededFromError(err);

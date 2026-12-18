@@ -462,7 +462,7 @@ service cloud.firestore {
             )
           )
           || (
-            // Owner full profile save + optional legacy schema normalization / zero-due self-heal
+            // Owner full profile save + legacy schema normalization / zero-due self-heal
             isOwner(uid)
             && (
               ('createdAt' in existing() && existing().createdAt is timestamp)
@@ -470,22 +470,6 @@ service cloud.firestore {
                 : incoming().createdAt == request.time
             )
             && !existingIsUnpaidFrozen(existing())
-            && incoming().diff(existing()).addedKeys().hasOnly([
-              'uid', 'displayName', 'countryCode', 'countryName',
-              'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
-              'adSlotPriceUsd', 'paymentLink', 'flagImageUrl', 'flagStatus',
-              'entranceSongUrl', 'entranceSongTitle', 'songStatus',
-              'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
-              'createdAt', 'updatedAt'
-            ])
-            && incoming().diff(existing()).changedKeys().hasOnly([
-              'uid', 'displayName', 'countryCode', 'countryName',
-              'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
-              'adSlotPriceUsd', 'paymentLink', 'flagImageUrl', 'flagStatus',
-              'entranceSongUrl', 'entranceSongTitle', 'songStatus',
-              'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
-              'createdAt', 'updatedAt'
-            ])
             && incoming().flagStatus == (
               ('flagStatus' in existing() && existing().flagStatus in ['active', 'flagged', 'removed'])
                 ? existing().flagStatus
@@ -496,36 +480,12 @@ service cloud.firestore {
                 ? existing().songStatus
                 : 'active'
             )
-            && incoming().points == (
-              ('points' in existing() && existing().points is number && existing().points >= 0 && existing().points <= 1000000)
-                ? existing().points
-                : 0
-            )
-            && incoming().wins == (
-              ('wins' in existing() && existing().wins is number && existing().wins >= 0 && existing().wins <= 100000)
-                ? existing().wins
-                : 0
-            )
-            && incoming().losses == (
-              ('losses' in existing() && existing().losses is number && existing().losses >= 0 && existing().losses <= 100000)
-                ? existing().losses
-                : 0
-            )
-            && incoming().kos == (
-              ('kos' in existing() && existing().kos is number && existing().kos >= 0 && existing().kos <= 500000)
-                ? existing().kos
-                : 0
-            )
-            && incoming().limbsBroken == (
-              ('limbsBroken' in existing() && existing().limbsBroken is number && existing().limbsBroken >= 0 && existing().limbsBroken <= 500000)
-                ? existing().limbsBroken
-                : 0
-            )
-            && incoming().headshotsLanded == (
-              ('headshotsLanded' in existing() && existing().headshotsLanded is number && existing().headshotsLanded >= 0 && existing().headshotsLanded <= 500000)
-                ? existing().headshotsLanded
-                : 0
-            )
+            && incoming().points >= existingStat(existing(), 'points') && incoming().points <= existingStat(existing(), 'points') + 500
+            && incoming().wins >= existingStat(existing(), 'wins') && incoming().wins <= existingStat(existing(), 'wins') + 1
+            && incoming().losses >= existingStat(existing(), 'losses') && incoming().losses <= existingStat(existing(), 'losses') + 1
+            && incoming().kos >= existingStat(existing(), 'kos') && incoming().kos <= existingStat(existing(), 'kos') + 5
+            && incoming().limbsBroken >= existingStat(existing(), 'limbsBroken') && incoming().limbsBroken <= existingStat(existing(), 'limbsBroken') + 5
+            && incoming().headshotsLanded >= existingStat(existing(), 'headshotsLanded') && incoming().headshotsLanded <= existingStat(existing(), 'headshotsLanded') + 20
             && incoming().subscriptionDueUsd == (
               ('subscriptionDueUsd' in existing() && existing().subscriptionDueUsd is number && existing().subscriptionDueUsd >= 0 && existing().subscriptionDueUsd <= 1000000)
                 ? existing().subscriptionDueUsd
