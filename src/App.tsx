@@ -314,8 +314,8 @@ function ArkanAppInner() {
       onDisconnected: () => {
         setWsConnected(false);
       },
-      onGlbModelsUpdated: (models) => {
-        hydrateStoredGlbs(models)
+      onGlbModelsUpdated: (models, deletedModels) => {
+        hydrateStoredGlbs(models, deletedModels)
           .then(() => {
             setGlbMeta(getAllGlbMeta());
             engineRef.current?.refreshModels();

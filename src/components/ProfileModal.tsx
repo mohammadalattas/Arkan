@@ -20,6 +20,11 @@ import {
   roundUsd,
 } from '../game/types';
 import { EntranceAudioStatus, soundEngine } from '../game/audio';
+import {
+  formatPaymentLinkDisplay,
+  normalizeFlexibleHttpsUrl,
+  normalizePaymentAccountInput,
+} from '../game/mediaUrl';
 import { isSafeHttpsUrl, updatePlayerProfile } from '../services/firestoreService';
 import { SafeMediaImage } from './SafeMediaImage';
 
@@ -51,6 +56,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [previewStatusNote, setPreviewStatusNote] = useState<string | null>(null);
   const accountFrozen = isPlayerAccountFrozen(profile);
 
+  const normalizedFlagPreview = normalizeFlexibleHttpsUrl(flagImageUrl);
+  const normalizedSongPreview = normalizeFlexibleHttpsUrl(entranceSongUrl);
+  const paymentLinkDisplay = formatPaymentLinkDisplay(paymentLink);
+
   const handlePreviewAudio = () => {
     if (previewPlaying) {
       soundEngine.stopEntranceMusic();
@@ -61,7 +70,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     setPreviewPlaying(true);
     setPreviewStatusNote('Loading audio…');
     soundEngine.playEntranceMusic(
-      isSafeHttpsUrl(entranceSongUrl) ? entranceSongUrl : '',
+      isSafeHttpsUrl(normalizedSongPreview) ? normalizedSongPreview : '',
       entranceSongTitle,
       7500,
       {
@@ -72,7 +81,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             setPreviewStatusNote('Playing custom audio cleanly via ARKAN media proxy.');
           } else if (status === 'synth') {
             setPreviewStatusNote(
-              isSafeHttpsUrl(entranceSongUrl)
+              isSafeHttpsUrl(normalizedSongPreview)
                 ? 'External link blocked or unsupported in browser — playing built-in championship anthem.'
                 : 'Playing built-in championship anthem.',
             );
@@ -93,15 +102,21 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
       setError('Fighter name cannot be empty.');
       return;
     }
-    if (paymentLink.trim() && !isSafeHttpsUrl(paymentLink)) {
-      setError('Payment link URL must be a valid https:// link (under 500 chars).');
+
+    const normalizedPaymentLink = normalizePaymentAccountInput(paymentLink);
+    if (paymentLink.trim() && !isSafeHttpsUrl(normalizedPaymentLink)) {
+      setError('Enter a valid PayPal email, paypal.me/handle, or https:// payment link (under 500 chars).');
       return;
     }
-    if (flagImageUrl.trim() && !isSafeHttpsUrl(flagImageUrl)) {
+
+    const normalizedFlagUrl = normalizeFlexibleHttpsUrl(flagImageUrl);
+    if (flagImageUrl.trim() && !isSafeHttpsUrl(normalizedFlagUrl)) {
       setError('Custom flag picture URL must be a valid https:// link (under 500 chars).');
       return;
     }
-    if (entranceSongUrl.trim() && !isSafeHttpsUrl(entranceSongUrl)) {
+
+    const normalizedSongUrl = normalizeFlexibleHttpsUrl(entranceSongUrl);
+    if (entranceSongUrl.trim() && !isSafeHttpsUrl(normalizedSongUrl)) {
       setError('Custom entrance song URL must be a valid https:// link (under 500 chars).');
       return;
     }
@@ -118,9 +133,9 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         displayName,
         countryCode,
         adSlotPriceUsd: numericPrice,
-        paymentLink,
-        flagImageUrl,
-        entranceSongUrl,
+        paymentLink: normalizedPaymentLink,
+        flagImageUrl: normalizedFlagUrl,
+        entranceSongUrl: normalizedSongUrl,
         entranceSongTitle,
       });
       soundEngine.stopEntranceMusic();
@@ -266,24 +281,27 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             <div className="border-t border-white/8 pt-3">
               <label className="mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-200">
                 <Link2 className="h-3.5 w-3.5 text-sky-400" />
-                Your Payment Link (PayPal.me, Stripe, CashApp — https://)
+                Your PayPal / Payment Account (PayPal Email, paypal.me/handle, or https:// link)
               </label>
               <input
-                type="url"
+                type="text"
                 maxLength={500}
                 value={paymentLink}
                 onChange={(e) => setPaymentLink(e.target.value)}
-                placeholder="https://paypal.me/yourname (shown in Sponsor Ads Control)"
+                placeholder="name@paypal.com or paypal.me/yourname"
                 className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
               />
-              {isSafeHttpsUrl(paymentLink) && (
+              <p className="mt-1 text-[11px] text-slate-400">
+                You may use the same PayPal account across multiple fighter accounts — each account calculates and pays its own 20% platform fee independently.
+              </p>
+              {paymentLinkDisplay.href && (
                 <a
-                  href={paymentLink.trim()}
+                  href={paymentLinkDisplay.href}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-semibold text-sky-400 hover:text-sky-300"
                 >
-                  Test Payment Link <ExternalLink className="h-3 w-3" />
+                  Test Payment Account ({paymentLinkDisplay.label}) <ExternalLink className="h-3 w-3" />
                 </a>
               )}
             </div>
@@ -307,17 +325,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               Paste any https:// image link (.png, .jpg, .webp, .svg, .gif, Dropbox, Google Drive) for your personal or country flag banner. Must not contain nudity or bad language.
             </p>
             <input
-              type="url"
+              type="text"
               maxLength={500}
               value={flagImageUrl}
               onChange={(e) => setFlagImageUrl(e.target.value)}
               placeholder="https://example.com/my-flag.png (optional)"
               className="mt-2.5 w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
             />
-            {isSafeHttpsUrl(flagImageUrl) && (
+            {isSafeHttpsUrl(normalizedFlagPreview) && (
               <div className="mt-2.5 flex items-center gap-3">
                 <SafeMediaImage
-                  src={flagImageUrl}
+                  src={normalizedFlagPreview}
                   alt="Custom flag preview"
                   className="h-14 w-24 rounded-md border border-white/15 object-cover bg-[#0E1117]"
                 />
@@ -390,7 +408,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                   Custom Audio File URL (https:// .mp3 / .ogg / .wav / .m4a / .aac / .flac / Dropbox / Drive)
                 </label>
                 <input
-                  type="url"
+                  type="text"
                   maxLength={500}
                   value={entranceSongUrl}
                   onChange={(e) => setEntranceSongUrl(e.target.value)}

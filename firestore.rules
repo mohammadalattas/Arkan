@@ -450,18 +450,25 @@ service cloud.firestore {
       allow update: if isValidId(uid)
         && isVerifiedUser()
         && isValidPlayerProfile(incoming(), uid)
-        && (
-          ('createdAt' in existing() && existing().createdAt is timestamp)
-            ? incoming().createdAt == existing().createdAt
-            : incoming().createdAt == request.time
-        )
         && incoming().updatedAt == request.time
         && (
-          // Admin moderation & monthly subscription verification / freeze / unfreeze
-          isAdmin()
+          // Admin moderation & monthly subscription verification / freeze / unfreeze / profile rescue
+          (
+            isAdmin()
+            && (
+              !('createdAt' in existing())
+              || !(existing().createdAt is timestamp)
+              || incoming().createdAt == existing().createdAt
+            )
+          )
           || (
             // Owner full profile save + optional legacy schema normalization / zero-due self-heal
             isOwner(uid)
+            && (
+              ('createdAt' in existing() && existing().createdAt is timestamp)
+                ? incoming().createdAt == existing().createdAt
+                : incoming().createdAt == request.time
+            )
             && !existingIsUnpaidFrozen(existing())
             && incoming().diff(existing()).addedKeys().hasOnly([
               'uid', 'displayName', 'countryCode', 'countryName',
@@ -553,6 +560,8 @@ service cloud.firestore {
           || (
             // Owner updates profile/stats (blocked only when frozen WITH unpaid dues > $0)
             isOwner(uid)
+            && ('createdAt' in existing() && existing().createdAt is timestamp)
+            && incoming().createdAt == existing().createdAt
             && (!('uid' in existing()) || incoming().uid == existing().uid)
             && !existingIsUnpaidFrozen(existing())
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -577,6 +586,8 @@ service cloud.firestore {
           || (
             // Owner accrues 20% platform subscription fee when confirming a sponsored ad
             isOwner(uid)
+            && ('createdAt' in existing() && existing().createdAt is timestamp)
+            && incoming().createdAt == existing().createdAt
             && (!('uid' in existing()) || incoming().uid == existing().uid)
             && !existingIsUnpaidFrozen(existing())
             && (existingSubStatus(existing()) in ['clear', 'due', 'payment_sent'] || existingSubDue(existing()) == 0)
@@ -593,6 +604,8 @@ service cloud.firestore {
           || (
             // Owner submits monthly 20% subscription payment (moves due/frozen -> payment_sent awaiting admin verification)
             isOwner(uid)
+            && ('createdAt' in existing() && existing().createdAt is timestamp)
+            && incoming().createdAt == existing().createdAt
             && (!('uid' in existing()) || incoming().uid == existing().uid)
             && existingSubStatus(existing()) in ['due', 'frozen']
             && existingSubDue(existing()) > 0
@@ -605,6 +618,8 @@ service cloud.firestore {
           || (
             // Auto-freeze write when monthly subscription due date has passed without payment
             isOwner(uid)
+            && ('createdAt' in existing() && existing().createdAt is timestamp)
+            && incoming().createdAt == existing().createdAt
             && (!('uid' in existing()) || incoming().uid == existing().uid)
             && existingSubStatus(existing()) == 'due'
             && existingSubDue(existing()) > 0
@@ -616,13 +631,17 @@ service cloud.firestore {
           )
           || (
             // Any verified user can flag an active custom flag or entrance song for admin review
-            incoming().diff(existing()).affectedKeys().hasOnly(['flagStatus', 'updatedAt'])
+            ('createdAt' in existing() && existing().createdAt is timestamp)
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['flagStatus', 'updatedAt'])
             && ('flagStatus' in existing())
             && existing().flagStatus == 'active'
             && incoming().flagStatus == 'flagged'
           )
           || (
-            incoming().diff(existing()).affectedKeys().hasOnly(['songStatus', 'updatedAt'])
+            ('createdAt' in existing() && existing().createdAt is timestamp)
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['songStatus', 'updatedAt'])
             && ('songStatus' in existing())
             && existing().songStatus == 'active'
             && incoming().songStatus == 'flagged'

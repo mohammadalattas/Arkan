@@ -35,6 +35,7 @@ import {
   roundUsdCents,
   timestampToMillis,
 } from '../game/types';
+import { formatPaymentLinkDisplay } from '../game/mediaUrl';
 import { SafeMediaImage } from './SafeMediaImage';
 import {
   addAdminByEmail,
@@ -694,6 +695,7 @@ export const AdminModerationModal: React.FC<{
                     .map((p) => {
                       const country = getCountryOption(p.countryCode);
                       const frozen = isPlayerAccountFrozen(p);
+                      const payInfo = formatPaymentLinkDisplay(p.paymentLink || '');
                       return (
                         <div
                           key={p.uid}
@@ -711,30 +713,38 @@ export const AdminModerationModal: React.FC<{
                               <span className="font-display text-lg font-bold text-white">
                                 {p.displayName}
                               </span>
+                              <span className="rounded bg-white/8 px-1.5 py-0.5 font-mono-nums text-[10px] text-slate-300">
+                                ID: {p.uid.slice(0, 8)}
+                              </span>
                               <span className="font-mono-nums text-sm font-bold text-amber-400">
                                 ${formatUsd(p.subscriptionDueUsd)} Due
                               </span>
-                            <span
-                              className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
-                                frozen
-                                  ? 'bg-red-500/25 text-red-300'
-                                  : p.subscriptionStatus === 'payment_sent'
-                                    ? 'bg-purple-500/25 text-purple-300'
-                                    : 'bg-amber-500/20 text-amber-300'
-                              }`}
-                            >
-                              {frozen ? 'FROZEN' : p.subscriptionStatus.replace('_', ' ')}
-                            </span>
-                          </div>
-                          <div className="mt-1 text-xs text-slate-300">
-                            Monthly deadline: {formatDate(p.subscriptionDueAt)}
-                            {p.subscriptionPaymentNote && (
-                              <span className="ml-2 text-purple-300">
-                                · Ref/Note: &ldquo;{p.subscriptionPaymentNote}&rdquo;
+                              <span
+                                className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                  frozen
+                                    ? 'bg-red-500/25 text-red-300'
+                                    : p.subscriptionStatus === 'payment_sent'
+                                      ? 'bg-purple-500/25 text-purple-300'
+                                      : 'bg-amber-500/20 text-amber-300'
+                                }`}
+                              >
+                                {frozen ? 'FROZEN' : p.subscriptionStatus.replace('_', ' ')}
                               </span>
-                            )}
+                            </div>
+                            <div className="mt-1 text-xs text-slate-300">
+                              Monthly deadline: {formatDate(p.subscriptionDueAt)}
+                              {payInfo.label && (
+                                <span className="ml-2 text-sky-300">
+                                  · {payInfo.label}
+                                </span>
+                              )}
+                              {p.subscriptionPaymentNote && (
+                                <span className="ml-2 text-purple-300">
+                                  · Ref/Note: &ldquo;{p.subscriptionPaymentNote}&rdquo;
+                                </span>
+                              )}
+                            </div>
                           </div>
-                        </div>
 
                         <div className="flex shrink-0 flex-wrap items-center gap-2">
                           <button

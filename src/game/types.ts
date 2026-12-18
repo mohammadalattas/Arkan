@@ -757,6 +757,7 @@ export function buildPayPalCheckoutUrl(
   settings: PayPalSettings,
   amount: number,
   fighterName?: string,
+  fighterUid?: string,
 ): string | null {
   const cents = roundUsdCents(amount);
   if (!settings.enabled || cents <= 0) return null;
@@ -768,9 +769,10 @@ export function buildPayPalCheckoutUrl(
   const email = settings.merchantEmail.trim();
   if (email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     const host = settings.mode === 'sandbox' ? 'www.sandbox.paypal.com' : 'www.paypal.com';
+    const acctSuffix = fighterUid ? ` [${fighterUid.slice(0, 8)}]` : '';
     const itemName = fighterName
-      ? `ARKAN 20% Monthly Subscription - ${fighterName.slice(0, 32)}`
-      : 'ARKAN 20% Monthly Platform Subscription';
+      ? `ARKAN 20% Fee - ${fighterName.slice(0, 28)}${acctSuffix}`
+      : `ARKAN 20% Monthly Fee${acctSuffix}`;
     const params = new URLSearchParams({
       cmd: '_xclick',
       business: email,

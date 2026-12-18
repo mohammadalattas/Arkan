@@ -24,6 +24,11 @@ export interface ServerGlbModelSummary {
   url: string;
 }
 
+export interface ServerGlbDeletedEntry {
+  characterId: CharacterId;
+  deletedAt: number;
+}
+
 export interface MultiplayerCallbacks {
   onConnected?: (clientId: string) => void;
   onDisconnected?: () => void;
@@ -35,7 +40,10 @@ export interface MultiplayerCallbacks {
   onPvpSnapshot?: (fighters: PvpFighterSyncState[]) => void;
   onPvpEvent?: (event: PvpCombatEvent) => void;
   onMatchEnded?: (winnerText: string, winnerReason: string) => void;
-  onGlbModelsUpdated?: (models: ServerGlbModelSummary[]) => void;
+  onGlbModelsUpdated?: (
+    models: ServerGlbModelSummary[],
+    deletedModels?: ServerGlbDeletedEntry[],
+  ) => void;
   onError?: (message: string) => void;
 }
 
@@ -160,7 +168,12 @@ export class MultiplayerClient {
               this.callbacks.onRoomsList?.(msg.rooms as RoomSummary[]);
             }
             if (Array.isArray(msg.glbModels)) {
-              this.callbacks.onGlbModelsUpdated?.(msg.glbModels as ServerGlbModelSummary[]);
+              this.callbacks.onGlbModelsUpdated?.(
+                msg.glbModels as ServerGlbModelSummary[],
+                Array.isArray(msg.deletedGlbModels)
+                  ? (msg.deletedGlbModels as ServerGlbDeletedEntry[])
+                  : undefined,
+              );
             }
             break;
           case 'rooms:list':
@@ -170,7 +183,12 @@ export class MultiplayerClient {
             break;
           case 'glb:updated':
             if (Array.isArray(msg.models)) {
-              this.callbacks.onGlbModelsUpdated?.(msg.models as ServerGlbModelSummary[]);
+              this.callbacks.onGlbModelsUpdated?.(
+                msg.models as ServerGlbModelSummary[],
+                Array.isArray(msg.deletedModels)
+                  ? (msg.deletedModels as ServerGlbDeletedEntry[])
+                  : undefined,
+              );
             }
             break;
           case 'room:joined':

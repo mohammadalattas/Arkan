@@ -30,7 +30,11 @@ import {
   markFirestoreQuotaExceededFromError,
   OperationType,
 } from '../firebase';
-import { isSafeHttpsMediaUrl, normalizeMediaUrl } from '../game/mediaUrl';
+import {
+  isSafeHttpsMediaUrl,
+  normalizeFlexibleHttpsUrl,
+  normalizePaymentAccountInput,
+} from '../game/mediaUrl';
 import {
   AD_DISPLAY_MS,
   AdminEmailEntry,
@@ -61,7 +65,13 @@ export function isSafeHttpsUrl(url: string): boolean {
 }
 
 export function sanitizeOptionalHttpsUrl(url: string): string {
-  const normalized = normalizeMediaUrl(url || '');
+  const normalized = normalizeFlexibleHttpsUrl(url || '');
+  if (!normalized) return '';
+  return isSafeHttpsMediaUrl(normalized) ? normalized : '';
+}
+
+export function sanitizePaymentAccountUrl(input: string): string {
+  const normalized = normalizePaymentAccountInput(input || '');
   if (!normalized) return '';
   return isSafeHttpsMediaUrl(normalized) ? normalized : '';
 }
@@ -108,7 +118,7 @@ function normalizeProfile(raw: Partial<PlayerProfile> & { uid: string }): Player
     limbsBroken: clampSafeInt(raw.limbsBroken, 500000),
     headshotsLanded: clampSafeInt(raw.headshotsLanded, 500000),
     adSlotPriceUsd,
-    paymentLink: sanitizeOptionalHttpsUrl(typeof raw.paymentLink === 'string' ? raw.paymentLink : ''),
+    paymentLink: sanitizePaymentAccountUrl(typeof raw.paymentLink === 'string' ? raw.paymentLink : ''),
     flagImageUrl: sanitizeOptionalHttpsUrl(typeof raw.flagImageUrl === 'string' ? raw.flagImageUrl : ''),
     flagStatus: normalizeModerationStatus(raw.flagStatus),
     entranceSongUrl: sanitizeOptionalHttpsUrl(
@@ -271,10 +281,6 @@ function toFirestoreTimestamp(val: unknown): Timestamp | null {
   return null;
 }
 
-function isFirestoreTimestamp(val: unknown): val is Timestamp {
-  return toFirestoreTimestamp(val) !== null;
-}
-
 function isCleanPlayerFirestoreDoc(raw: Record<string, unknown>, uid: string): boolean {
   const keys = Object.keys(raw);
   for (const reqKey of PLAYER_SCHEMA_KEYS) {
@@ -310,7 +316,7 @@ function isCleanPlayerFirestoreDoc(raw: Record<string, unknown>, uid: string): b
   for (const urlKey of ['paymentLink', 'flagImageUrl', 'entranceSongUrl']) {
     const u = raw[urlKey];
     if (typeof u !== 'string') return false;
-    if (u !== '' && (u.length < 8 || u.length > 500 || !u.startsWith('https://'))) return false;
+    if (u !== '' && !isSafeHttpsUrl(u)) return false;
   }
   if (typeof raw.entranceSongTitle !== 'string' || raw.entranceSongTitle.length > 60) return false;
   if (raw.flagStatus !== 'active' && raw.flagStatus !== 'flagged' && raw.flagStatus !== 'removed') {
@@ -327,7 +333,7 @@ function isCleanPlayerFirestoreDoc(raw: Record<string, unknown>, uid: string): b
   ) {
     return false;
   }
-  if (raw.subscriptionDueAt !== null && !isFirestoreTimestamp(raw.subscriptionDueAt)) return false;
+  if (raw.subscriptionDueAt !== null && !(raw.subscriptionDueAt instanceof Timestamp)) return false;
   if (typeof raw.subscriptionPaymentNote !== 'string' || raw.subscriptionPaymentNote.length > 120) {
     return false;
   }
@@ -342,7 +348,7 @@ function isCleanPlayerFirestoreDoc(raw: Record<string, unknown>, uid: string): b
   if (typeof raw.subscriptionDueUsd === 'number' && raw.subscriptionDueUsd > 0 && raw.subscriptionStatus === 'clear') {
     return false;
   }
-  if (!isFirestoreTimestamp(raw.createdAt) || !isFirestoreTimestamp(raw.updatedAt)) return false;
+  if (!(raw.createdAt instanceof Timestamp) || !(raw.updatedAt instanceof Timestamp)) return false;
   return true;
 }
 
@@ -616,7 +622,7 @@ export async function updatePlayerProfile(
 
   const ref = doc(db, 'players', uid);
   const country = getCountryOption(updates.countryCode);
-  const safePaymentLink = sanitizeOptionalHttpsUrl(updates.paymentLink);
+  const safePaymentLink = sanitizePaymentAccountUrl(updates.paymentLink);
   const safeFlag = sanitizeOptionalHttpsUrl(updates.flagImageUrl);
   const safeSong = sanitizeOptionalHttpsUrl(updates.entranceSongUrl);
   const rawPrice = Number(updates.adSlotPriceUsd);
@@ -644,14 +650,26 @@ export async function updatePlayerProfile(
     return next;
   };
 
-  if (isFirestoreWriteQuotaExceeded()) {
-    return buildLocalUpdated();
-  }
+  const fetchAuthoritativePlayerSnap = async () => {
+    try {
+      return await getDocFromServer(ref);
+    } catch (readErr) {
+      const msg = readErr instanceof Error ? readErr.message.toLowerCase() : '';
+      if (msg.includes('permission') || msg.includes('unauthenticated')) {
+        await currentUser!.getIdToken(true).catch(() => {});
+        return await getDocFromServer(ref);
+      }
+      if (isQuotaError(readErr)) {
+        throw readErr;
+      }
+      return await getDoc(ref);
+    }
+  };
 
   try {
     let existingSnap;
     try {
-      existingSnap = await getDocFromServer(ref).catch(() => getDoc(ref));
+      existingSnap = await fetchAuthoritativePlayerSnap();
       clearFirestoreReadQuotaExceeded();
     } catch (err) {
       if (isQuotaError(err)) {
@@ -661,7 +679,7 @@ export async function updatePlayerProfile(
       throw err;
     }
 
-    if (!existingSnap.exists()) {
+    const createNewProfileDoc = async (): Promise<PlayerProfile> => {
       const createdProfile: PlayerProfile = {
         uid,
         displayName: safeName,
@@ -687,17 +705,7 @@ export async function updatePlayerProfile(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      try {
-        await setDoc(ref, createdProfile);
-      } catch (createErr) {
-        const msg = createErr instanceof Error ? createErr.message.toLowerCase() : '';
-        if (msg.includes('permission')) {
-          await currentUser.getIdToken(true).catch(() => {});
-          await setDoc(ref, createdProfile);
-        } else {
-          throw createErr;
-        }
-      }
+      await setDoc(ref, createdProfile);
       clearFirestoreWriteQuotaExceeded();
       const normalized = normalizeProfile({
         ...createdProfile,
@@ -706,15 +714,7 @@ export async function updatePlayerProfile(
       });
       saveCachedPlayerProfile(normalized);
       return normalized;
-    }
-
-    const raw = existingSnap.data() as Record<string, unknown>;
-    const curProfile = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
-    if (isPlayerAccountFrozen(curProfile)) {
-      throw new Error(
-        `Your account is frozen pending your 20% monthly subscription balance ($${curProfile.subscriptionDueUsd.toFixed(2)}). Settle it in Sponsor Ads Control before saving profile edits.`,
-      );
-    }
+    };
 
     const profileOverrides = {
       displayName: safeName,
@@ -727,19 +727,68 @@ export async function updatePlayerProfile(
       entranceSongTitle: safeTitle,
     };
 
-    const writeWithMigration = async () => {
-      const migratedDoc = buildSanitizedPlayerWriteDoc(raw, uid, profileOverrides);
+    const writeWithServerMigration = async (fallbackRaw?: Record<string, unknown>) => {
+      let latestRaw = fallbackRaw;
+      try {
+        const freshSnap = await getDocFromServer(ref);
+        if (!freshSnap.exists()) {
+          await createNewProfileDoc();
+          return;
+        }
+        latestRaw = freshSnap.data() as Record<string, unknown>;
+      } catch {
+        // Use fallbackRaw if offline
+      }
+      if (!latestRaw) {
+        await createNewProfileDoc();
+        return;
+      }
+      const migratedDoc = buildSanitizedPlayerWriteDoc(latestRaw, uid, profileOverrides);
       await setDoc(ref, migratedDoc);
     };
 
+    if (!existingSnap.exists()) {
+      try {
+        return await createNewProfileDoc();
+      } catch (createErr) {
+        const msg = createErr instanceof Error ? createErr.message.toLowerCase() : '';
+        if (msg.includes('permission')) {
+          await currentUser.getIdToken(true).catch(() => {});
+          const serverRetrySnap = await getDocFromServer(ref).catch(() => null);
+          if (serverRetrySnap?.exists()) {
+            const serverRaw = serverRetrySnap.data() as Record<string, unknown>;
+            const serverCur = normalizeProfile({ ...(serverRaw as Partial<PlayerProfile>), uid });
+            if (isPlayerAccountFrozen(serverCur)) {
+              throw new Error(
+                `Your account is frozen pending your 20% monthly subscription balance ($${serverCur.subscriptionDueUsd.toFixed(2)}). Settle it in Sponsor Ads Control before saving profile edits.`,
+              );
+            }
+            await writeWithServerMigration(serverRaw);
+            clearFirestoreWriteQuotaExceeded();
+            return buildLocalUpdated(serverCur);
+          }
+          return await createNewProfileDoc();
+        }
+        throw createErr;
+      }
+    }
+
+    const raw = existingSnap.data() as Record<string, unknown>;
+    const curProfile = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
+    if (isPlayerAccountFrozen(curProfile)) {
+      throw new Error(
+        `Your account is frozen pending your 20% monthly subscription balance ($${curProfile.subscriptionDueUsd.toFixed(2)}). Settle it in Sponsor Ads Control before saving profile edits.`,
+      );
+    }
+
     if (!isCleanPlayerFirestoreDoc(raw, uid)) {
       try {
-        await writeWithMigration();
+        await writeWithServerMigration(raw);
       } catch (migrateErr) {
         const msg = migrateErr instanceof Error ? migrateErr.message.toLowerCase() : '';
         if (msg.includes('permission')) {
           await currentUser.getIdToken(true).catch(() => {});
-          await writeWithMigration();
+          await writeWithServerMigration(raw);
         } else {
           throw migrateErr;
         }
@@ -754,7 +803,7 @@ export async function updatePlayerProfile(
         const msg = updateErr instanceof Error ? updateErr.message.toLowerCase() : '';
         if (msg.includes('permission')) {
           await currentUser.getIdToken(true).catch(() => {});
-          await writeWithMigration();
+          await writeWithServerMigration(raw);
         } else {
           throw updateErr;
         }
@@ -1715,6 +1764,7 @@ export interface CloudCharacterModelMeta {
   boneCount: number;
   updatedByUid: string;
   updatedByName: string;
+  updatedAtMs?: number;
 }
 
 function uint8ToBase64(bytes: Uint8Array): string {
@@ -1746,7 +1796,7 @@ export async function fetchCloudCharacterModelsMeta(): Promise<CloudCharacterMod
     const snap = await getDocs(q);
     clearFirestoreReadQuotaExceeded();
     return snap.docs.map((d) => {
-      const raw = d.data() as Partial<CloudCharacterModelMeta>;
+      const raw = d.data() as Partial<CloudCharacterModelMeta> & { updatedAt?: unknown };
       return {
         characterId: (raw.characterId || d.id) as CharacterId,
         fileName: raw.fileName || `${d.id}.glb`,
@@ -1757,6 +1807,7 @@ export async function fetchCloudCharacterModelsMeta(): Promise<CloudCharacterMod
         boneCount: Number(raw.boneCount || 0),
         updatedByUid: raw.updatedByUid || '',
         updatedByName: raw.updatedByName || 'Admin',
+        updatedAtMs: timestampToMillis(raw.updatedAt) ?? undefined,
       };
     });
   } catch (err) {
@@ -1827,6 +1878,7 @@ export async function saveCloudCharacterModel(params: {
 
   const safeFileName = (params.fileName.trim() || `${characterId}.glb`).slice(0, 140);
   const safeUpdaterName = (params.updatedByName.trim() || 'Admin').slice(0, 60);
+  const safeBoneCount = Math.max(0, Math.min(2000, Math.round(boneCount || 0)));
   const bytes = new Uint8Array(buffer);
   const chunkCount = Math.ceil(bytes.byteLength / GLB_CHUNK_BYTES);
   const version = Date.now();
@@ -1885,7 +1937,7 @@ export async function saveCloudCharacterModel(params: {
       chunkCount,
       version,
       hasSkeleton,
-      boneCount,
+      boneCount: safeBoneCount,
       updatedByUid,
       updatedByName: safeUpdaterName,
       updatedAt: serverTimestamp(),
@@ -1911,7 +1963,7 @@ export async function saveCloudCharacterModel(params: {
     chunkCount,
     version,
     hasSkeleton,
-    boneCount,
+    boneCount: safeBoneCount,
     updatedByUid,
     updatedByName: safeUpdaterName,
   };

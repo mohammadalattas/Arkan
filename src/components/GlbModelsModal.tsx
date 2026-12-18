@@ -194,8 +194,8 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3.5 text-xs text-amber-100">
             <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <div>
-              <strong className="text-white">Original .GLB Preservation · Direct Server Sync (Zero Firebase Quota):</strong>{' '}
-              Your uploaded <code>.glb</code> model (up to 25 MB) is kept exactly as downloaded with zero geometry, texture, orientation, or bone edits — stored on the game server and pushed live to every player.
+              <strong className="text-white">Original .GLB Preservation · Permanent Until Admin Removes:</strong>{' '}
+              Your uploaded <code>.glb</code> model (up to 25 MB) is kept exactly as downloaded with zero geometry, texture, orientation, or bone edits — synced across server, cloud backup, and player browsers permanently until an Admin clicks Remove.
             </div>
           </div>
 

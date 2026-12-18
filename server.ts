@@ -351,6 +351,28 @@ interface ServerGlbMeta {
 }
 
 const serverGlbModels = new Map<CharacterId, ServerGlbMeta>();
+const deletedGlbModels = new Map<CharacterId, number>();
+const DELETED_GLB_INDEX_PATH = path.resolve(GLB_STORAGE_DIR, 'deleted.json');
+
+function saveDeletedGlbIndex(): void {
+  try {
+    fs.mkdirSync(GLB_STORAGE_DIR, { recursive: true });
+    const obj: Partial<Record<CharacterId, number>> = {};
+    deletedGlbModels.forEach((ts, charId) => {
+      obj[charId] = ts;
+    });
+    fs.writeFileSync(DELETED_GLB_INDEX_PATH, JSON.stringify(obj, null, 2), 'utf8');
+  } catch {
+    // Non-blocking
+  }
+}
+
+function getServerDeletedGlbList(): Array<{ characterId: CharacterId; deletedAt: number }> {
+  return Array.from(deletedGlbModels.entries()).map(([characterId, deletedAt]) => ({
+    characterId,
+    deletedAt,
+  }));
+}
 
 function resolveSafeGlbPaths(characterId: string): {
   characterId: CharacterId;
@@ -373,6 +395,22 @@ function resolveSafeGlbPaths(characterId: string): {
 function loadServerGlbIndex(): void {
   try {
     fs.mkdirSync(GLB_STORAGE_DIR, { recursive: true });
+    if (fs.existsSync(DELETED_GLB_INDEX_PATH)) {
+      try {
+        const parsedDel = JSON.parse(fs.readFileSync(DELETED_GLB_INDEX_PATH, 'utf8')) as Record<
+          string,
+          unknown
+        >;
+        for (const charId of VALID_CHARACTERS) {
+          const ts = Number(parsedDel?.[charId]);
+          if (Number.isFinite(ts) && ts > 0) {
+            deletedGlbModels.set(charId, ts);
+          }
+        }
+      } catch {
+        // Ignore corrupt delete log
+      }
+    }
     for (const charId of VALID_CHARACTERS) {
       const paths = resolveSafeGlbPaths(charId);
       if (!paths || !fs.existsSync(paths.glbPath)) continue;
@@ -399,7 +437,7 @@ function loadServerGlbIndex(): void {
             sizeBytes: stat.size,
             version: Number(parsed.version) || meta.version,
             hasSkeleton: Boolean(parsed.hasSkeleton),
-            boneCount: Math.max(0, Math.min(500, Number(parsed.boneCount) || 0)),
+            boneCount: Math.max(0, Math.min(2000, Number(parsed.boneCount) || 0)),
             updatedByUid: sanitizeStr(parsed.updatedByUid, 128, ''),
             updatedByName: sanitizeStr(parsed.updatedByName, 60, 'Admin'),
             updatedAt: Number(parsed.updatedAt) || meta.updatedAt,
@@ -408,6 +446,7 @@ function loadServerGlbIndex(): void {
           // Use stat fallback
         }
       }
+      deletedGlbModels.delete(charId);
       serverGlbModels.set(charId, meta);
     }
   } catch (err) {
@@ -618,7 +657,11 @@ function broadcastRoomList(): void {
 }
 
 function broadcastGlbUpdated(): void {
-  const msg = JSON.stringify({ type: 'glb:updated', models: getServerGlbList() });
+  const msg = JSON.stringify({
+    type: 'glb:updated',
+    models: getServerGlbList(),
+    deletedModels: getServerDeletedGlbList(),
+  });
   for (const client of clients.values()) {
     if (client.ws.readyState === WebSocket.OPEN) {
       client.ws.send(msg);
@@ -809,7 +852,7 @@ async function startServer() {
   app.get('/api/glb', (req, res) => {
     if (!applyGlbCors(req, res, false)) return;
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ models: getServerGlbList() });
+    res.json({ models: getServerGlbList(), deletedModels: getServerDeletedGlbList() });
   });
 
   app.get('/api/glb/:characterId', (req, res) => {
@@ -910,6 +953,8 @@ async function startServer() {
         await fs.promises.writeFile(metaTmp, JSON.stringify(meta, null, 2), 'utf8');
         await fs.promises.rename(metaTmp, paths.metaPath);
 
+        deletedGlbModels.delete(paths.characterId);
+        saveDeletedGlbIndex();
         serverGlbModels.set(paths.characterId, meta);
         broadcastGlbUpdated();
         res.json({ ok: true, model: { ...meta, url: `/api/glb/${paths.characterId}?v=${meta.version}` } });
@@ -948,6 +993,8 @@ async function startServer() {
       }
 
       serverGlbModels.delete(paths.characterId);
+      deletedGlbModels.set(paths.characterId, Date.now());
+      saveDeletedGlbIndex();
       await fs.promises.rm(paths.glbPath, { force: true });
       await fs.promises.rm(paths.metaPath, { force: true });
       broadcastGlbUpdated();
@@ -1239,6 +1286,7 @@ async function startServer() {
         .filter((r) => r.status !== 'finished')
         .map(serializeRoomSummary),
       glbModels: getServerGlbList(),
+      deletedGlbModels: getServerDeletedGlbList(),
     });
 
     ws.on('message', (rawBuf) => {

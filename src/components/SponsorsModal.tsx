@@ -29,6 +29,7 @@ import {
   SponsoredAd,
   timestampToMillis,
 } from '../game/types';
+import { formatPaymentLinkDisplay } from '../game/mediaUrl';
 import { SafeMediaImage } from './SafeMediaImage';
 import {
   createAdProposal,
@@ -556,22 +557,28 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-500/20 pt-2 text-[11px]">
-                        <span className="text-slate-300">Fighter Payment Link:</span>
-                        {isSafeHttpsUrl(selectedTarget.paymentLink) ? (
-                          <a
-                            href={selectedTarget.paymentLink}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 font-semibold text-sky-300 hover:text-sky-200 underline break-all"
-                          >
-                            {selectedTarget.paymentLink}
-                            <ExternalLink className="h-3 w-3 shrink-0" />
-                          </a>
-                        ) : (
-                          <span className="text-amber-300">
-                            Fighter hasn&apos;t added a payment link in Profile yet
-                          </span>
-                        )}
+                        <span className="text-slate-300">Fighter Payment Account:</span>
+                        {(() => {
+                          const targetPay = formatPaymentLinkDisplay(selectedTarget.paymentLink, {
+                            amountUsd: selectedTarget.adSlotPriceUsd,
+                            itemName: `Ad Slot - ${selectedTarget.displayName} (${selectedTarget.uid.slice(0, 8)})`,
+                          });
+                          return targetPay.href ? (
+                            <a
+                              href={targetPay.href}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 font-semibold text-sky-300 hover:text-sky-200 underline break-all"
+                            >
+                              {targetPay.label}
+                              <ExternalLink className="h-3 w-3 shrink-0" />
+                            </a>
+                          ) : (
+                            <span className="text-amber-300">
+                              Fighter hasn&apos;t added a PayPal / payment account in Profile yet
+                            </span>
+                          );
+                        })()}
                       </div>
                     </div>
                   )}
@@ -748,21 +755,24 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                                   </div>
                                 )}
                                 <div className="mt-1 text-[11px] text-slate-400">
-                                  Your Payment Link:{' '}
-                                  {isSafeHttpsUrl(currentProfile.paymentLink) ? (
-                                    <a
-                                      href={currentProfile.paymentLink}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-sky-400 underline break-all"
-                                    >
-                                      {currentProfile.paymentLink}
-                                    </a>
-                                  ) : (
-                                    <span className="text-amber-300">
-                                      Not set — add your https:// payment link in Profile
-                                    </span>
-                                  )}
+                                  Your Payment Account:{' '}
+                                  {(() => {
+                                    const myPay = formatPaymentLinkDisplay(currentProfile.paymentLink);
+                                    return myPay.href ? (
+                                      <a
+                                        href={myPay.href}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-sky-400 underline break-all"
+                                      >
+                                        {myPay.label}
+                                      </a>
+                                    ) : (
+                                      <span className="text-amber-300">
+                                        Not set — add your PayPal email or payment link in Profile
+                                      </span>
+                                    );
+                                  })()}
                                 </div>
                               </div>
 
@@ -825,10 +835,13 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                             ? { label: 'Expired (1-Month Window Ended)', cls: 'bg-slate-700 text-slate-300' }
                             : STATUS_BADGE[ad.status];
                           const targetFighter = players.find((p) => p.uid === ad.targetPlayerId);
-                          const fighterPayLink =
-                            targetFighter && isSafeHttpsUrl(targetFighter.paymentLink)
-                              ? targetFighter.paymentLink
-                              : '';
+                          const fighterPayDisplay = formatPaymentLinkDisplay(
+                            targetFighter?.paymentLink || '',
+                            {
+                              amountUsd: ad.priceUsd,
+                              itemName: `${ad.brandName} - ${ad.targetPlayerName} (${ad.targetPlayerId.slice(0, 8)})`,
+                            },
+                          );
                           return (
                             <div
                               key={ad.id}
@@ -858,30 +871,30 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                                     : ''}
                                 </div>
 
-                                {fighterPayLink ? (
+                                {fighterPayDisplay.href ? (
                                   <div className="mt-1 text-[11px] text-slate-300">
-                                    Fighter Payment Link:{' '}
+                                    Fighter Payment Account:{' '}
                                     <a
-                                      href={fighterPayLink}
+                                      href={fighterPayDisplay.href}
                                       target="_blank"
                                       rel="noopener noreferrer"
                                       className="inline-flex items-center gap-1 font-semibold text-sky-400 underline break-all"
                                     >
-                                      {fighterPayLink}
+                                      {fighterPayDisplay.label}
                                       <ExternalLink className="h-3 w-3 shrink-0" />
                                     </a>
                                   </div>
                                 ) : (
                                   <div className="mt-1 text-[11px] text-amber-300/90">
-                                    No payment link set on fighter&apos;s profile yet.
+                                    No payment account set on fighter&apos;s profile yet.
                                   </div>
                                 )}
 
                                 {ad.status === 'awaiting_payment' && (
                                   <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                                    {fighterPayLink && (
+                                    {fighterPayDisplay.href && (
                                       <a
-                                        href={fighterPayLink}
+                                        href={fighterPayDisplay.href}
                                         target="_blank"
                                         rel="noopener noreferrer"
                                         className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
@@ -977,8 +990,12 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                         <p className="mt-1 text-xs text-slate-300">
                           {isFrozen
                             ? 'Matches, PvP rooms, ad confirmations, and active billboards are paused until your 20% monthly platform fee is paid and verified.'
-                            : 'ARKAN calculates 20% of all confirmed ad prices as your monthly platform subscription. Pay before the monthly due date to keep your account active.'}
+                            : 'ARKAN calculates 20% of confirmed ad revenue separately for each fighter account. Even if multiple accounts share a PayPal address, each account owes and settles its own 20% fee.'}
                         </p>
+                        <div className="mt-1.5 text-[11px] font-mono-nums text-slate-400">
+                          Account: <strong className="text-slate-200">{currentProfile.displayName}</strong> · ID:{' '}
+                          <span className="text-amber-300">{currentProfile.uid.slice(0, 8)}</span>
+                        </div>
                       </div>
 
                       <div className="rounded-lg border border-white/12 bg-[#0E1117] px-4 py-3 text-right">
@@ -1001,6 +1018,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                           paypalSettings,
                           currentProfile.subscriptionDueUsd,
                           currentProfile.displayName,
+                          currentProfile.uid,
                         );
                         return (
                           <div className="mt-4 space-y-3 border-t border-white/10 pt-4">

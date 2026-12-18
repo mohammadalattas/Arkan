@@ -5,14 +5,20 @@ import { clone as cloneSkinned } from 'three/addons/utils/SkeletonUtils.js';
 import {
   auth,
   isFirestoreReadQuotaExceeded,
+  isFirestoreWriteQuotaExceeded,
 } from '../firebase';
 import {
   deleteCloudCharacterModel,
   fetchCloudCharacterModelBuffer,
   fetchCloudCharacterModelsMeta,
   MAX_GLB_CLOUD_BYTES,
+  saveCloudCharacterModel,
 } from '../services/firestoreService';
-import { resolveServerHttpUrl, ServerGlbModelSummary } from '../services/multiplayerClient';
+import {
+  resolveServerHttpUrl,
+  ServerGlbDeletedEntry,
+  ServerGlbModelSummary,
+} from '../services/multiplayerClient';
 import { CharacterId } from './types';
 
 export interface HumanoidBoneMap {
@@ -123,6 +129,54 @@ interface StoredDbRecord {
 
 const DB_NAME = 'arkan_glb_models_v1';
 const STORE_NAME = 'models';
+const EXPLICIT_GLB_DELETED_KEY = 'arkan_glb_explicit_deleted_v1';
+
+function getExplicitGlbDeletedMap(): Partial<Record<CharacterId, number>> {
+  try {
+    const raw = localStorage.getItem(EXPLICIT_GLB_DELETED_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const out: Partial<Record<CharacterId, number>> = {};
+    for (const key of ['asian', 'african', 'western', 'middle_eastern'] as CharacterId[]) {
+      const val = Number(parsed?.[key]);
+      if (Number.isFinite(val) && val > 0) {
+        out[key] = val;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function getExplicitDeletionAt(characterId: CharacterId): number {
+  return getExplicitGlbDeletedMap()[characterId] ?? 0;
+}
+
+function recordExplicitDeletion(characterId: CharacterId, deletedAt: number): void {
+  try {
+    const map = getExplicitGlbDeletedMap();
+    const prev = map[characterId] ?? 0;
+    if (deletedAt > prev) {
+      map[characterId] = deletedAt;
+      localStorage.setItem(EXPLICIT_GLB_DELETED_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage issues
+  }
+}
+
+function clearExplicitDeletion(characterId: CharacterId): void {
+  try {
+    const map = getExplicitGlbDeletedMap();
+    if (characterId in map) {
+      delete map[characterId];
+      localStorage.setItem(EXPLICIT_GLB_DELETED_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // Ignore storage issues
+  }
+}
 
 const loader = new GLTFLoader();
 const draco = new DRACOLoader();
@@ -161,6 +215,7 @@ async function saveBufferToDb(
   buffer: ArrayBuffer,
   version: number,
   cloudSynced: boolean,
+  updatedAt = Date.now(),
 ): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
@@ -169,7 +224,7 @@ async function saveBufferToDb(
       characterId,
       fileName,
       sizeBytes: buffer.byteLength,
-      updatedAt: Date.now(),
+      updatedAt,
       buffer,
       version,
       cloudSynced,
@@ -1023,14 +1078,23 @@ async function uploadGlbToServer(params: {
   });
 }
 
-async function fetchServerGlbList(): Promise<ServerGlbModelSummary[] | null> {
+async function fetchServerGlbList(): Promise<{
+  models: ServerGlbModelSummary[];
+  deletedModels: ServerGlbDeletedEntry[];
+} | null> {
   const endpoint = resolveServerHttpUrl('/api/glb');
   if (!endpoint) return null;
   try {
     const resp = await fetch(endpoint, { cache: 'no-store', signal: AbortSignal.timeout(8000) });
     if (!resp.ok) return null;
-    const data = (await resp.json()) as { models?: ServerGlbModelSummary[] };
-    return Array.isArray(data.models) ? data.models : [];
+    const data = (await resp.json()) as {
+      models?: ServerGlbModelSummary[];
+      deletedModels?: ServerGlbDeletedEntry[];
+    };
+    return {
+      models: Array.isArray(data.models) ? data.models : [],
+      deletedModels: Array.isArray(data.deletedModels) ? data.deletedModels : [],
+    };
   } catch {
     return null;
   }
@@ -1079,7 +1143,8 @@ export async function uploadCharacterGlb(
       bones.hips,
   );
 
-  // Save original .glb directly to local IndexedDB cache first
+  // Save original .glb directly to local IndexedDB cache first and clear any old deletion marker
+  clearExplicitDeletion(characterId);
   const localVersion = Date.now();
   const initialMeta: GlbSlotMeta = {
     characterId,
@@ -1088,35 +1153,55 @@ export async function uploadCharacterGlb(
     hasSkeleton,
     autoRigged: false,
     boneCount,
-    updatedAt: Date.now(),
+    updatedAt: localVersion,
     version: localVersion,
     cloudSynced: false,
   };
   modelCache.set(characterId, { template: parsed.template, meta: initialMeta, buffer });
-  await saveBufferToDb(characterId, file.name, buffer, localVersion, false).catch(() => {});
+  await saveBufferToDb(characterId, file.name, buffer, localVersion, false, localVersion).catch(() => {});
   notifyListeners();
 
-  try {
-    const idToken = await user.getIdToken();
-    const serverMeta = await uploadGlbToServer({
+  // Best-effort durable Firestore backup in parallel/background so server restarts never lose Admin models
+  const backupToFirestore = () => {
+    if (isFirestoreWriteQuotaExceeded()) return Promise.resolve(false);
+    return saveCloudCharacterModel({
       characterId,
       fileName: file.name,
       buffer,
       hasSkeleton,
       boneCount,
-      version: localVersion,
-      idToken,
-      onProgress,
-    });
+      updatedByUid: user.uid,
+      updatedByName: user.displayName || user.email || 'Admin',
+    })
+      .then(() => true)
+      .catch(() => false);
+  };
 
+  try {
+    const idToken = await user.getIdToken();
+    const [serverMeta] = await Promise.all([
+      uploadGlbToServer({
+        characterId,
+        fileName: file.name,
+        buffer,
+        hasSkeleton,
+        boneCount,
+        version: localVersion,
+        idToken,
+        onProgress,
+      }),
+      backupToFirestore(),
+    ]);
+
+    const syncedAt = serverMeta.updatedAt || Date.now();
     const syncedMeta: GlbSlotMeta = {
       ...initialMeta,
       version: serverMeta.version,
       cloudSynced: true,
-      updatedAt: serverMeta.updatedAt || Date.now(),
+      updatedAt: syncedAt,
     };
     modelCache.set(characterId, { template: parsed.template, meta: syncedMeta, buffer });
-    await saveBufferToDb(characterId, file.name, buffer, syncedMeta.version, true).catch(() => {});
+    await saveBufferToDb(characterId, file.name, buffer, syncedMeta.version, true, syncedAt).catch(() => {});
     notifyListeners();
     return syncedMeta;
   } catch (err) {
@@ -1124,6 +1209,14 @@ export async function uploadCharacterGlb(
     const msg = err instanceof Error ? err.message : '';
     if (msg.includes('Admin') || msg.includes('Invalid') || msg.includes('token')) {
       throw err;
+    }
+    const backedUpInCloud = await backupToFirestore();
+    if (backedUpInCloud) {
+      const cloudOnlyMeta: GlbSlotMeta = { ...initialMeta, cloudSynced: true };
+      modelCache.set(characterId, { template: parsed.template, meta: cloudOnlyMeta, buffer });
+      await saveBufferToDb(characterId, file.name, buffer, localVersion, true, localVersion).catch(() => {});
+      notifyListeners();
+      return cloudOnlyMeta;
     }
     return initialMeta;
   }
@@ -1142,28 +1235,48 @@ export async function syncCharacterGlbToServer(
     throw new Error('Sign in with your verified Admin Google account to publish 3D models.');
   }
 
+  clearExplicitDeletion(characterId);
   const idToken = await user.getIdToken();
-  const serverMeta = await uploadGlbToServer({
-    characterId,
-    fileName: entry.meta.fileName,
-    buffer: entry.buffer,
-    hasSkeleton: entry.meta.hasSkeleton,
-    boneCount: entry.meta.boneCount,
-    version: entry.meta.version || Date.now(),
-    idToken,
-    onProgress,
-  });
+  const [serverMeta] = await Promise.all([
+    uploadGlbToServer({
+      characterId,
+      fileName: entry.meta.fileName,
+      buffer: entry.buffer,
+      hasSkeleton: entry.meta.hasSkeleton,
+      boneCount: entry.meta.boneCount,
+      version: entry.meta.version || Date.now(),
+      idToken,
+      onProgress,
+    }),
+    !isFirestoreWriteQuotaExceeded()
+      ? saveCloudCharacterModel({
+          characterId,
+          fileName: entry.meta.fileName,
+          buffer: entry.buffer,
+          hasSkeleton: entry.meta.hasSkeleton,
+          boneCount: entry.meta.boneCount,
+          updatedByUid: user.uid,
+          updatedByName: user.displayName || user.email || 'Admin',
+        }).catch(() => null)
+      : Promise.resolve(null),
+  ]);
 
+  const syncedAt = serverMeta.updatedAt || Date.now();
   const syncedMeta: GlbSlotMeta = {
     ...entry.meta,
     version: serverMeta.version,
     cloudSynced: true,
-    updatedAt: serverMeta.updatedAt || Date.now(),
+    updatedAt: syncedAt,
   };
   modelCache.set(characterId, { ...entry, meta: syncedMeta });
-  await saveBufferToDb(characterId, syncedMeta.fileName, entry.buffer, syncedMeta.version, true).catch(
-    () => {},
-  );
+  await saveBufferToDb(
+    characterId,
+    syncedMeta.fileName,
+    entry.buffer,
+    syncedMeta.version,
+    true,
+    syncedAt,
+  ).catch(() => {});
   notifyListeners();
   return syncedMeta;
 }
@@ -1173,8 +1286,8 @@ export const syncCharacterGlbToCloud = syncCharacterGlbToServer;
 let pendingSyncPromise: Promise<number> | null = null;
 
 /**
- * Auto-populates any locally cached (LOCAL ONLY / unsynced) .GLB models from an Admin browser
- * onto the shared game server so all players receive them immediately with zero Firestore writes.
+ * Auto-populates any locally cached (unsynced or post-restart preserved) .GLB models
+ * from an Admin browser back onto the shared game server so all players receive them.
  */
 export async function syncPendingGlbsToServer(): Promise<number> {
   if (pendingSyncPromise) return pendingSyncPromise;
@@ -1184,11 +1297,22 @@ export async function syncPendingGlbsToServer(): Promise<number> {
   pendingSyncPromise = (async () => {
     let syncedCount = 0;
     try {
-      const serverList = await fetchServerGlbList();
-      if (!serverList) return 0;
-      const serverMap = new Map(serverList.map((m) => [m.characterId, m]));
+      const serverInfo = await fetchServerGlbList();
+      if (!serverInfo) return 0;
+      const serverMap = new Map(serverInfo.models.map((m) => [m.characterId, m]));
+      const deletedMap = new Map(serverInfo.deletedModels.map((d) => [d.characterId, d.deletedAt]));
 
       for (const [charId, entry] of Array.from(modelCache.entries())) {
+        const deletedAt = Math.max(
+          deletedMap.get(charId) ?? 0,
+          getExplicitDeletionAt(charId),
+        );
+        const modelStamp = Math.max(entry.meta.version || 0, entry.meta.updatedAt || 0);
+        if (deletedAt > modelStamp) {
+          // Respect explicit Admin deletion — never re-upload deleted slot
+          continue;
+        }
+
         const serverEntry = serverMap.get(charId);
         const needsUpload =
           !entry.meta.cloudSynced ||
@@ -1196,7 +1320,6 @@ export async function syncPendingGlbsToServer(): Promise<number> {
           entry.meta.version > serverEntry.version;
 
         if (!needsUpload) continue;
-        // Only auto-upload if not already synced elsewhere OR if locally unsynced
         if (entry.meta.cloudSynced && serverEntry) continue;
 
         try {
@@ -1218,6 +1341,7 @@ export async function syncPendingGlbsToServer(): Promise<number> {
 
 export async function removeCharacterGlb(characterId: CharacterId): Promise<void> {
   const user = auth.currentUser;
+  recordExplicitDeletion(characterId, Date.now());
   modelCache.delete(characterId);
   await deleteBufferFromDb(characterId).catch(() => {});
   notifyListeners();
@@ -1235,7 +1359,7 @@ export async function removeCharacterGlb(characterId: CharacterId): Promise<void
     }
   }
 
-  // Best-effort cleanup of legacy Firestore model record if present
+  // Delete durable Firestore backup when Admin explicitly removes the model
   if (user?.emailVerified) {
     await deleteCloudCharacterModel(characterId).catch(() => {});
   }
@@ -1244,21 +1368,64 @@ export async function removeCharacterGlb(characterId: CharacterId): Promise<void
 let activeHydration: Promise<void> | null = null;
 let localDbHydrated = false;
 
-async function applyServerModelsList(serverList: ServerGlbModelSummary[]): Promise<boolean> {
+async function applyServerModelsList(
+  serverList: ServerGlbModelSummary[],
+  deletedList: ServerGlbDeletedEntry[] = [],
+): Promise<boolean> {
   const serverMap = new Map(serverList.map((m) => [m.characterId, m]));
+  const deletedMap = new Map(deletedList.map((d) => [d.characterId, d.deletedAt]));
+  for (const d of deletedList) {
+    recordExplicitDeletion(d.characterId, d.deletedAt);
+  }
+
   let changed = false;
 
-  // Remove previously server-synced models if an Admin deleted them from the server
+  // Check cached models: NEVER delete just because serverList lacks a slot after a restart!
+  // Only delete if Admin explicitly removed that character slot more recently than the cached version.
   for (const [charId, entry] of Array.from(modelCache.entries())) {
-    if (entry.meta.cloudSynced && !serverMap.has(charId)) {
+    const serverModel = serverMap.get(charId);
+    if (serverModel) {
+      if (serverModel.version >= entry.meta.version) {
+        clearExplicitDeletion(charId);
+      }
+      continue;
+    }
+
+    const explicitDeletedAt = Math.max(
+      deletedMap.get(charId) ?? 0,
+      getExplicitDeletionAt(charId),
+    );
+    const modelStamp = Math.max(entry.meta.version || 0, entry.meta.updatedAt || 0);
+    if (explicitDeletedAt > modelStamp) {
       modelCache.delete(charId);
       await deleteBufferFromDb(charId).catch(() => {});
+      changed = true;
+    } else if (entry.meta.cloudSynced) {
+      // Preserve Admin's model locally & mark for automatic re-publish to the restarted server
+      entry.meta.cloudSynced = false;
+      await saveBufferToDb(
+        charId,
+        entry.meta.fileName,
+        entry.buffer,
+        entry.meta.version,
+        false,
+        entry.meta.updatedAt,
+      ).catch(() => {});
       changed = true;
     }
   }
 
   await Promise.all(
     serverList.map(async (sm) => {
+      const explicitDeletedAt = Math.max(
+        deletedMap.get(sm.characterId) ?? 0,
+        getExplicitDeletionAt(sm.characterId),
+      );
+      const serverStamp = Math.max(sm.version || 0, sm.updatedAt || 0);
+      if (explicitDeletedAt > serverStamp) {
+        return;
+      }
+
       const existing = modelCache.get(sm.characterId);
       if (
         existing &&
@@ -1267,15 +1434,20 @@ async function applyServerModelsList(serverList: ServerGlbModelSummary[]): Promi
       ) {
         if (!existing.meta.cloudSynced) {
           existing.meta.cloudSynced = true;
-          await saveBufferToDb(sm.characterId, sm.fileName, existing.buffer, sm.version, true).catch(
-            () => {},
-          );
+          await saveBufferToDb(
+            sm.characterId,
+            sm.fileName,
+            existing.buffer,
+            sm.version,
+            true,
+            sm.updatedAt || Date.now(),
+          ).catch(() => {});
           changed = true;
         }
         return;
       }
 
-      // Preserve a newer unsynced local Admin upload so it can auto-populate to the server
+      // Preserve a newer local Admin upload so it can auto-populate to the server
       if (existing && !existing.meta.cloudSynced && existing.meta.version > sm.version) {
         return;
       }
@@ -1293,6 +1465,7 @@ async function applyServerModelsList(serverList: ServerGlbModelSummary[]): Promi
             bones.hips,
         );
 
+        const syncedAt = sm.updatedAt || Date.now();
         modelCache.set(sm.characterId, {
           template,
           buffer,
@@ -1303,12 +1476,13 @@ async function applyServerModelsList(serverList: ServerGlbModelSummary[]): Promi
             hasSkeleton,
             autoRigged: false,
             boneCount,
-            updatedAt: sm.updatedAt || Date.now(),
+            updatedAt: syncedAt,
             version: sm.version,
             cloudSynced: true,
           },
         });
-        await saveBufferToDb(sm.characterId, sm.fileName, buffer, sm.version, true).catch(
+        clearExplicitDeletion(sm.characterId);
+        await saveBufferToDb(sm.characterId, sm.fileName, buffer, sm.version, true, syncedAt).catch(
           () => {},
         );
         changed = true;
@@ -1321,7 +1495,10 @@ async function applyServerModelsList(serverList: ServerGlbModelSummary[]): Promi
   return changed;
 }
 
-export async function hydrateStoredGlbs(serverModelsHint?: ServerGlbModelSummary[]): Promise<void> {
+export async function hydrateStoredGlbs(
+  serverModelsHint?: ServerGlbModelSummary[],
+  deletedModelsHint?: ServerGlbDeletedEntry[],
+): Promise<void> {
   if (activeHydration && !serverModelsHint) {
     return activeHydration;
   }
@@ -1334,6 +1511,11 @@ export async function hydrateStoredGlbs(serverModelsHint?: ServerGlbModelSummary
       try {
         const records = await loadAllBuffersFromDb();
         for (const rec of records) {
+          const recStamp = Math.max(rec.version ?? 0, rec.updatedAt || 0);
+          if (getExplicitDeletionAt(rec.characterId) > recStamp) {
+            await deleteBufferFromDb(rec.characterId).catch(() => {});
+            continue;
+          }
           try {
             const { template } = await parseGlbBuffer(rec.buffer);
             const { bones, boneCount } = extractHumanoidBones(template);
@@ -1373,21 +1555,33 @@ export async function hydrateStoredGlbs(serverModelsHint?: ServerGlbModelSummary
       }
     }
 
-    // 2. Fetch shared Admin-uploaded .GLB models directly from game server (free, zero Firestore quota)
-    const serverList = serverModelsHint ?? (await fetchServerGlbList());
+    // 2. Fetch shared Admin-uploaded .GLB models directly from game server
+    const serverInfo = serverModelsHint
+      ? { models: serverModelsHint, deletedModels: deletedModelsHint ?? [] }
+      : await fetchServerGlbList();
     let changed = false;
-    if (serverList) {
-      changed = await applyServerModelsList(serverList);
+    if (serverInfo) {
+      changed = await applyServerModelsList(serverInfo.models, serverInfo.deletedModels);
     }
 
-    // 3. Fallback: if a slot is not on the server yet, check legacy Firestore storage (read-only)
-    // and stage with cloudSynced: false so an Admin automatically promotes it to the server
+    // 3. Fallback: if a slot is not on the server yet (e.g. fresh browser after server restart),
+    // recover durable backup from Firestore unless explicitly deleted by Admin.
     if (!isFirestoreReadQuotaExceeded()) {
       try {
-        const serverSlotSet = new Set((serverList ?? []).map((m) => m.characterId));
+        const serverSlotSet = new Set((serverInfo?.models ?? []).map((m) => m.characterId));
+        const deletedMap = new Map(
+          (serverInfo?.deletedModels ?? []).map((d) => [d.characterId, d.deletedAt]),
+        );
         const cloudList = await fetchCloudCharacterModelsMeta();
         for (const cm of cloudList) {
           if (serverSlotSet.has(cm.characterId)) continue;
+          const cloudStamp = Math.max(cm.version || 0, cm.updatedAtMs || 0);
+          const deletedAt = Math.max(
+            deletedMap.get(cm.characterId) ?? 0,
+            getExplicitDeletionAt(cm.characterId),
+          );
+          if (deletedAt > cloudStamp) continue;
+
           const existing = modelCache.get(cm.characterId);
           if (existing && existing.meta.version >= cm.version) continue;
           try {
@@ -1402,6 +1596,7 @@ export async function hydrateStoredGlbs(serverModelsHint?: ServerGlbModelSummary
                 bones.spine ||
                 bones.hips,
             );
+            const stamp = cm.updatedAtMs || cm.version || Date.now();
             modelCache.set(cm.characterId, {
               template,
               buffer,
@@ -1412,12 +1607,12 @@ export async function hydrateStoredGlbs(serverModelsHint?: ServerGlbModelSummary
                 hasSkeleton,
                 autoRigged: false,
                 boneCount,
-                updatedAt: Date.now(),
+                updatedAt: stamp,
                 version: cm.version,
                 cloudSynced: false,
               },
             });
-            await saveBufferToDb(cm.characterId, cm.fileName, buffer, cm.version, false).catch(
+            await saveBufferToDb(cm.characterId, cm.fileName, buffer, cm.version, false, stamp).catch(
               () => {},
             );
             changed = true;

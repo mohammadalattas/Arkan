@@ -67,6 +67,97 @@ export function isSafeHttpsMediaUrl(rawUrl: string): boolean {
   }
 }
 
+export function normalizeFlexibleHttpsUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  let candidate = trimmed;
+  if (/^http:\/\//i.test(candidate)) {
+    candidate = `https://${candidate.slice(7)}`;
+  } else if (
+    !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate) &&
+    /^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(\/|$)/.test(candidate)
+  ) {
+    candidate = `https://${candidate}`;
+  }
+  return normalizeMediaUrl(candidate);
+}
+
+const SIMPLE_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+/**
+ * Accepts a full https:// payment URL, paypal.me/handle, or PayPal account email
+ * and converts it into a safe https:// link that multiple fighter accounts can share.
+ */
+export function normalizePaymentAccountInput(rawInput: string): string {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return '';
+  if (SIMPLE_EMAIL_PATTERN.test(trimmed)) {
+    const email = trimmed.toLowerCase();
+    return `https://www.paypal.com/cgi-bin/webscr?cmd=_xclick&business=${encodeURIComponent(email)}`;
+  }
+  if (/^paypal\.me\//i.test(trimmed) || /^www\.paypal\.me\//i.test(trimmed)) {
+    return normalizeMediaUrl(`https://${trimmed}`);
+  }
+  return normalizeFlexibleHttpsUrl(trimmed);
+}
+
+export function formatPaymentLinkDisplay(
+  rawUrl: string,
+  opts?: { amountUsd?: number; itemName?: string },
+): {
+  href: string;
+  label: string;
+  isPayPalEmail: boolean;
+  paypalEmail?: string;
+} {
+  const normalized = normalizePaymentAccountInput(rawUrl);
+  if (!isSafeHttpsMediaUrl(normalized)) {
+    return { href: '', label: '', isPayPalEmail: false };
+  }
+  try {
+    const parsed = new URL(normalized);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (host === 'www.paypal.com' || host === 'paypal.com') &&
+      parsed.searchParams.get('cmd') === '_xclick' &&
+      parsed.searchParams.get('business')
+    ) {
+      const email = parsed.searchParams.get('business') || '';
+      if (opts?.amountUsd && Number.isFinite(opts.amountUsd) && opts.amountUsd > 0) {
+        parsed.searchParams.set('amount', opts.amountUsd.toFixed(2));
+        parsed.searchParams.set('currency_code', 'USD');
+        parsed.searchParams.set('no_shipping', '1');
+        if (opts.itemName) {
+          parsed.searchParams.set('item_name', opts.itemName.slice(0, 80));
+        }
+      }
+      return {
+        href: parsed.toString(),
+        label: `PayPal: ${email}`,
+        isPayPalEmail: true,
+        paypalEmail: email,
+      };
+    }
+
+    if (host === 'paypal.me' || host === 'www.paypal.me') {
+      const cleanPath = parsed.pathname.replace(/\/+$/, '');
+      const segments = cleanPath.split('/').filter(Boolean);
+      let href = parsed.toString();
+      if (segments.length === 1 && opts?.amountUsd && Number.isFinite(opts.amountUsd) && opts.amountUsd > 0) {
+        href = `https://www.paypal.me/${encodeURIComponent(segments[0])}/${opts.amountUsd.toFixed(2)}USD`;
+      }
+      return {
+        href,
+        label: `paypal.me/${segments.join('/')}`,
+        isPayPalEmail: false,
+      };
+    }
+  } catch {
+    // Fallback to raw URL
+  }
+  return { href: normalized, label: normalized, isPayPalEmail: false };
+}
+
 export function getProxyBaseOrigin(): string | null {
   const configured = String(import.meta.env.VITE_WS_URL || '').trim();
   if (configured) {
@@ -103,3 +194,4 @@ export function getAudioProxyUrl(rawUrl: string): string | null {
   if (!origin) return null;
   return `${origin}/api/audio-proxy?url=${encodeURIComponent(normalized)}`;
 }
+
