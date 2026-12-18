@@ -119,7 +119,6 @@
         "limbsBroken",
         "headshotsLanded",
         "adSlotPriceUsd",
-        "paymentLink",
         "flagImageUrl",
         "flagStatus",
         "entranceSongUrl",
@@ -129,9 +128,6 @@
         "subscriptionDueAt",
         "subscriptionStatus",
         "subscriptionPaymentNote",
-        "accountStatus",
-        "frozenUntil",
-        "accountNote",
         "createdAt",
         "updatedAt"
       ]

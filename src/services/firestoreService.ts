@@ -29,6 +29,7 @@ import {
   isQuotaError,
   markFirestoreQuotaExceededFromError,
   OperationType,
+  withTimeout,
 } from '../firebase';
 import {
   isSafeHttpsMediaUrl,
@@ -185,7 +186,7 @@ const PROFILE_CACHE_PREFIX = 'arkan_profile_cache_v1_';
 const ACTIVE_ADS_CACHE_KEY = 'arkan_active_ads_cache_v1';
 const PRIV_SYNC_PREFIX = 'arkan_priv_synced_v1_';
 
-function getCachedPlayerProfile(uid: string): PlayerProfile | null {
+export function getCachedPlayerProfile(uid: string): PlayerProfile | null {
   try {
     const raw = localStorage.getItem(`${PROFILE_CACHE_PREFIX}${uid}`);
     if (!raw) return null;
@@ -457,7 +458,7 @@ function buildSanitizedPlayerWriteDoc(
     !adminOverrides?.accountStatus &&
     rawAccStatus === 'frozen' &&
     rawFrozenUntil !== null &&
-    rawFrozenUntil.toMillis() <= Date.now();
+    rawFrozenUntil.toMillis() <= Date.now() - 5000;
   const accountStatus: AccountModerationStatus = timedFreezeExpired ? 'active' : rawAccStatus;
   const frozenUntil = accountStatus === 'frozen' ? rawFrozenUntil : null;
   const accountNote = timedFreezeExpired
@@ -513,12 +514,52 @@ function isPermissionError(err: unknown): boolean {
   );
 }
 
+export function formatFriendlyFirestoreError(
+  err: unknown,
+  fallback = 'Could not sync profile with database.',
+): string {
+  if (!err) return fallback;
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  let extractedError = rawMessage;
+  let emailVerified: boolean | null | undefined;
+  try {
+    const parsed = JSON.parse(rawMessage) as {
+      error?: string;
+      authInfo?: { emailVerified?: boolean | null };
+    };
+    if (parsed && typeof parsed.error === 'string') {
+      extractedError = parsed.error;
+      emailVerified = parsed.authInfo?.emailVerified;
+    }
+  } catch {
+    // Plain error string
+  }
+
+  const lower = extractedError.toLowerCase();
+  if (isQuotaError(extractedError)) {
+    return 'Database daily free-tier limit reached (resets midnight Pacific). Using cached profile for now.';
+  }
+  if (emailVerified === false) {
+    return 'Your Google account email is not marked as verified. Verify it in Google Account settings or sign in with a verified Google account.';
+  }
+  if (lower.includes('timed out') || lower.includes('timeout') || lower.includes('deadline')) {
+    return 'The database took too long to respond. Check your connection and tap Retry Cloud Load.';
+  }
+  if (lower.includes('offline') || lower.includes('unavailable') || lower.includes('network')) {
+    return 'Could not reach the database right now (network/offline). Tap Retry Cloud Load in a moment.';
+  }
+  if (lower.includes('permission') || lower.includes('insufficient')) {
+    return `Database permission check failed (${extractedError}). Tap Retry Cloud Load, or ask an Admin to check your account status.`;
+  }
+  return extractedError || fallback;
+}
+
 export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
   const publicRef = doc(db, 'players', user.uid);
   const privateRef = doc(db, 'playersPrivate', user.uid);
 
   if (!user.emailVerified) {
-    await user.reload().catch(() => {});
+    await withTimeout(user.reload(), 5000, 'Account reload').catch(() => {});
   }
   const verified = Boolean(
     auth.currentUser?.uid === user.uid ? auth.currentUser.emailVerified : user.emailVerified,
@@ -538,8 +579,8 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
     }
     if (lastPrivSignature === privSignature) return;
 
-    const privSnap = await getDocFromServer(privateRef)
-      .catch(() => getDoc(privateRef))
+    const privSnap = await withTimeout(getDocFromServer(privateRef), 7000, 'Private profile read')
+      .catch(() => withTimeout(getDoc(privateRef), 5000, 'Private profile cache read'))
       .catch((err) => {
         if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
         return null;
@@ -557,13 +598,17 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       !existingCreatedAt;
 
     if (needsPrivWrite && !isFirestoreWriteQuotaExceeded()) {
-      await setDoc(privateRef, {
-        uid: user.uid,
-        email: currentEmail,
-        photoURL: currentPhotoUrl,
-        createdAt: existingCreatedAt ?? serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
+      await withTimeout(
+        setDoc(privateRef, {
+          uid: user.uid,
+          email: currentEmail,
+          photoURL: currentPhotoUrl,
+          createdAt: existingCreatedAt ?? serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+        9000,
+        'Private profile write',
+      )
         .then(() => {
           clearFirestoreWriteQuotaExceeded();
           try {
@@ -585,49 +630,38 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
   };
 
   try {
-    const snap = await getDocFromServer(publicRef).catch(async (readErr) => {
-      if (isQuotaError(readErr)) throw readErr;
-      return await getDoc(publicRef);
-    });
+    const snap = await withTimeout(getDocFromServer(publicRef), 8000, 'Profile load').catch(
+      async (readErr) => {
+        if (isQuotaError(readErr)) throw readErr;
+        if (isPermissionError(readErr)) {
+          await withTimeout(user.reload(), 5000, 'Account reload').catch(() => {});
+          await withTimeout(user.getIdToken(true), 6000, 'Token refresh').catch(() => {});
+          const retryRead = await withTimeout(
+            getDocFromServer(publicRef),
+            8000,
+            'Profile reload',
+          ).catch(() => null);
+          if (retryRead) return retryRead;
+        }
+        return await withTimeout(getDoc(publicRef), 6000, 'Profile cache load');
+      },
+    );
     clearFirestoreReadQuotaExceeded();
 
     if (snap.exists()) {
       const rawData = snap.data() as Record<string, unknown>;
       const profile = normalizeProfile({ ...(rawData as Partial<PlayerProfile>), uid: user.uid });
 
-      // Auto-clear expired timed admin freeze locally & in Firestore
+      // Auto-clear expired timed admin freeze locally & in Firestore (5s clock-skew buffer)
       const freezeUntilMs = timestampToMillis(profile.frozenUntil);
       const freezeExpired =
-        profile.accountStatus === 'frozen' && freezeUntilMs !== null && freezeUntilMs <= Date.now();
+        profile.accountStatus === 'frozen' &&
+        freezeUntilMs !== null &&
+        freezeUntilMs <= Date.now() - 5000;
       if (freezeExpired) {
         profile.accountStatus = 'active';
         profile.frozenUntil = null;
         profile.accountNote = '';
-      }
-
-      // Single-write schema migration / zero-due / expired-freeze self-heal (never if blocked or actively frozen)
-      if (!isCleanPlayerFirestoreDoc(rawData, user.uid) && verified && !isPlayerAccountFrozen(profile)) {
-        const sanitized = buildSanitizedPlayerWriteDoc(rawData, user.uid);
-        try {
-          await setDoc(publicRef, sanitized);
-          clearFirestoreWriteQuotaExceeded();
-        } catch (migrateErr) {
-          if (isPermissionError(migrateErr)) {
-            await user.getIdToken(true).catch(() => {});
-            await setDoc(publicRef, sanitized)
-              .then(() => clearFirestoreWriteQuotaExceeded())
-              .catch(() => {});
-          } else if (isQuotaError(migrateErr)) {
-            markFirestoreQuotaExceededFromError(migrateErr);
-          }
-        }
-      } else if (freezeExpired && verified && !isFirestoreWriteQuotaExceeded()) {
-        await updateDoc(publicRef, {
-          accountStatus: 'active',
-          frozenUntil: null,
-          accountNote: '',
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
       }
 
       // Only write back on profile load when freezing an overdue unpaid subscription (> $0)
@@ -637,23 +671,70 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
         profile.subscriptionDueUsd > 0 &&
         dueMs !== null &&
         dueMs < Date.now();
-
       if (shouldFreezeUnpaid) {
         profile.subscriptionStatus = 'frozen';
-        if (!isFirestoreWriteQuotaExceeded() && verified) {
-          await updateDoc(publicRef, {
-            subscriptionStatus: 'frozen',
-            updatedAt: serverTimestamp(),
-          })
+      }
+
+      // Save cache and return profile immediately so sign-in NEVER stalls on background writes
+      saveCachedPlayerProfile(profile);
+
+      // Run schema migration, freeze updates, and private PII sync asynchronously in background
+      void (async () => {
+        if (
+          !isCleanPlayerFirestoreDoc(rawData, user.uid) &&
+          verified &&
+          !isPlayerAccountFrozen(profile) &&
+          !isFirestoreWriteQuotaExceeded()
+        ) {
+          const sanitized = buildSanitizedPlayerWriteDoc(rawData, user.uid);
+          try {
+            await withTimeout(setDoc(publicRef, sanitized), 9000, 'Profile migration');
+            clearFirestoreWriteQuotaExceeded();
+          } catch (migrateErr) {
+            if (isPermissionError(migrateErr)) {
+              await withTimeout(user.getIdToken(true), 6000, 'Token refresh').catch(() => {});
+              await withTimeout(setDoc(publicRef, sanitized), 9000, 'Profile migration retry')
+                .then(() => clearFirestoreWriteQuotaExceeded())
+                .catch((err) => {
+                  console.warn('Background profile migration skipped:', err);
+                });
+            } else if (isQuotaError(migrateErr)) {
+              markFirestoreQuotaExceededFromError(migrateErr);
+            } else {
+              console.warn('Background profile migration skipped:', migrateErr);
+            }
+          }
+        } else if (freezeExpired && verified && !isFirestoreWriteQuotaExceeded()) {
+          await withTimeout(
+            updateDoc(publicRef, {
+              accountStatus: 'active',
+              frozenUntil: null,
+              accountNote: '',
+              updatedAt: serverTimestamp(),
+            }),
+            9000,
+            'Freeze expiry update',
+          ).catch(() => {});
+        }
+
+        if (shouldFreezeUnpaid && verified && !isFirestoreWriteQuotaExceeded()) {
+          await withTimeout(
+            updateDoc(publicRef, {
+              subscriptionStatus: 'frozen',
+              updatedAt: serverTimestamp(),
+            }),
+            9000,
+            'Unpaid freeze update',
+          )
             .then(() => clearFirestoreWriteQuotaExceeded())
             .catch((err) => {
               if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
             });
         }
-      }
 
-      await syncPrivateDoc();
-      saveCachedPlayerProfile(profile);
+        await syncPrivateDoc().catch(() => {});
+      })();
+
       return profile;
     }
 
@@ -694,24 +775,28 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
     };
 
     try {
-      await setDoc(publicRef, newProfile);
+      await withTimeout(setDoc(publicRef, newProfile), 10000, 'Profile creation');
     } catch (createErr) {
       if (isPermissionError(createErr)) {
         // Brief pause + token refresh handles auth/Firestore token propagation lag right after login
-        await new Promise((r) => setTimeout(r, 250));
-        await user.reload().catch(() => {});
-        await user.getIdToken(true).catch(() => {});
-        const retrySnap = await getDocFromServer(publicRef).catch(() => null);
+        await new Promise((r) => setTimeout(r, 400));
+        await withTimeout(user.reload(), 5000, 'Account reload').catch(() => {});
+        await withTimeout(user.getIdToken(true), 6000, 'Token refresh').catch(() => {});
+        const retrySnap = await withTimeout(
+          getDocFromServer(publicRef),
+          7000,
+          'Profile retry read',
+        ).catch(() => null);
         if (retrySnap?.exists()) {
           const existing = normalizeProfile({
             ...(retrySnap.data() as Partial<PlayerProfile>),
             uid: user.uid,
           });
-          await syncPrivateDoc();
           saveCachedPlayerProfile(existing);
+          void syncPrivateDoc().catch(() => {});
           return existing;
         }
-        await setDoc(publicRef, newProfile);
+        await withTimeout(setDoc(publicRef, newProfile), 10000, 'Profile creation retry');
       } else {
         throw createErr;
       }
@@ -719,13 +804,17 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
 
     clearFirestoreWriteQuotaExceeded();
     const privSignature = `${currentEmail}|${currentPhotoUrl}`;
-    await setDoc(privateRef, {
-      uid: user.uid,
-      email: currentEmail,
-      photoURL: currentPhotoUrl,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    })
+    void withTimeout(
+      setDoc(privateRef, {
+        uid: user.uid,
+        email: currentEmail,
+        photoURL: currentPhotoUrl,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+      9000,
+      'Private profile write',
+    )
       .then(() => {
         try {
           localStorage.setItem(`${PRIV_SYNC_PREFIX}${user.uid}`, privSignature);
@@ -749,6 +838,21 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
   }
 }
 
+export async function ensurePlayerProfileSafe(user: User): Promise<{
+  profile: PlayerProfile;
+  syncError: string | null;
+}> {
+  try {
+    const profile = await ensurePlayerProfile(user);
+    return { profile, syncError: null };
+  } catch (err) {
+    return {
+      profile: buildFallbackProfileFromUser(user),
+      syncError: formatFriendlyFirestoreError(err, 'Could not load cloud profile. You can retry sync below.'),
+    };
+  }
+}
+
 export async function updatePlayerProfile(
   uid: string,
   updates: {
@@ -769,10 +873,10 @@ export async function updatePlayerProfile(
     throw new Error('Signed-in account mismatch. Please refresh and sign in again.');
   }
   if (!currentUser.emailVerified) {
-    await currentUser.reload().catch(() => {});
+    await withTimeout(currentUser.reload(), 5000, 'Account reload').catch(() => {});
     currentUser = auth.currentUser;
     if (currentUser?.emailVerified) {
-      await currentUser.getIdToken(true).catch(() => {});
+      await withTimeout(currentUser.getIdToken(true), 6000, 'Token refresh').catch(() => {});
     }
   }
   if (!currentUser || !currentUser.emailVerified) {
@@ -813,16 +917,16 @@ export async function updatePlayerProfile(
 
   const fetchAuthoritativePlayerSnap = async () => {
     try {
-      return await getDocFromServer(ref);
+      return await withTimeout(getDocFromServer(ref), 8000, 'Profile load');
     } catch (readErr) {
       if (isPermissionError(readErr)) {
-        await currentUser!.getIdToken(true).catch(() => {});
-        return await getDocFromServer(ref);
+        await withTimeout(currentUser!.getIdToken(true), 6000, 'Token refresh').catch(() => {});
+        return await withTimeout(getDocFromServer(ref), 8000, 'Profile reload');
       }
       if (isQuotaError(readErr)) {
         throw readErr;
       }
-      return await getDoc(ref);
+      return await withTimeout(getDoc(ref), 6000, 'Profile cache load');
     }
   };
 
@@ -834,7 +938,6 @@ export async function updatePlayerProfile(
     } catch (err) {
       if (isQuotaError(err)) {
         markFirestoreQuotaExceededFromError(err);
-        return buildLocalUpdated();
       }
       throw err;
     }
@@ -868,7 +971,7 @@ export async function updatePlayerProfile(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
-      await setDoc(ref, createdProfile);
+      await withTimeout(setDoc(ref, createdProfile), 10000, 'Profile save');
       clearFirestoreWriteQuotaExceeded();
       const normalized = normalizeProfile({
         ...createdProfile,
@@ -904,7 +1007,7 @@ export async function updatePlayerProfile(
     const writeWithServerMigration = async (fallbackRaw?: Record<string, unknown>) => {
       let latestRaw = fallbackRaw;
       try {
-        const freshSnap = await getDocFromServer(ref);
+        const freshSnap = await withTimeout(getDocFromServer(ref), 8000, 'Profile refresh');
         if (!freshSnap.exists()) {
           await createNewProfileDoc();
           return;
@@ -912,8 +1015,12 @@ export async function updatePlayerProfile(
         latestRaw = freshSnap.data() as Record<string, unknown>;
       } catch (readErr) {
         if (isPermissionError(readErr)) {
-          await currentUser!.getIdToken(true).catch(() => {});
-          const retriedSnap = await getDocFromServer(ref).catch(() => null);
+          await withTimeout(currentUser!.getIdToken(true), 6000, 'Token refresh').catch(() => {});
+          const retriedSnap = await withTimeout(
+            getDocFromServer(ref),
+            8000,
+            'Profile refresh retry',
+          ).catch(() => null);
           if (retriedSnap) {
             if (!retriedSnap.exists()) {
               await createNewProfileDoc();
@@ -928,7 +1035,7 @@ export async function updatePlayerProfile(
         return;
       }
       const migratedDoc = buildSanitizedPlayerWriteDoc(latestRaw, uid, profileOverrides);
-      await setDoc(ref, migratedDoc);
+      await withTimeout(setDoc(ref, migratedDoc), 10000, 'Profile save');
     };
 
     if (!existingSnap.exists()) {
@@ -936,8 +1043,12 @@ export async function updatePlayerProfile(
         return await createNewProfileDoc();
       } catch (createErr) {
         if (isPermissionError(createErr)) {
-          await currentUser.getIdToken(true).catch(() => {});
-          const serverRetrySnap = await getDocFromServer(ref).catch(() => null);
+          await withTimeout(currentUser.getIdToken(true), 6000, 'Token refresh').catch(() => {});
+          const serverRetrySnap = await withTimeout(
+            getDocFromServer(ref),
+            8000,
+            'Profile retry read',
+          ).catch(() => null);
           if (serverRetrySnap?.exists()) {
             const serverRaw = serverRetrySnap.data() as Record<string, unknown>;
             const serverCur = normalizeProfile({ ...(serverRaw as Partial<PlayerProfile>), uid });
@@ -960,26 +1071,24 @@ export async function updatePlayerProfile(
       throw new Error(formatFrozenErrorMessage(curProfile));
     }
 
-    if (!isCleanPlayerFirestoreDoc(raw, uid)) {
-      try {
-        await writeWithServerMigration(raw);
-      } catch (migrateErr) {
-        if (isPermissionError(migrateErr)) {
-          await currentUser.getIdToken(true).catch(() => {});
-          await writeWithServerMigration(raw);
-        } else {
-          throw migrateErr;
-        }
-      }
+    const hasExpiredFreeze =
+      curProfile.accountStatus === 'frozen' && !isPlayerAdminFrozen(curProfile);
+
+    if (hasExpiredFreeze) {
+      await writeWithServerMigration(raw);
     } else {
       try {
-        await updateDoc(ref, {
-          ...profileOverrides,
-          updatedAt: serverTimestamp(),
-        });
+        await withTimeout(
+          updateDoc(ref, {
+            ...profileOverrides,
+            updatedAt: serverTimestamp(),
+          }),
+          10000,
+          'Profile save',
+        );
       } catch (updateErr) {
         if (isPermissionError(updateErr)) {
-          await currentUser.getIdToken(true).catch(() => {});
+          await withTimeout(currentUser.getIdToken(true), 6000, 'Token refresh').catch(() => {});
           await writeWithServerMigration(raw);
         } else {
           throw updateErr;
@@ -992,7 +1101,6 @@ export async function updatePlayerProfile(
   } catch (err) {
     if (isQuotaError(err)) {
       markFirestoreQuotaExceededFromError(err);
-      return buildLocalUpdated();
     }
     handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
   }
@@ -1104,7 +1212,7 @@ export async function fetchChampionRankings(): Promise<PlayerProfile[]> {
   }
   try {
     const q = query(collection(db, 'players'), orderBy('points', 'desc'), limit(50));
-    const snap = await getDocs(q);
+    const snap = await withTimeout(getDocs(q), 10000, 'Rankings load');
     clearFirestoreReadQuotaExceeded();
     return snap.docs.map((d) => normalizeProfile(d.data() as PlayerProfile));
   } catch (err) {
@@ -1123,13 +1231,17 @@ export async function fetchActiveAds(): Promise<SponsoredAd[]> {
     return getCachedActiveAds();
   }
   try {
-    const [adsSnap, feeFrozenSnap, moderatedSnap] = await Promise.all([
-      getDocs(query(collection(db, 'sponsoredAds'), where('status', '==', 'active'), limit(35))),
-      getDocs(query(collection(db, 'players'), where('subscriptionStatus', '==', 'frozen'), limit(50))),
-      getDocs(
-        query(collection(db, 'players'), where('accountStatus', 'in', ['frozen', 'blocked']), limit(50)),
-      ),
-    ]);
+    const [adsSnap, feeFrozenSnap, moderatedSnap] = await withTimeout(
+      Promise.all([
+        getDocs(query(collection(db, 'sponsoredAds'), where('status', '==', 'active'), limit(35))),
+        getDocs(query(collection(db, 'players'), where('subscriptionStatus', '==', 'frozen'), limit(50))),
+        getDocs(
+          query(collection(db, 'players'), where('accountStatus', 'in', ['frozen', 'blocked']), limit(50)),
+        ),
+      ]),
+      10000,
+      'Active ads load',
+    );
     clearFirestoreReadQuotaExceeded();
 
     const frozenUids = new Set<string>();
@@ -1400,7 +1512,9 @@ async function adminWritePlayerProfileOverrides(
   fallbackDisplayName?: string,
 ): Promise<void> {
   const ref = doc(db, 'players', uid);
-  const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
+  const snap = await withTimeout(getDocFromServer(ref), 8000, 'Player load').catch(() =>
+    withTimeout(getDoc(ref), 6000, 'Player cache load'),
+  );
   const raw: Record<string, unknown> = snap.exists()
     ? (snap.data() as Record<string, unknown>)
     : {
@@ -1408,7 +1522,7 @@ async function adminWritePlayerProfileOverrides(
         displayName: fallbackDisplayName || 'Arkan Fighter',
       };
   const payload = buildSanitizedPlayerWriteDoc(raw, uid, undefined, adminOverrides);
-  await setDoc(ref, payload);
+  await withTimeout(setDoc(ref, payload), 10000, 'Admin account update');
   clearFirestoreWriteQuotaExceeded();
 }
 
@@ -1524,10 +1638,14 @@ export async function fetchAdminAllUsers(): Promise<AdminUserAccount[]> {
     return [];
   }
   try {
-    const [playersSnap, privateSnap] = await Promise.all([
-      getDocs(query(collection(db, 'players'), limit(100))),
-      getDocs(query(collection(db, 'playersPrivate'), limit(100))).catch(() => null),
-    ]);
+    const [playersSnap, privateSnap] = await withTimeout(
+      Promise.all([
+        getDocs(query(collection(db, 'players'), limit(100))),
+        getDocs(query(collection(db, 'playersPrivate'), limit(100))).catch(() => null),
+      ]),
+      10000,
+      'Admin users load',
+    );
     clearFirestoreReadQuotaExceeded();
 
     const privateMap = new Map<string, { email: string; photoURL: string }>();
@@ -1599,7 +1717,7 @@ export async function fetchBillingAccounts(): Promise<PlayerProfile[]> {
   }
   try {
     const q = query(collection(db, 'players'), limit(100));
-    const snap = await getDocs(q);
+    const snap = await withTimeout(getDocs(q), 10000, 'Billing accounts load');
     clearFirestoreReadQuotaExceeded();
     return snap.docs
       .map((d) => normalizeProfile(d.data() as PlayerProfile))
@@ -1920,7 +2038,11 @@ export async function checkUserIsAdmin(user: User | null): Promise<boolean> {
   if (isFirestoreReadQuotaExceeded()) return false;
 
   try {
-    const emailSnap = await getDoc(doc(db, 'adminEmails', normalized));
+    const emailSnap = await withTimeout(
+      getDoc(doc(db, 'adminEmails', normalized)),
+      6000,
+      'Admin email check',
+    );
     clearFirestoreReadQuotaExceeded();
     if (emailSnap.exists()) return true;
   } catch (err) {
@@ -1931,7 +2053,7 @@ export async function checkUserIsAdmin(user: User | null): Promise<boolean> {
   }
 
   try {
-    const uidSnap = await getDoc(doc(db, 'admins', user.uid));
+    const uidSnap = await withTimeout(getDoc(doc(db, 'admins', user.uid)), 6000, 'Admin UID check');
     clearFirestoreReadQuotaExceeded();
     return uidSnap.exists();
   } catch (err) {

@@ -61,8 +61,9 @@ import {
 } from './game/types';
 import {
   checkUserIsAdmin,
-  ensurePlayerProfile,
+  ensurePlayerProfileSafe,
   fetchActiveAds,
+  getCachedPlayerProfile,
   recordPlayerMatchStats,
   saveRecordedMatch,
 } from './services/firestoreService';
@@ -115,6 +116,8 @@ function ArkanAppInner() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileSyncError, setProfileSyncError] = useState<string | null>(null);
   const profileRef = useRef<PlayerProfile | null>(null);
   profileRef.current = profile;
 
@@ -211,17 +214,28 @@ function ArkanAppInner() {
     }
   }, []);
 
-  const refreshCurrentProfile = useCallback(async () => {
+  const refreshCurrentProfile = useCallback(async (showFeedback = false) => {
     const user = auth.currentUser;
     if (!user) return;
+    setProfileLoading(true);
     try {
-      const updated = await ensurePlayerProfile(user);
+      const { profile: updated, syncError } = await ensurePlayerProfileSafe(user);
       if (auth.currentUser?.uid !== user.uid) return;
       setProfile(updated);
-    } catch {
-      // Non-blocking
+      setProfileSyncError(syncError);
+      if (showFeedback) {
+        if (syncError) {
+          notify(syncError);
+        } else {
+          notify(`Synced fighter profile: ${updated.displayName}`);
+        }
+      }
+    } finally {
+      if (auth.currentUser?.uid === user.uid) {
+        setProfileLoading(false);
+      }
     }
-  }, []);
+  }, [notify]);
 
   // Hydrate shared server + IndexedDB .glb models & auto-publish any local uploads if Admin
   useEffect(() => {
@@ -268,8 +282,8 @@ function ArkanAppInner() {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       if (user) {
-        // Clear any previous user's profile immediately while loading the newly signed-in user
-        setProfile((prev) => (prev?.uid === user.uid ? prev : null));
+        // Immediately restore this user's cached profile (if any) while syncing from Firestore
+        setProfile((prev) => (prev?.uid === user.uid ? prev : getCachedPlayerProfile(user.uid)));
 
         // Immediate check for root owner, then verify dynamic /adminEmails registry
         const rootAdmin = isAdminUser(user);
@@ -290,25 +304,28 @@ function ArkanAppInner() {
             }
           })
           .catch(() => {});
+        setProfileLoading(true);
+        setProfileSyncError(null);
         try {
-          const p = await ensurePlayerProfile(user);
+          const { profile: p, syncError } = await ensurePlayerProfileSafe(user);
           if (auth.currentUser?.uid !== user.uid) return;
           setProfile(p);
-          if (isFirestoreQuotaExceeded()) {
+          setProfileSyncError(syncError);
+          if (syncError) {
+            notify(syncError);
+          } else if (isFirestoreQuotaExceeded()) {
             notify('Signed in with Google — PvP & arena ready (local cache active during Firebase free-tier limit).');
           }
-        } catch (err) {
-          if (auth.currentUser?.uid !== user.uid) return;
-          setProfile(null);
-          notify(
-            err instanceof Error
-              ? err.message
-              : 'Signed in with Google, but could not load fighter profile.',
-          );
+        } finally {
+          if (auth.currentUser?.uid === user.uid) {
+            setProfileLoading(false);
+          }
         }
       } else {
         setIsAdmin(false);
         setProfile(null);
+        setProfileLoading(false);
+        setProfileSyncError(null);
       }
     });
     return () => unsub();
@@ -781,6 +798,8 @@ function ArkanAppInner() {
           signedInEmail={firebaseUser?.email ?? null}
           isAdmin={isAdmin}
           profile={profile}
+          profileLoading={profileLoading}
+          profileSyncError={profileSyncError}
           liveRoomCount={rooms.length}
           activeAdsCount={activeAds.length}
           glbCount={glbCount}
@@ -810,10 +829,7 @@ function ArkanAppInner() {
           onOpenProfile={() => setShowProfile(true)}
           onOpenAdmin={() => setShowAdmin(true)}
           onRetryProfile={async () => {
-            await refreshCurrentProfile();
-            if (profileRef.current) {
-              notify(`Loaded profile: ${profileRef.current.displayName}`);
-            }
+            await refreshCurrentProfile(true);
           }}
           onSignIn={handleGoogleSignIn}
           onSignOut={handleSignOut}
@@ -1017,11 +1033,48 @@ function ArkanAppInner() {
       )}
 
       {/* Player Profile: Country, Ad Price, Custom Flag & Entrance Audio */}
-      {showProfile && profile && (
+      {showProfile && (profile || firebaseUser) && (
         <ProfileModal
-          key={profile.uid}
-          profile={profile}
-          onProfileUpdated={(updated) => setProfile(updated)}
+          key={`${firebaseUser?.uid || profile?.uid || 'guest'}_${profile ? 'loaded' : 'pending'}_${profileSyncError ? 'err' : 'ok'}`}
+          profile={
+            profile ?? {
+              uid: firebaseUser!.uid,
+              displayName:
+                (firebaseUser!.displayName || firebaseUser!.email?.split('@')[0] || 'Arkan Fighter')
+                  .trim()
+                  .slice(0, 40) || 'Arkan Fighter',
+              countryCode: 'US',
+              countryName: 'United States',
+              points: 0,
+              wins: 0,
+              losses: 0,
+              kos: 0,
+              limbsBroken: 0,
+              headshotsLanded: 0,
+              adSlotPriceUsd: 50,
+              paymentLink: '',
+              flagImageUrl: '',
+              flagStatus: 'active',
+              entranceSongUrl: '',
+              entranceSongTitle: 'Arkan Arena Walkout',
+              songStatus: 'active',
+              subscriptionDueUsd: 0,
+              subscriptionDueAt: null,
+              subscriptionStatus: 'clear',
+              subscriptionPaymentNote: '',
+              accountStatus: 'active',
+              frozenUntil: null,
+              accountNote: '',
+            }
+          }
+          signedInEmail={firebaseUser?.email ?? null}
+          emailVerified={firebaseUser?.emailVerified}
+          syncError={profileSyncError}
+          onRetryLoad={() => refreshCurrentProfile(true)}
+          onProfileUpdated={(updated) => {
+            setProfile(updated);
+            setProfileSyncError(null);
+          }}
           onNotify={notify}
           onClose={() => setShowProfile(false)}
         />

@@ -51,6 +51,8 @@ interface TitleScreenProps {
   signedInEmail?: string | null;
   isAdmin: boolean;
   profile: PlayerProfile | null;
+  profileLoading?: boolean;
+  profileSyncError?: string | null;
   liveRoomCount: number;
   activeAdsCount: number;
   glbCount: number;
@@ -90,6 +92,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   signedInEmail,
   isAdmin,
   profile,
+  profileLoading,
+  profileSyncError,
   liveRoomCount,
   activeAdsCount,
   glbCount,
@@ -209,12 +213,18 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             ) : isSignedIn ? (
               <button
                 type="button"
-                onClick={onRetryProfile || onOpenProfile}
-                aria-label="Retry loading account"
+                onClick={onOpenProfile}
+                aria-label="Open fighter profile"
                 className="min-h-[40px] px-2.5 rounded-xl bg-[#151A24]/95 border border-amber-400/50 text-[11px] font-semibold text-amber-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 <span className="max-w-[78px] truncate">{signedInLabel}</span>
-                <User className="w-3.5 h-3.5 text-amber-400" />
+                {profileSyncError ? (
+                  <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                ) : (
+                  <User
+                    className={`w-3.5 h-3.5 text-amber-400 ${profileLoading ? 'animate-pulse' : ''}`}
+                  />
+                )}
               </button>
             ) : (
               <button
@@ -631,7 +641,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                   </button>
                 )}
 
-                {isSignedIn && profile && (
+                {isSignedIn && (
                   <button
                     type="button"
                     onClick={() => {
@@ -649,7 +659,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                           Fighter Profile &amp; Entrance
                         </div>
                         <div className="text-xs text-slate-400">
-                          {userCountry?.flag} {profile.displayName} · Flag, song &amp; ad price
+                          {profile
+                            ? `${userCountry?.flag} ${profile.displayName} · Flag, song & ad price`
+                            : profileSyncError
+                              ? `${signedInLabel} · Tap to retry cloud sync`
+                              : `${signedInLabel} · Opening fighter profile`}
                         </div>
                       </div>
                     </div>
@@ -897,13 +911,22 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
             <div className="flex items-center gap-1">
               <button
                 type="button"
-                onClick={onRetryProfile}
-                title={signedInEmail ? `Signed in as ${signedInEmail} — click to reload profile` : 'Reload fighter profile'}
+                onClick={onOpenProfile}
+                title={
+                  profileSyncError
+                    ? `Profile sync issue — click to open profile & retry (${signedInEmail || 'Account'})`
+                    : `Open fighter profile (${signedInEmail || 'Account'})`
+                }
                 className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#141820]/95 hover:bg-[#1E2430] border border-amber-400/45 text-xs font-semibold text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
               >
                 <span className="max-w-[120px] truncate">{signedInLabel}</span>
-                <User className="w-3.5 h-3.5 text-amber-400" />
-                <span className="text-[10px] text-amber-300/90">(Reload)</span>
+                {profileSyncError ? (
+                  <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                ) : (
+                  <User
+                    className={`w-3.5 h-3.5 text-amber-400 ${profileLoading ? 'animate-pulse' : ''}`}
+                  />
+                )}
               </button>
               <button
                 type="button"

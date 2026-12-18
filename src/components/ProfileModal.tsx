@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   Link2,
   ExternalLink,
+  RefreshCw,
 } from 'lucide-react';
 import {
   COUNTRIES,
@@ -28,11 +29,19 @@ import {
   normalizeFlexibleHttpsUrl,
   normalizePaymentAccountInput,
 } from '../game/mediaUrl';
-import { isSafeHttpsUrl, updatePlayerProfile } from '../services/firestoreService';
+import {
+  formatFriendlyFirestoreError,
+  isSafeHttpsUrl,
+  updatePlayerProfile,
+} from '../services/firestoreService';
 import { SafeMediaImage } from './SafeMediaImage';
 
 interface ProfileModalProps {
   profile: PlayerProfile;
+  signedInEmail?: string | null;
+  emailVerified?: boolean;
+  syncError?: string | null;
+  onRetryLoad?: () => Promise<void>;
   onProfileUpdated: (profile: PlayerProfile) => void;
   onNotify: (msg: string) => void;
   onClose: () => void;
@@ -40,6 +49,10 @@ interface ProfileModalProps {
 
 export const ProfileModal: React.FC<ProfileModalProps> = ({
   profile,
+  signedInEmail,
+  emailVerified,
+  syncError,
+  onRetryLoad,
   onProfileUpdated,
   onNotify,
   onClose,
@@ -54,6 +67,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
     profile.entranceSongTitle || 'Arkan Arena Walkout',
   );
   const [saving, setSaving] = useState(false);
+  const [retryingLoad, setRetryingLoad] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewStatusNote, setPreviewStatusNote] = useState<string | null>(null);
@@ -61,6 +75,17 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const adminFrozen = isPlayerAdminFrozen(profile);
   const accountFrozen = isPlayerAccountFrozen(profile);
   const freezeRemaining = adminFrozen ? getPlayerFreezeRemainingLabel(profile) : null;
+
+  const handleRetryCloudLoad = async () => {
+    if (!onRetryLoad) return;
+    setError(null);
+    setRetryingLoad(true);
+    try {
+      await onRetryLoad();
+    } finally {
+      setRetryingLoad(false);
+    }
+  };
 
   const normalizedFlagPreview = normalizeFlexibleHttpsUrl(flagImageUrl);
   const normalizedSongPreview = normalizeFlexibleHttpsUrl(entranceSongUrl);
@@ -179,7 +204,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             friendly = `Could not save profile changes (${rawMsg}). Please refresh or sign out and sign back in.`;
           }
         } else {
-          friendly = rawMsg;
+          friendly = formatFriendlyFirestoreError(err, 'Could not save profile changes. Please try again.');
         }
       }
       setError(friendly);
@@ -222,6 +247,59 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
 
         {/* Form */}
         <form onSubmit={handleSave} className="flex-1 space-y-4 overflow-y-auto p-5">
+          {signedInEmail && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0E1117] px-3 py-2 text-[11px] text-slate-300">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="truncate font-semibold text-white">{signedInEmail}</span>
+                <span className="rounded bg-white/8 px-1.5 py-0.5 font-mono-nums text-[10px] text-slate-400">
+                  ID: {profile.uid.slice(0, 10)}…
+                </span>
+                {emailVerified === false ? (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-300">
+                    Email not verified
+                  </span>
+                ) : emailVerified === true ? (
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    Verified
+                  </span>
+                ) : null}
+              </div>
+              {onRetryLoad && (
+                <button
+                  type="button"
+                  disabled={retryingLoad}
+                  onClick={handleRetryCloudLoad}
+                  className="inline-flex items-center gap-1 rounded bg-[#1A202C] px-2 py-1 text-[10px] font-semibold text-amber-300 hover:bg-[#252D3D] disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`h-3 w-3 ${retryingLoad ? 'animate-spin' : ''}`} />
+                  {retryingLoad ? 'Syncing…' : 'Refresh'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {syncError && (
+            <div className="flex flex-wrap items-start justify-between gap-2.5 rounded-xl border border-amber-500/45 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-100">
+              <div className="flex items-start gap-2 min-w-0 flex-1">
+                <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                <div className="min-w-0">
+                  <div className="font-semibold text-amber-300">Cloud Profile Sync Issue</div>
+                  <p className="mt-0.5 text-[11px] text-amber-100/90 break-words">{syncError}</p>
+                </div>
+              </div>
+              {onRetryLoad && (
+                <button
+                  type="button"
+                  disabled={retryingLoad}
+                  onClick={handleRetryCloudLoad}
+                  className="shrink-0 rounded-lg bg-amber-500 px-3 py-1.5 text-[11px] font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-50 cursor-pointer"
+                >
+                  {retryingLoad ? 'Retrying…' : 'Retry Cloud Load'}
+                </button>
+              )}
+            </div>
+          )}
+
           {accountFrozen && (
             <div className="flex items-start gap-2.5 rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />

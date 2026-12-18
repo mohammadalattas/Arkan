@@ -10,7 +10,7 @@ import {
   signOut,
   User,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { doc, getDocFromServer, getFirestore, initializeFirestore } from 'firebase/firestore';
 
 interface FirebaseAppletConfig {
   apiKey?: string;
@@ -41,7 +41,7 @@ const firebaseConfig = {
   measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || localConfig.measurementId || '',
 };
 
-const firestoreDatabaseId =
+export const firestoreDatabaseId =
   import.meta.env.VITE_FIREBASE_DATABASE_ID || localConfig.firestoreDatabaseId || '(default)';
 
 export const isFirebaseConfigured = Boolean(
@@ -50,7 +50,23 @@ export const isFirebaseConfigured = Boolean(
 
 const app = initializeApp(firebaseConfig);
 
-export const db = getFirestore(app, firestoreDatabaseId);
+function createFirestoreDb() {
+  try {
+    // Long-polling avoids silent WebChannel stalls inside iframes, Safari, VPNs, and proxies
+    return initializeFirestore(
+      app,
+      {
+        experimentalForceLongPolling: true,
+        ignoreUndefinedProperties: true,
+      },
+      firestoreDatabaseId,
+    );
+  } catch {
+    return getFirestore(app, firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreDb();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -224,17 +240,35 @@ function formatAuthError(err: unknown): Error {
   return err instanceof Error ? err : new Error('Google sign-in failed.');
 }
 
+export function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${Math.round(ms / 1000)}s.`));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 export async function resolvePendingRedirectSignIn(): Promise<{
   user: User | null;
   errorMessage: string | null;
 }> {
   try {
-    const result = await getRedirectResult(auth);
+    const result = await withTimeout(getRedirectResult(auth), 8000, 'Redirect sign-in check');
     if (result?.user) {
       if (!result.user.emailVerified) {
-        await result.user.reload().catch(() => {});
+        await withTimeout(result.user.reload(), 5000, 'Account reload').catch(() => {});
       }
-      await result.user.getIdToken(true).catch(() => {});
+      await withTimeout(result.user.getIdToken(true), 6000, 'Token refresh').catch(() => {});
     }
     return { user: result?.user ?? null, errorMessage: null };
   } catch (err) {
@@ -252,10 +286,10 @@ export async function signInWithGoogle(): Promise<User | null> {
     await setPersistence(auth, browserLocalPersistence).catch(() => {});
     const result = await signInWithPopup(auth, googleProvider);
     if (result.user && !result.user.emailVerified) {
-      await result.user.reload().catch(() => {});
+      await withTimeout(result.user.reload(), 5000, 'Account reload').catch(() => {});
     }
     if (result.user) {
-      await result.user.getIdToken(true).catch(() => {});
+      await withTimeout(result.user.getIdToken(true), 6000, 'Token refresh').catch(() => {});
     }
     return result.user;
   } catch (err) {

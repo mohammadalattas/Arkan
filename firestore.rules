@@ -119,6 +119,18 @@ service cloud.firestore {
         : '';
     }
 
+    function incomingAccountStatus(data) {
+      return ('accountStatus' in data) ? data.accountStatus : 'active';
+    }
+
+    function incomingFrozenUntil(data) {
+      return ('frozenUntil' in data) ? data.frozenUntil : null;
+    }
+
+    function incomingAccountNote(data) {
+      return ('accountNote' in data) ? data.accountNote : '';
+    }
+
     function existingIsAdminFrozen(data) {
       return existingAccountStatus(data) == 'frozen'
         && (
@@ -200,7 +212,6 @@ service cloud.firestore {
           'adSlotPriceUsd', 'flagImageUrl', 'flagStatus',
           'entranceSongUrl', 'entranceSongTitle', 'songStatus',
           'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
-          'accountStatus', 'frozenUntil', 'accountNote',
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
@@ -233,9 +244,9 @@ service cloud.firestore {
         && isOptionalTimestamp(data.subscriptionDueAt)
         && data.subscriptionStatus in ['clear', 'due', 'payment_sent', 'frozen']
         && data.subscriptionPaymentNote is string && data.subscriptionPaymentNote.size() <= 120
-        && data.accountStatus in ['active', 'frozen', 'blocked']
-        && isOptionalTimestamp(data.frozenUntil)
-        && data.accountNote is string && data.accountNote.size() <= 160
+        && (!('accountStatus' in data) || data.accountStatus in ['active', 'frozen', 'blocked'])
+        && (!('frozenUntil' in data) || isOptionalTimestamp(data.frozenUntil))
+        && (!('accountNote' in data) || (data.accountNote is string && data.accountNote.size() <= 160))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -494,9 +505,9 @@ service cloud.firestore {
             && incoming().subscriptionStatus == 'clear'
             && (!('paymentLink' in incoming()) || isOptionalHttpsUrl(incoming().paymentLink))
             && incoming().subscriptionPaymentNote == ''
-            && incoming().accountStatus == 'active'
-            && incoming().frozenUntil == null
-            && incoming().accountNote == ''
+            && incomingAccountStatus(incoming()) == 'active'
+            && incomingFrozenUntil(incoming()) == null
+            && incomingAccountNote(incoming()) == ''
           )
         );
 
@@ -526,14 +537,14 @@ service cloud.firestore {
             && (
               existingHasExpiredFreeze(existing())
                 ? (
-                  incoming().accountStatus == 'active'
-                  && incoming().frozenUntil == null
-                  && incoming().accountNote == ''
+                  incomingAccountStatus(incoming()) == 'active'
+                  && incomingFrozenUntil(incoming()) == null
+                  && incomingAccountNote(incoming()) == ''
                 )
                 : (
-                  incoming().accountStatus == existingAccountStatus(existing())
-                  && incoming().frozenUntil == existingFrozenUntil(existing())
-                  && incoming().accountNote == existingAccountNote(existing())
+                  incomingAccountStatus(incoming()) == existingAccountStatus(existing())
+                  && incomingFrozenUntil(incoming()) == existingFrozenUntil(existing())
+                  && incomingAccountNote(incoming()) == existingAccountNote(existing())
                 )
             )
             && incoming().flagStatus == (
@@ -596,13 +607,17 @@ service cloud.firestore {
               'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
               'updatedAt'
             ])
-            && incoming().accountStatus == existingAccountStatus(existing())
-            && incoming().frozenUntil == existingFrozenUntil(existing())
-            && incoming().accountNote == existingAccountNote(existing())
+            && incomingAccountStatus(incoming()) == existingAccountStatus(existing())
+            && incomingFrozenUntil(incoming()) == existingFrozenUntil(existing())
+            && incomingAccountNote(incoming()) == existingAccountNote(existing())
             && incoming().flagStatus == existingFlagStatus(existing())
             && incoming().songStatus == existingSongStatus(existing())
             && incoming().subscriptionDueUsd == existingSubDue(existing())
-            && incoming().subscriptionDueAt == (('subscriptionDueAt' in existing()) ? existing().subscriptionDueAt : null)
+            && incoming().subscriptionDueAt == (
+              ('subscriptionDueAt' in existing() && isOptionalTimestamp(existing().subscriptionDueAt))
+                ? existing().subscriptionDueAt
+                : null
+            )
             && incoming().subscriptionStatus == existingSubStatus(existing())
             && incoming().subscriptionPaymentNote == existingSubNote(existing())
             && incoming().points >= existingStat(existing(), 'points') && incoming().points <= existingStat(existing(), 'points') + 500
