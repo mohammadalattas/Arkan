@@ -16,16 +16,26 @@ import {
   Wallet,
   Save,
   Lock,
+  Ban,
+  Clock,
+  Gift,
+  Search,
+  UserCheck,
 } from 'lucide-react';
 import { ADMIN_EMAIL } from '../firebase';
 import {
   AdminEmailEntry,
+  AdminUserAccount,
   buildPayPalCheckoutUrl,
   ContentReport,
   DEFAULT_PAYPAL_SETTINGS,
   formatUsd,
   getCountryOption,
+  getPlayerFreezeRemainingLabel,
+  isPlayerAccountBlocked,
   isPlayerAccountFrozen,
+  isPlayerAdminFrozen,
+  isPlayerUnpaidFrozen,
   PayPalCurrency,
   PayPalMode,
   PayPalSettings,
@@ -40,8 +50,11 @@ import { SafeMediaImage } from './SafeMediaImage';
 import {
   addAdminByEmail,
   adminConfirmSubscriptionPaid,
+  adminForgivePlatformFee,
   adminResolveReport,
   adminSetAccountFreeze,
+  adminSetAccountModeration,
+  fetchAdminAllUsers,
   fetchAdminEmails,
   fetchAdminReports,
   fetchBillingAccounts,
@@ -231,7 +244,12 @@ export const AdminModerationModal: React.FC<{
   onNotify: (msg: string) => void;
   onClose: () => void;
 }> = ({ currentUserEmail, currentUserUid, onModerationChanged, onNotify, onClose }) => {
-  const [tab, setTab] = useState<'reports' | 'subscriptions' | 'paypal' | 'admins'>('reports');
+  const [tab, setTab] = useState<'users' | 'reports' | 'subscriptions' | 'paypal' | 'admins'>('users');
+  const [allUsers, setAllUsers] = useState<AdminUserAccount[]>([]);
+  const [userSearch, setUserSearch] = useState('');
+  const [userFilter, setUserFilter] = useState<'all' | 'active' | 'frozen' | 'blocked' | 'fee_due'>('all');
+  const [freezeHoursByUid, setFreezeHoursByUid] = useState<Record<string, number>>({});
+  const [noteByUid, setNoteByUid] = useState<Record<string, string>>({});
   const [reports, setReports] = useState<ContentReport[]>([]);
   const [billingAccounts, setBillingAccounts] = useState<PlayerProfile[]>([]);
   const [adminEmails, setAdminEmails] = useState<AdminEmailEntry[]>([]);
@@ -268,12 +286,14 @@ export const AdminModerationModal: React.FC<{
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [repList, billList, adminsList, paypalCfg] = await Promise.all([
+      const [usersList, repList, billList, adminsList, paypalCfg] = await Promise.all([
+        fetchAdminAllUsers(),
         fetchAdminReports(),
         fetchBillingAccounts(),
         fetchAdminEmails(),
         fetchPayPalSettings(),
       ]);
+      setAllUsers(usersList);
       setReports(repList);
       setBillingAccounts(billList);
       setAdminEmails(adminsList);
@@ -337,6 +357,60 @@ export const AdminModerationModal: React.FC<{
       onModerationChanged();
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Could not update account freeze state.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleUserModeration = async (
+    acct: AdminUserAccount,
+    status: 'active' | 'frozen' | 'blocked',
+  ) => {
+    const p = acct.profile;
+    const hours = freezeHoursByUid[p.uid] ?? 24;
+    const note = noteByUid[p.uid] ?? '';
+    setBusyId(p.uid);
+    try {
+      await adminSetAccountModeration({
+        uid: p.uid,
+        status,
+        durationHours: status === 'frozen' ? (hours > 0 ? hours : null) : null,
+        note: status === 'active' ? '' : note,
+        fallbackName: p.displayName,
+      });
+      if (status === 'blocked') {
+        onNotify(`${p.displayName}${acct.email ? ` (${acct.email})` : ''} has been BLOCKED.`);
+      } else if (status === 'frozen') {
+        const label =
+          hours <= 0
+            ? 'until unfrozen'
+            : hours >= 24
+              ? `for ${Math.round(hours / 24)} day${hours >= 48 ? 's' : ''}`
+              : `for ${hours} hour${hours > 1 ? 's' : ''}`;
+        onNotify(`${p.displayName} has been FROZEN ${label}.`);
+      } else {
+        onNotify(`${p.displayName}${acct.email ? ` (${acct.email})` : ''} is now UNBLOCKED & ACTIVE.`);
+      }
+      await loadAll();
+      onModerationChanged();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not update account moderation.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleForgiveFee = async (player: PlayerProfile, emailLabel?: string) => {
+    setBusyId(player.uid);
+    try {
+      await adminForgivePlatformFee(player.uid, noteByUid[player.uid] ?? '');
+      onNotify(
+        `Forgiven 20% platform fee for ${player.displayName}${emailLabel ? ` (${emailLabel})` : ''} — balance is now $0.00.`,
+      );
+      await loadAll();
+      onModerationChanged();
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Could not forgive 20% platform fee.');
     } finally {
       setBusyId(null);
     }
@@ -466,6 +540,18 @@ export const AdminModerationModal: React.FC<{
         <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-white/10 bg-[#0E1117] px-4 py-2.5 sm:px-5">
           <button
             type="button"
+            onClick={() => setTab('users')}
+            className={`flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+              tab === 'users'
+                ? 'bg-amber-500 text-slate-950'
+                : 'bg-[#171C26] text-slate-300 hover:text-white'
+            }`}
+          >
+            <UserCheck className="h-3.5 w-3.5" />
+            Users &amp; Accounts ({allUsers.length})
+          </button>
+          <button
+            type="button"
             onClick={() => setTab('reports')}
             className={`shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold cursor-pointer ${
               tab === 'reports'
@@ -517,6 +603,299 @@ export const AdminModerationModal: React.FC<{
         <div className="flex-1 space-y-6 overflow-y-auto p-4 sm:p-5">
           {loading ? (
             <div className="py-12 text-center text-xs text-slate-400">Loading admin desk…</div>
+          ) : tab === 'users' ? (
+            /* TAB 1: USERS & ACCOUNTS CONTROL */
+            <div className="space-y-4">
+              {(() => {
+                const blockedCount = allUsers.filter((u) => isPlayerAccountBlocked(u.profile)).length;
+                const frozenCount = allUsers.filter(
+                  (u) => !isPlayerAccountBlocked(u.profile) && isPlayerAccountFrozen(u.profile),
+                ).length;
+                const feeUsersCount = allUsers.filter((u) => u.profile.subscriptionDueUsd > 0).length;
+                return (
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <div className="rounded-lg border border-white/10 bg-[#151A24] px-3 py-2">
+                      <div className="text-[11px] text-slate-400">Registered Users</div>
+                      <div className="font-mono-nums text-lg font-bold text-white">{allUsers.length}</div>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-[#151A24] px-3 py-2">
+                      <div className="text-[11px] text-slate-400">Blocked</div>
+                      <div className="font-mono-nums text-lg font-bold text-red-400">{blockedCount}</div>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-[#151A24] px-3 py-2">
+                      <div className="text-[11px] text-slate-400">Frozen</div>
+                      <div className="font-mono-nums text-lg font-bold text-sky-300">{frozenCount}</div>
+                    </div>
+                    <div className="rounded-lg border border-white/10 bg-[#151A24] px-3 py-2">
+                      <div className="text-[11px] text-slate-400">20% Fee Due</div>
+                      <div className="font-mono-nums text-lg font-bold text-amber-400">{feeUsersCount}</div>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Search & Status Filters */}
+              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="relative flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={userSearch}
+                    onChange={(e) => setUserSearch(e.target.value)}
+                    placeholder="Search fighter name, Google email (e.g. amrelyon@gmail.com), or UID…"
+                    className="w-full rounded-lg border border-white/12 bg-[#0E1117] pl-9 pr-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
+                  />
+                </div>
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'active', label: 'Active' },
+                      { id: 'frozen', label: 'Frozen' },
+                      { id: 'blocked', label: 'Blocked' },
+                      { id: 'fee_due', label: 'Fee Due' },
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setUserFilter(f.id)}
+                      className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold cursor-pointer ${
+                        userFilter === f.id
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'bg-[#171C26] text-slate-300 hover:text-white'
+                      }`}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {(() => {
+                const q = userSearch.trim().toLowerCase();
+                const filtered = allUsers.filter((acct) => {
+                  const p = acct.profile;
+                  const blocked = isPlayerAccountBlocked(p);
+                  const frozen = !blocked && isPlayerAccountFrozen(p);
+                  if (userFilter === 'active' && (blocked || frozen)) return false;
+                  if (userFilter === 'frozen' && !frozen) return false;
+                  if (userFilter === 'blocked' && !blocked) return false;
+                  if (userFilter === 'fee_due' && p.subscriptionDueUsd <= 0) return false;
+                  if (!q) return true;
+                  return (
+                    p.displayName.toLowerCase().includes(q) ||
+                    acct.email.toLowerCase().includes(q) ||
+                    p.uid.toLowerCase().includes(q)
+                  );
+                });
+
+                if (filtered.length === 0) {
+                  return (
+                    <div className="rounded-lg border border-white/10 bg-[#151A24] p-6 text-center text-xs text-slate-400">
+                      No matching user accounts found.
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-3">
+                    {filtered.map((acct) => {
+                      const p = acct.profile;
+                      const country = getCountryOption(p.countryCode);
+                      const blocked = isPlayerAccountBlocked(p);
+                      const adminFrozen = isPlayerAdminFrozen(p);
+                      const unpaidFrozen = isPlayerUnpaidFrozen(p);
+                      const frozenAny = blocked || adminFrozen || unpaidFrozen;
+                      const freezeRem = adminFrozen ? getPlayerFreezeRemainingLabel(p) : null;
+                      const payInfo = formatPaymentLinkDisplay(p.paymentLink || '');
+                      const selectedHours = freezeHoursByUid[p.uid] ?? 24;
+                      const noteVal = noteByUid[p.uid] ?? '';
+                      const isSelfOwner =
+                        acct.email.toLowerCase() === ADMIN_EMAIL.toLowerCase() ||
+                        p.uid === currentUserUid;
+
+                      return (
+                        <div
+                          key={p.uid}
+                          className={`rounded-xl border p-4 space-y-3 ${
+                            blocked
+                              ? 'border-red-500/55 bg-red-950/25'
+                              : adminFrozen || unpaidFrozen
+                                ? 'border-sky-400/45 bg-sky-950/20'
+                                : 'border-white/12 bg-[#161B25]'
+                          }`}
+                        >
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-base">{country.flag}</span>
+                                <span className="font-display text-lg font-bold text-white">
+                                  {p.displayName}
+                                </span>
+                                {acct.email && (
+                                  <span className="rounded bg-white/10 px-2 py-0.5 text-[11px] font-medium text-sky-200">
+                                    {acct.email}
+                                  </span>
+                                )}
+                                <span className="rounded bg-white/6 px-1.5 py-0.5 font-mono-nums text-[10px] text-slate-400">
+                                  {p.uid.slice(0, 10)}…
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                {blocked ? (
+                                  <span className="rounded bg-red-600/30 px-2 py-0.5 font-bold uppercase text-red-200">
+                                    BLOCKED BY ADMIN
+                                  </span>
+                                ) : adminFrozen ? (
+                                  <span className="rounded bg-sky-500/25 px-2 py-0.5 font-bold uppercase text-sky-200">
+                                    FROZEN · {freezeRem || 'TIMED'}
+                                  </span>
+                                ) : unpaidFrozen ? (
+                                  <span className="rounded bg-red-500/25 px-2 py-0.5 font-bold uppercase text-red-300">
+                                    FROZEN (OVERDUE 20% FEE)
+                                  </span>
+                                ) : (
+                                  <span className="rounded bg-emerald-500/20 px-2 py-0.5 font-bold uppercase text-emerald-300">
+                                    ACTIVE
+                                  </span>
+                                )}
+
+                                <span className="font-mono-nums text-slate-300">
+                                  {p.points} pts · {p.wins}W-{p.losses}L
+                                </span>
+
+                                <span
+                                  className={`font-mono-nums font-semibold ${
+                                    p.subscriptionDueUsd > 0 ? 'text-amber-300' : 'text-slate-400'
+                                  }`}
+                                >
+                                  20% Fee: ${formatUsd(p.subscriptionDueUsd)} (
+                                  {p.subscriptionStatus.replace('_', ' ')})
+                                </span>
+
+                                {payInfo.label && (
+                                  <span className="text-sky-300">· PayPal: {payInfo.label}</span>
+                                )}
+                              </div>
+
+                              {p.accountNote && (
+                                <div className="text-[11px] text-amber-200/90">
+                                  Admin note: &ldquo;{p.accountNote}&rdquo;
+                                </div>
+                              )}
+                              {p.subscriptionPaymentNote && (
+                                <div className="text-[11px] text-purple-300">
+                                  Payment ref: &ldquo;{p.subscriptionPaymentNote}&rdquo;
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Quick Fee & Unblock Actions */}
+                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                              {frozenAny && (
+                                <button
+                                  type="button"
+                                  disabled={busyId === p.uid}
+                                  onClick={() => handleUserModeration(acct, 'active')}
+                                  className="flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Unlock className="h-3.5 w-3.5" />
+                                  Unblock / Unfreeze
+                                </button>
+                              )}
+
+                              {(p.subscriptionDueUsd > 0 || p.subscriptionStatus !== 'clear') && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busyId === p.uid}
+                                    onClick={() => handleForgiveFee(p, acct.email)}
+                                    className="flex items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <Gift className="h-3.5 w-3.5" />
+                                    Forgive 20% Fee
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busyId === p.uid}
+                                    onClick={() => handleConfirmSubPaid(p)}
+                                    className="flex items-center gap-1 rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="h-3.5 w-3.5" />
+                                    Confirm Paid
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Timed Freeze & Block Controls */}
+                          {!isSelfOwner && (
+                            <div className="flex flex-col gap-2 border-t border-white/8 pt-2.5 sm:flex-row sm:items-center">
+                              <input
+                                type="text"
+                                maxLength={160}
+                                value={noteVal}
+                                onChange={(e) =>
+                                  setNoteByUid((prev) => ({ ...prev, [p.uid]: e.target.value }))
+                                }
+                                placeholder="Reason / note (optional)…"
+                                className="flex-1 rounded-lg border border-white/10 bg-[#0E1117] px-2.5 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
+                              />
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <div className="flex items-center gap-1 rounded-lg border border-white/10 bg-[#0E1117] px-2 py-1">
+                                  <Clock className="h-3.5 w-3.5 text-sky-400" />
+                                  <select
+                                    value={selectedHours}
+                                    onChange={(e) =>
+                                      setFreezeHoursByUid((prev) => ({
+                                        ...prev,
+                                        [p.uid]: Number(e.target.value),
+                                      }))
+                                    }
+                                    className="bg-transparent text-xs text-white focus:outline-none cursor-pointer"
+                                  >
+                                    <option value={1} className="bg-[#11151C]">1 Hour</option>
+                                    <option value={6} className="bg-[#11151C]">6 Hours</option>
+                                    <option value={24} className="bg-[#11151C]">24 Hours</option>
+                                    <option value={72} className="bg-[#11151C]">3 Days</option>
+                                    <option value={168} className="bg-[#11151C]">7 Days</option>
+                                    <option value={720} className="bg-[#11151C]">30 Days</option>
+                                    <option value={0} className="bg-[#11151C]">Until Unfrozen</option>
+                                  </select>
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={busyId === p.uid}
+                                  onClick={() => handleUserModeration(acct, 'frozen')}
+                                  className="flex items-center gap-1 rounded-lg border border-sky-400/45 bg-sky-500/15 px-3 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/25 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Snowflake className="h-3.5 w-3.5" />
+                                  Freeze
+                                </button>
+                                {!blocked && (
+                                  <button
+                                    type="button"
+                                    disabled={busyId === p.uid}
+                                    onClick={() => handleUserModeration(acct, 'blocked')}
+                                    className="flex items-center gap-1 rounded-lg border border-red-500/45 bg-red-500/15 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-500/25 disabled:opacity-50 cursor-pointer"
+                                  >
+                                    <Ban className="h-3.5 w-3.5" />
+                                    Block
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </div>
           ) : tab === 'reports' ? (
             <>
               <div>
@@ -755,6 +1134,15 @@ export const AdminModerationModal: React.FC<{
                           >
                             <CheckCircle2 className="h-3.5 w-3.5" />
                             Confirm Paid &amp; Clear
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === p.uid}
+                            onClick={() => handleForgiveFee(p)}
+                            className="flex items-center gap-1 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25 cursor-pointer"
+                          >
+                            <Gift className="h-3.5 w-3.5" />
+                            Forgive Fee
                           </button>
                           {frozen ? (
                             <button

@@ -101,6 +101,40 @@ service cloud.firestore {
       return (key in data && data[key] is number && data[key] >= 0) ? data[key] : 0;
     }
 
+    function existingAccountStatus(data) {
+      return ('accountStatus' in data && data.accountStatus in ['active', 'frozen', 'blocked'])
+        ? data.accountStatus
+        : 'active';
+    }
+
+    function existingFrozenUntil(data) {
+      return ('frozenUntil' in data && isOptionalTimestamp(data.frozenUntil))
+        ? data.frozenUntil
+        : null;
+    }
+
+    function existingAccountNote(data) {
+      return ('accountNote' in data && data.accountNote is string && data.accountNote.size() <= 160)
+        ? data.accountNote
+        : '';
+    }
+
+    function existingIsAdminFrozen(data) {
+      return existingAccountStatus(data) == 'frozen'
+        && (
+          !('frozenUntil' in data)
+          || data.frozenUntil == null
+          || (data.frozenUntil is timestamp && data.frozenUntil > request.time)
+        );
+    }
+
+    function existingHasExpiredFreeze(data) {
+      return existingAccountStatus(data) == 'frozen'
+        && ('frozenUntil' in data)
+        && data.frozenUntil is timestamp
+        && data.frozenUntil <= request.time;
+    }
+
     // Account is only frozen for the 20% fee when there is an actual unpaid balance (> $0)
     function existingIsUnpaidFrozen(data) {
       return existingSubDue(data) > 0 && (
@@ -114,9 +148,15 @@ service cloud.firestore {
       );
     }
 
+    function existingIsBlockedOrFrozen(data) {
+      return existingAccountStatus(data) == 'blocked'
+        || existingIsAdminFrozen(data)
+        || existingIsUnpaidFrozen(data);
+    }
+
     function isPlayerFrozen(uid) {
       let p = get(/databases/$(database)/documents/players/$(uid)).data;
-      return existingIsUnpaidFrozen(p);
+      return existingIsBlockedOrFrozen(p);
     }
 
     // --- Validation Blueprints (Anti-Update-Gap) ---
@@ -160,6 +200,7 @@ service cloud.firestore {
           'adSlotPriceUsd', 'flagImageUrl', 'flagStatus',
           'entranceSongUrl', 'entranceSongTitle', 'songStatus',
           'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
+          'accountStatus', 'frozenUntil', 'accountNote',
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
@@ -168,6 +209,7 @@ service cloud.firestore {
           'adSlotPriceUsd', 'paymentLink', 'flagImageUrl', 'flagStatus',
           'entranceSongUrl', 'entranceSongTitle', 'songStatus',
           'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'subscriptionPaymentNote',
+          'accountStatus', 'frozenUntil', 'accountNote',
           'createdAt', 'updatedAt'
         ])
         && data.uid == uid
@@ -191,6 +233,9 @@ service cloud.firestore {
         && isOptionalTimestamp(data.subscriptionDueAt)
         && data.subscriptionStatus in ['clear', 'due', 'payment_sent', 'frozen']
         && data.subscriptionPaymentNote is string && data.subscriptionPaymentNote.size() <= 120
+        && data.accountStatus in ['active', 'frozen', 'blocked']
+        && isOptionalTimestamp(data.frozenUntil)
+        && data.accountNote is string && data.accountNote.size() <= 160
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -429,30 +474,38 @@ service cloud.firestore {
       allow list: if request.query.limit <= 100;
 
       allow create: if isValidId(uid)
-        && isOwner(uid)
         && isValidPlayerProfile(incoming(), uid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && incoming().points == 0
-        && incoming().wins == 0
-        && incoming().losses == 0
-        && incoming().kos == 0
-        && incoming().limbsBroken == 0
-        && incoming().headshotsLanded == 0
-        && incoming().flagStatus == 'active'
-        && incoming().songStatus == 'active'
-        && incoming().subscriptionDueUsd == 0
-        && incoming().subscriptionDueAt == null
-        && incoming().subscriptionStatus == 'clear'
-        && (!('paymentLink' in incoming()) || isOptionalHttpsUrl(incoming().paymentLink))
-        && incoming().subscriptionPaymentNote == '';
+        && (
+          isAdmin()
+          || (
+            isOwner(uid)
+            && incoming().points == 0
+            && incoming().wins == 0
+            && incoming().losses == 0
+            && incoming().kos == 0
+            && incoming().limbsBroken == 0
+            && incoming().headshotsLanded == 0
+            && incoming().flagStatus == 'active'
+            && incoming().songStatus == 'active'
+            && incoming().subscriptionDueUsd == 0
+            && incoming().subscriptionDueAt == null
+            && incoming().subscriptionStatus == 'clear'
+            && (!('paymentLink' in incoming()) || isOptionalHttpsUrl(incoming().paymentLink))
+            && incoming().subscriptionPaymentNote == ''
+            && incoming().accountStatus == 'active'
+            && incoming().frozenUntil == null
+            && incoming().accountNote == ''
+          )
+        );
 
       allow update: if isValidId(uid)
         && isVerifiedUser()
         && isValidPlayerProfile(incoming(), uid)
         && incoming().updatedAt == request.time
         && (
-          // Admin moderation & monthly subscription verification / freeze / unfreeze / profile rescue
+          // Admin moderation, timed freeze, block, unblock, fee forgiveness & profile rescue
           (
             isAdmin()
             && (
@@ -462,14 +515,27 @@ service cloud.firestore {
             )
           )
           || (
-            // Owner full profile save + legacy schema normalization / zero-due self-heal
+            // Owner full profile save + legacy schema normalization / zero-due / expired-freeze self-heal
             isOwner(uid)
             && (
               ('createdAt' in existing() && existing().createdAt is timestamp)
                 ? incoming().createdAt == existing().createdAt
                 : incoming().createdAt == request.time
             )
-            && !existingIsUnpaidFrozen(existing())
+            && !existingIsBlockedOrFrozen(existing())
+            && (
+              existingHasExpiredFreeze(existing())
+                ? (
+                  incoming().accountStatus == 'active'
+                  && incoming().frozenUntil == null
+                  && incoming().accountNote == ''
+                )
+                : (
+                  incoming().accountStatus == existingAccountStatus(existing())
+                  && incoming().frozenUntil == existingFrozenUntil(existing())
+                  && incoming().accountNote == existingAccountNote(existing())
+                )
+            )
             && incoming().flagStatus == (
               ('flagStatus' in existing() && existing().flagStatus in ['active', 'flagged', 'removed'])
                 ? existing().flagStatus
@@ -518,18 +584,21 @@ service cloud.firestore {
             )
           )
           || (
-            // Owner updates profile/stats (blocked only when frozen WITH unpaid dues > $0)
+            // Owner updates profile/stats (blocked when admin-blocked, timed-frozen, or unpaid-frozen)
             isOwner(uid)
             && ('createdAt' in existing() && existing().createdAt is timestamp)
             && incoming().createdAt == existing().createdAt
             && (!('uid' in existing()) || incoming().uid == existing().uid)
-            && !existingIsUnpaidFrozen(existing())
+            && !existingIsBlockedOrFrozen(existing())
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'countryCode', 'countryName', 'adSlotPriceUsd', 'paymentLink',
               'flagImageUrl', 'entranceSongUrl', 'entranceSongTitle',
               'points', 'wins', 'losses', 'kos', 'limbsBroken', 'headshotsLanded',
               'updatedAt'
             ])
+            && incoming().accountStatus == existingAccountStatus(existing())
+            && incoming().frozenUntil == existingFrozenUntil(existing())
+            && incoming().accountNote == existingAccountNote(existing())
             && incoming().flagStatus == existingFlagStatus(existing())
             && incoming().songStatus == existingSongStatus(existing())
             && incoming().subscriptionDueUsd == existingSubDue(existing())
@@ -549,7 +618,7 @@ service cloud.firestore {
             && ('createdAt' in existing() && existing().createdAt is timestamp)
             && incoming().createdAt == existing().createdAt
             && (!('uid' in existing()) || incoming().uid == existing().uid)
-            && !existingIsUnpaidFrozen(existing())
+            && !existingIsBlockedOrFrozen(existing())
             && (existingSubStatus(existing()) in ['clear', 'due', 'payment_sent'] || existingSubDue(existing()) == 0)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'subscriptionDueUsd', 'subscriptionDueAt', 'subscriptionStatus', 'updatedAt'
@@ -562,11 +631,13 @@ service cloud.firestore {
             && incoming().subscriptionDueAt <= request.time + duration.value(31, 'd')
           )
           || (
-            // Owner submits monthly 20% subscription payment (moves due/frozen -> payment_sent awaiting admin verification)
+            // Owner submits monthly 20% subscription payment (allowed unless admin-blocked or admin-frozen)
             isOwner(uid)
             && ('createdAt' in existing() && existing().createdAt is timestamp)
             && incoming().createdAt == existing().createdAt
             && (!('uid' in existing()) || incoming().uid == existing().uid)
+            && existingAccountStatus(existing()) != 'blocked'
+            && !existingIsAdminFrozen(existing())
             && existingSubStatus(existing()) in ['due', 'frozen']
             && existingSubDue(existing()) > 0
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -588,6 +659,20 @@ service cloud.firestore {
             && existing().subscriptionDueAt < request.time
             && incoming().diff(existing()).affectedKeys().hasOnly(['subscriptionStatus', 'updatedAt'])
             && incoming().subscriptionStatus == 'frozen'
+          )
+          || (
+            // Auto-clear expired timed admin freeze once frozenUntil has elapsed
+            isOwner(uid)
+            && ('createdAt' in existing() && existing().createdAt is timestamp)
+            && incoming().createdAt == existing().createdAt
+            && (!('uid' in existing()) || incoming().uid == existing().uid)
+            && existingHasExpiredFreeze(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'accountStatus', 'frozenUntil', 'accountNote', 'updatedAt'
+            ])
+            && incoming().accountStatus == 'active'
+            && incoming().frozenUntil == null
+            && incoming().accountNote == ''
           )
           || (
             // Any verified user can flag an active custom flag or entrance song for admin review

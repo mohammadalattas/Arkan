@@ -47,7 +47,10 @@ import {
   FightStyleId,
   GamePhase,
   getCharacterConfig,
+  getPlayerFreezeRemainingLabel,
+  isPlayerAccountBlocked,
   isPlayerAccountFrozen,
+  isPlayerAdminFrozen,
   MatchHUDState,
   MatchModeId,
   PlayerProfile,
@@ -562,7 +565,17 @@ function ArkanAppInner() {
   }, []);
 
   const handleStartMatch = useCallback(() => {
-    if (isPlayerAccountFrozen(profileRef.current)) {
+    const active = profileRef.current;
+    if (isPlayerAccountFrozen(active)) {
+      if (isPlayerAccountBlocked(active)) {
+        notify(`Account blocked by Admin${active?.accountNote ? ` (${active.accountNote})` : ''}.`);
+        return;
+      }
+      if (isPlayerAdminFrozen(active)) {
+        const rem = getPlayerFreezeRemainingLabel(active);
+        notify(`Account temporarily frozen by Admin${rem ? ` (${rem})` : ''}.`);
+        return;
+      }
       notify('Account frozen: pay your 20% monthly platform subscription to unlock matches.');
       openBillingModal();
       return;
@@ -765,6 +778,7 @@ function ArkanAppInner() {
           selectedDifficulty={selectedDifficulty}
           muted={muted}
           isSignedIn={Boolean(firebaseUser)}
+          signedInEmail={firebaseUser?.email ?? null}
           isAdmin={isAdmin}
           profile={profile}
           liveRoomCount={rooms.length}
@@ -795,6 +809,12 @@ function ArkanAppInner() {
           }}
           onOpenProfile={() => setShowProfile(true)}
           onOpenAdmin={() => setShowAdmin(true)}
+          onRetryProfile={async () => {
+            await refreshCurrentProfile();
+            if (profileRef.current) {
+              notify(`Loaded profile: ${profileRef.current.displayName}`);
+            }
+          }}
           onSignIn={handleGoogleSignIn}
           onSignOut={handleSignOut}
           onToggleMute={handleToggleMute}
@@ -883,6 +903,15 @@ function ArkanAppInner() {
           onCreateRoom={(roomName, arena, mode) => {
             if (!profile) return;
             if (isPlayerAccountFrozen(profile)) {
+              if (isPlayerAccountBlocked(profile)) {
+                notify('Account blocked by Admin — cannot host PvP rooms.');
+                return;
+              }
+              if (isPlayerAdminFrozen(profile)) {
+                const rem = getPlayerFreezeRemainingLabel(profile);
+                notify(`Account frozen by Admin${rem ? ` (${rem})` : ''} — cannot host PvP rooms.`);
+                return;
+              }
               notify('Account frozen: pay your 20% monthly platform subscription to host PvP rooms.');
               setShowMultiplayer(false);
               openBillingModal();
@@ -893,6 +922,15 @@ function ArkanAppInner() {
           onJoinRoom={(roomId) => {
             if (!profile) return;
             if (isPlayerAccountFrozen(profile)) {
+              if (isPlayerAccountBlocked(profile)) {
+                notify('Account blocked by Admin — cannot join PvP matches.');
+                return;
+              }
+              if (isPlayerAdminFrozen(profile)) {
+                const rem = getPlayerFreezeRemainingLabel(profile);
+                notify(`Account frozen by Admin${rem ? ` (${rem})` : ''} — cannot join PvP matches.`);
+                return;
+              }
               notify('Account frozen: pay your 20% monthly platform subscription to join PvP matches.');
               setShowMultiplayer(false);
               openBillingModal();

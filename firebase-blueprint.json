@@ -86,6 +86,18 @@
           "type": "string",
           "maxLength": 120
         },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["active", "frozen", "blocked"]
+        },
+        "frozenUntil": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        },
+        "accountNote": {
+          "type": "string",
+          "maxLength": 160
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -117,6 +129,9 @@
         "subscriptionDueAt",
         "subscriptionStatus",
         "subscriptionPaymentNote",
+        "accountStatus",
+        "frozenUntil",
+        "accountNote",
         "createdAt",
         "updatedAt"
       ]

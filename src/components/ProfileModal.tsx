@@ -15,7 +15,10 @@ import {
 import {
   COUNTRIES,
   ENTRANCE_ANTHEM_PRESETS,
+  getPlayerFreezeRemainingLabel,
+  isPlayerAccountBlocked,
   isPlayerAccountFrozen,
+  isPlayerAdminFrozen,
   PlayerProfile,
   roundUsd,
 } from '../game/types';
@@ -54,7 +57,10 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [previewPlaying, setPreviewPlaying] = useState(false);
   const [previewStatusNote, setPreviewStatusNote] = useState<string | null>(null);
+  const accountBlocked = isPlayerAccountBlocked(profile);
+  const adminFrozen = isPlayerAdminFrozen(profile);
   const accountFrozen = isPlayerAccountFrozen(profile);
+  const freezeRemaining = adminFrozen ? getPlayerFreezeRemainingLabel(profile) : null;
 
   const normalizedFlagPreview = normalizeFlexibleHttpsUrl(flagImageUrl);
   const normalizedSongPreview = normalizeFlexibleHttpsUrl(entranceSongUrl);
@@ -160,7 +166,11 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           // Not JSON; keep err.message
         }
         if (rawMsg.toLowerCase().includes('permission')) {
-          if (accountFrozen && profile.subscriptionDueUsd > 0) {
+          if (accountBlocked) {
+            friendly = `Your account has been blocked by an Admin${profile.accountNote ? ` (${profile.accountNote})` : ''}. Profile edits are disabled.`;
+          } else if (adminFrozen) {
+            friendly = `Your account is frozen by an Admin${freezeRemaining ? ` (${freezeRemaining})` : ''}${profile.accountNote ? ` — ${profile.accountNote}` : ''}.`;
+          } else if (accountFrozen && profile.subscriptionDueUsd > 0) {
             friendly = `Account frozen pending your $${profile.subscriptionDueUsd.toFixed(2)} monthly 20% fee. Settle it in Ads → Monthly 20% Billing first.`;
           } else if (emailVerified === false) {
             friendly =
@@ -216,9 +226,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
             <div className="flex items-start gap-2.5 rounded-xl border border-red-500/40 bg-red-500/10 px-3.5 py-2.5 text-xs text-red-200">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
               <div>
-                <div className="font-semibold text-red-300">Account Frozen — Monthly Fee Due</div>
+                <div className="font-semibold text-red-300">
+                  {accountBlocked
+                    ? 'Account Blocked by Admin'
+                    : adminFrozen
+                      ? `Account Temporarily Frozen${freezeRemaining ? ` · ${freezeRemaining}` : ''}`
+                      : 'Account Frozen — Monthly 20% Fee Due'}
+                </div>
                 <p className="mt-0.5 text-[11px] text-red-200/85">
-                  Profile updates are paused until your 20% monthly platform subscription is paid in Sponsor Ads Control.
+                  {accountBlocked
+                    ? `Profile updates are disabled until an Admin unblocks your account.${profile.accountNote ? ` Reason: "${profile.accountNote}"` : ''}`
+                    : adminFrozen
+                      ? `Profile updates are paused during this freeze.${profile.accountNote ? ` Reason: "${profile.accountNote}"` : ''}`
+                      : 'Profile updates are paused until your 20% monthly platform subscription is paid in Sponsor Ads Control.'}
                 </p>
               </div>
             </div>

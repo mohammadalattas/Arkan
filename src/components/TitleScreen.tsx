@@ -32,6 +32,9 @@ import {
   getAiDifficultyConfig,
   getCountryOption,
   getFightStyleConfig,
+  getPlayerFreezeRemainingLabel,
+  isPlayerAccountBlocked,
+  isPlayerAdminFrozen,
   MATCH_MODES,
   MatchModeId,
   PlayerProfile,
@@ -45,6 +48,7 @@ interface TitleScreenProps {
   selectedDifficulty: AiDifficultyId;
   muted: boolean;
   isSignedIn: boolean;
+  signedInEmail?: string | null;
   isAdmin: boolean;
   profile: PlayerProfile | null;
   liveRoomCount: number;
@@ -66,6 +70,7 @@ interface TitleScreenProps {
   onOpenGlbModels: () => void;
   onOpenProfile: () => void;
   onOpenAdmin: () => void;
+  onRetryProfile?: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
   onToggleMute: () => void;
@@ -82,6 +87,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   selectedDifficulty,
   muted,
   isSignedIn,
+  signedInEmail,
   isAdmin,
   profile,
   liveRoomCount,
@@ -103,6 +109,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onOpenGlbModels,
   onOpenProfile,
   onOpenAdmin,
+  onRetryProfile,
   onSignIn,
   onSignOut,
   onToggleMute,
@@ -119,6 +126,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   const activeModeCfg = MATCH_MODES.find((m) => m.id === selectedMode) ?? MATCH_MODES[0];
   const activeDiffCfg = getAiDifficultyConfig(selectedDifficulty);
   const userCountry = profile ? getCountryOption(profile.countryCode) : null;
+  const isBlocked = isPlayerAccountBlocked(profile);
+  const isAdminFrozen = isPlayerAdminFrozen(profile);
+  const freezeRemaining = isAdminFrozen ? getPlayerFreezeRemainingLabel(profile) : null;
+  const signedInLabel = signedInEmail ? signedInEmail.split('@')[0] : 'Account';
 
   // Dedicated Mobile-Friendly Interface when Mobile Mode is ON
   if (touchControlsEnabled) {
@@ -195,6 +206,16 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 </span>
                 <User className="w-3.5 h-3.5 text-amber-400" />
               </button>
+            ) : isSignedIn ? (
+              <button
+                type="button"
+                onClick={onRetryProfile || onOpenProfile}
+                aria-label="Retry loading account"
+                className="min-h-[40px] px-2.5 rounded-xl bg-[#151A24]/95 border border-amber-400/50 text-[11px] font-semibold text-amber-200 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <span className="max-w-[78px] truncate">{signedInLabel}</span>
+                <User className="w-3.5 h-3.5 text-amber-400" />
+              </button>
             ) : (
               <button
                 type="button"
@@ -221,23 +242,29 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           </div>
         </header>
 
-        {/* Frozen Account Mobile Alert */}
+        {/* Frozen / Blocked Account Mobile Alert */}
         {isFrozen && (
           <div className="relative z-10 pointer-events-auto px-3">
             <div className="mx-auto max-w-md flex items-center justify-between gap-2.5 rounded-2xl border border-red-500/60 bg-red-950/95 px-3.5 py-2.5 shadow-xl">
               <div className="flex items-center gap-2 text-xs text-red-100 min-w-0">
                 <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
                 <span className="truncate">
-                  Account frozen (${subscriptionDueUsd.toFixed(2)} due)
+                  {isBlocked
+                    ? 'Account blocked by Admin'
+                    : isAdminFrozen
+                      ? `Frozen by Admin${freezeRemaining ? ` (${freezeRemaining})` : ''}`
+                      : `Account frozen ($${subscriptionDueUsd.toFixed(2)} due)`}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={onOpenBilling}
-                className="min-h-[40px] px-3 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
-              >
-                Pay Now
-              </button>
+              {!isBlocked && !isAdminFrozen && (
+                <button
+                  type="button"
+                  onClick={onOpenBilling}
+                  className="min-h-[40px] px-3 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  Pay Now
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -438,7 +465,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     isFrozen ? 'bg-red-600 text-white' : 'bg-amber-500 text-slate-950'
                   }`}
                 >
-                  {isFrozen ? 'UNLOCK ACCOUNT' : `FIGHT · ${activeChar.name.toUpperCase()}`}
+                  {isBlocked
+                    ? 'ACCOUNT BLOCKED'
+                    : isAdminFrozen
+                      ? 'ACCOUNT FROZEN'
+                      : isFrozen
+                        ? 'UNLOCK ACCOUNT'
+                        : `FIGHT · ${activeChar.name.toUpperCase()}`}
                 </button>
                 <button
                   type="button"
@@ -860,6 +893,28 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                 <LogOut className="w-3.5 h-3.5" />
               </button>
             </div>
+          ) : isSignedIn ? (
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onRetryProfile}
+                title={signedInEmail ? `Signed in as ${signedInEmail} — click to reload profile` : 'Reload fighter profile'}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#141820]/95 hover:bg-[#1E2430] border border-amber-400/45 text-xs font-semibold text-amber-200 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <span className="max-w-[120px] truncate">{signedInLabel}</span>
+                <User className="w-3.5 h-3.5 text-amber-400" />
+                <span className="text-[10px] text-amber-300/90">(Reload)</span>
+              </button>
+              <button
+                type="button"
+                onClick={onSignOut}
+                title="Sign out"
+                aria-label="Sign out"
+                className="p-2 rounded-lg bg-[#141820]/95 hover:bg-[#1E2430] border border-white/12 text-slate-300 cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+              </button>
+            </div>
           ) : (
             <button
               type="button"
@@ -910,24 +965,41 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
         </div>
       </div>
 
-      {/* Account Frozen Subscription Banner */}
+      {/* Account Frozen / Blocked Banner */}
       {isFrozen && (
         <div className="relative z-10 pointer-events-auto mx-auto w-full max-w-2xl">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/60 bg-red-950/95 px-4 py-2.5 shadow-2xl">
             <div className="flex items-center gap-2.5 text-xs text-red-100">
               <ShieldAlert className="w-4 h-4 text-red-400 shrink-0" />
               <span>
-                <strong className="font-bold text-white">Account Frozen:</strong> Monthly 20% platform subscription
-                {subscriptionDueUsd > 0 ? ` ($${subscriptionDueUsd.toFixed(2)})` : ''} is overdue. Matches &amp; ads are paused until paid.
+                {isBlocked ? (
+                  <>
+                    <strong className="font-bold text-white">Account Blocked:</strong> An Admin has blocked this account from matches and ads.
+                    {profile?.accountNote ? ` Reason: "${profile.accountNote}"` : ''}
+                  </>
+                ) : isAdminFrozen ? (
+                  <>
+                    <strong className="font-bold text-white">Account Frozen by Admin:</strong>{' '}
+                    {freezeRemaining ? `${freezeRemaining}.` : 'Temporarily suspended until unfrozen.'}
+                    {profile?.accountNote ? ` Reason: "${profile.accountNote}"` : ''}
+                  </>
+                ) : (
+                  <>
+                    <strong className="font-bold text-white">Account Frozen:</strong> Monthly 20% platform subscription
+                    {subscriptionDueUsd > 0 ? ` ($${subscriptionDueUsd.toFixed(2)})` : ''} is overdue. Matches &amp; ads are paused until paid.
+                  </>
+                )}
               </span>
             </div>
-            <button
-              type="button"
-              onClick={onOpenBilling}
-              className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              Pay Subscription
-            </button>
+            {!isBlocked && !isAdminFrozen && (
+              <button
+                type="button"
+                onClick={onOpenBilling}
+                className="rounded-lg bg-amber-500 hover:bg-amber-400 px-3 py-1.5 text-xs font-bold text-slate-950 transition-colors cursor-pointer whitespace-nowrap"
+              >
+                Pay Subscription
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -1117,7 +1189,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     : 'bg-gradient-to-b from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 border-amber-300/70 text-slate-950'
                 }`}
               >
-                {isFrozen ? 'UNLOCK ACCOUNT' : 'FIGHT'}
+                {isBlocked
+                  ? 'ACCOUNT BLOCKED'
+                  : isAdminFrozen
+                    ? 'ACCOUNT FROZEN'
+                    : isFrozen
+                      ? 'UNLOCK ACCOUNT'
+                      : 'FIGHT'}
               </button>
               <button
                 type="button"

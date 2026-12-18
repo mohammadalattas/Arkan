@@ -230,6 +230,12 @@ export async function resolvePendingRedirectSignIn(): Promise<{
 }> {
   try {
     const result = await getRedirectResult(auth);
+    if (result?.user) {
+      if (!result.user.emailVerified) {
+        await result.user.reload().catch(() => {});
+      }
+      await result.user.getIdToken(true).catch(() => {});
+    }
     return { user: result?.user ?? null, errorMessage: null };
   } catch (err) {
     return { user: null, errorMessage: formatAuthError(err).message };

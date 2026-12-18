@@ -36,15 +36,20 @@ import {
   normalizePaymentAccountInput,
 } from '../game/mediaUrl';
 import {
+  AccountModerationStatus,
   AD_DISPLAY_MS,
   AdminEmailEntry,
+  AdminUserAccount,
   calculatePlatformFeeUsd,
   CharacterId,
   ContentReport,
   DEFAULT_PAYPAL_SETTINGS,
   getCountryOption,
+  getPlayerFreezeRemainingLabel,
   isAdExpired,
+  isPlayerAccountBlocked,
   isPlayerAccountFrozen,
+  isPlayerAdminFrozen,
   isRecordedMatchExpired,
   PayPalCurrency,
   PayPalMode,
@@ -104,6 +109,13 @@ function normalizeProfile(raw: Partial<PlayerProfile> & { uid: string }): Player
         ? rawSubStatus
         : 'due';
 
+  const rawAccountStatus = raw.accountStatus;
+  const accountStatus: AccountModerationStatus =
+    rawAccountStatus === 'frozen' || rawAccountStatus === 'blocked' ? rawAccountStatus : 'active';
+  const frozenUntil = accountStatus === 'frozen' ? (raw.frozenUntil ?? null) : null;
+  const accountNote =
+    typeof raw.accountNote === 'string' ? raw.accountNote.trim().slice(0, 160) : '';
+
   return {
     uid: raw.uid,
     displayName:
@@ -135,6 +147,9 @@ function normalizeProfile(raw: Partial<PlayerProfile> & { uid: string }): Player
       subscriptionDueUsd <= 0 || typeof raw.subscriptionPaymentNote !== 'string'
         ? ''
         : raw.subscriptionPaymentNote.slice(0, 120),
+    accountStatus,
+    frozenUntil,
+    accountNote,
     createdAt: raw.createdAt,
     updatedAt: raw.updatedAt,
   };
@@ -247,6 +262,9 @@ const PLAYER_SCHEMA_KEYS = [
   'subscriptionDueAt',
   'subscriptionStatus',
   'subscriptionPaymentNote',
+  'accountStatus',
+  'frozenUntil',
+  'accountNote',
   'createdAt',
   'updatedAt',
 ] as const;
@@ -348,12 +366,31 @@ function isCleanPlayerFirestoreDoc(raw: Record<string, unknown>, uid: string): b
   if (typeof raw.subscriptionDueUsd === 'number' && raw.subscriptionDueUsd > 0 && raw.subscriptionStatus === 'clear') {
     return false;
   }
+  if (
+    raw.accountStatus !== 'active' &&
+    raw.accountStatus !== 'frozen' &&
+    raw.accountStatus !== 'blocked'
+  ) {
+    return false;
+  }
+  if (raw.frozenUntil !== null && !(raw.frozenUntil instanceof Timestamp)) return false;
+  if (typeof raw.accountNote !== 'string' || raw.accountNote.length > 160) return false;
   if (!(raw.createdAt instanceof Timestamp) || !(raw.updatedAt instanceof Timestamp)) return false;
   return true;
 }
 
 function pickValidRawStat(val: unknown, max: number): number {
   return typeof val === 'number' && Number.isFinite(val) && val >= 0 && val <= max ? val : 0;
+}
+
+interface AdminWriteOverrides {
+  subscriptionDueUsd?: number;
+  subscriptionDueAt?: Timestamp | null;
+  subscriptionStatus?: PlayerProfile['subscriptionStatus'];
+  subscriptionPaymentNote?: string;
+  accountStatus?: AccountModerationStatus;
+  frozenUntil?: Timestamp | null;
+  accountNote?: string;
 }
 
 function buildSanitizedPlayerWriteDoc(
@@ -369,32 +406,66 @@ function buildSanitizedPlayerWriteDoc(
     entranceSongUrl: string;
     entranceSongTitle: string;
   },
+  adminOverrides?: AdminWriteOverrides,
 ): PlayerProfile {
   const base = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
   const existingCreatedAt = toFirestoreTimestamp(raw.createdAt);
   const createdAt = existingCreatedAt ?? serverTimestamp();
   const subscriptionDueUsd =
-    typeof raw.subscriptionDueUsd === 'number' &&
-    Number.isFinite(raw.subscriptionDueUsd) &&
-    raw.subscriptionDueUsd >= 0 &&
-    raw.subscriptionDueUsd <= 1000000
-      ? raw.subscriptionDueUsd
-      : 0;
+    adminOverrides && typeof adminOverrides.subscriptionDueUsd === 'number'
+      ? Math.min(1000000, Math.max(0, roundUsd(adminOverrides.subscriptionDueUsd)))
+      : typeof raw.subscriptionDueUsd === 'number' &&
+          Number.isFinite(raw.subscriptionDueUsd) &&
+          raw.subscriptionDueUsd >= 0 &&
+          raw.subscriptionDueUsd <= 1000000
+        ? raw.subscriptionDueUsd
+        : 0;
   const subscriptionDueAt =
-    subscriptionDueUsd === 0 ? null : toFirestoreTimestamp(raw.subscriptionDueAt);
+    subscriptionDueUsd === 0
+      ? null
+      : adminOverrides && 'subscriptionDueAt' in adminOverrides
+        ? (adminOverrides.subscriptionDueAt ?? null)
+        : toFirestoreTimestamp(raw.subscriptionDueAt);
   const subscriptionStatus: PlayerProfile['subscriptionStatus'] =
     subscriptionDueUsd === 0
       ? 'clear'
-      : raw.subscriptionStatus === 'due' ||
-          raw.subscriptionStatus === 'payment_sent' ||
-          raw.subscriptionStatus === 'frozen'
-        ? raw.subscriptionStatus
-        : 'due';
+      : adminOverrides?.subscriptionStatus ??
+        (raw.subscriptionStatus === 'due' ||
+        raw.subscriptionStatus === 'payment_sent' ||
+        raw.subscriptionStatus === 'frozen'
+          ? raw.subscriptionStatus
+          : 'due');
   const subscriptionPaymentNote =
     subscriptionDueUsd === 0
       ? ''
-      : typeof raw.subscriptionPaymentNote === 'string' && raw.subscriptionPaymentNote.length <= 120
-        ? raw.subscriptionPaymentNote
+      : adminOverrides && typeof adminOverrides.subscriptionPaymentNote === 'string'
+        ? adminOverrides.subscriptionPaymentNote.slice(0, 120)
+        : typeof raw.subscriptionPaymentNote === 'string' && raw.subscriptionPaymentNote.length <= 120
+          ? raw.subscriptionPaymentNote
+          : '';
+
+  const rawAccStatus =
+    adminOverrides?.accountStatus ??
+    (raw.accountStatus === 'frozen' || raw.accountStatus === 'blocked'
+      ? raw.accountStatus
+      : 'active');
+  const rawFrozenUntil =
+    adminOverrides && 'frozenUntil' in adminOverrides
+      ? (adminOverrides.frozenUntil ?? null)
+      : toFirestoreTimestamp(raw.frozenUntil);
+  const timedFreezeExpired =
+    !adminOverrides?.accountStatus &&
+    rawAccStatus === 'frozen' &&
+    rawFrozenUntil !== null &&
+    rawFrozenUntil.toMillis() <= Date.now();
+  const accountStatus: AccountModerationStatus = timedFreezeExpired ? 'active' : rawAccStatus;
+  const frozenUntil = accountStatus === 'frozen' ? rawFrozenUntil : null;
+  const accountNote = timedFreezeExpired
+    ? ''
+    : adminOverrides && typeof adminOverrides.accountNote === 'string'
+      ? adminOverrides.accountNote.trim().slice(0, 160)
+      : typeof raw.accountNote === 'string'
+        ? raw.accountNote.trim().slice(0, 160)
         : '';
 
   return {
@@ -419,6 +490,9 @@ function buildSanitizedPlayerWriteDoc(
     subscriptionDueAt,
     subscriptionStatus,
     subscriptionPaymentNote,
+    accountStatus,
+    frozenUntil,
+    accountNote,
     createdAt,
     updatedAt: serverTimestamp(),
   };
@@ -446,9 +520,69 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
   if (!user.emailVerified) {
     await user.reload().catch(() => {});
   }
-  const verified = Boolean(auth.currentUser?.uid === user.uid ? auth.currentUser.emailVerified : user.emailVerified);
+  const verified = Boolean(
+    auth.currentUser?.uid === user.uid ? auth.currentUser.emailVerified : user.emailVerified,
+  );
   const currentEmail = (user.email || 'user@arkan.local').trim().slice(0, 160);
   const currentPhotoUrl = sanitizeOptionalHttpsUrl(user.photoURL || '');
+
+  const syncPrivateDoc = async () => {
+    if (!verified || isFirestoreWriteQuotaExceeded()) return;
+    const privKey = `${PRIV_SYNC_PREFIX}${user.uid}`;
+    const privSignature = `${currentEmail}|${currentPhotoUrl}`;
+    let lastPrivSignature = '';
+    try {
+      lastPrivSignature = localStorage.getItem(privKey) || '';
+    } catch {
+      lastPrivSignature = '';
+    }
+    if (lastPrivSignature === privSignature) return;
+
+    const privSnap = await getDocFromServer(privateRef)
+      .catch(() => getDoc(privateRef))
+      .catch((err) => {
+        if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
+        return null;
+      });
+    if (!privSnap) return;
+
+    const existingPriv = privSnap.exists()
+      ? (privSnap.data() as Record<string, unknown>)
+      : null;
+    const existingCreatedAt = existingPriv ? toFirestoreTimestamp(existingPriv.createdAt) : null;
+    const needsPrivWrite =
+      !existingPriv ||
+      existingPriv.email !== currentEmail ||
+      existingPriv.photoURL !== currentPhotoUrl ||
+      !existingCreatedAt;
+
+    if (needsPrivWrite && !isFirestoreWriteQuotaExceeded()) {
+      await setDoc(privateRef, {
+        uid: user.uid,
+        email: currentEmail,
+        photoURL: currentPhotoUrl,
+        createdAt: existingCreatedAt ?? serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      })
+        .then(() => {
+          clearFirestoreWriteQuotaExceeded();
+          try {
+            localStorage.setItem(privKey, privSignature);
+          } catch {
+            // Ignore storage issues
+          }
+        })
+        .catch((err) => {
+          if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
+        });
+    } else {
+      try {
+        localStorage.setItem(privKey, privSignature);
+      } catch {
+        // Ignore storage issues
+      }
+    }
+  };
 
   try {
     const snap = await getDocFromServer(publicRef).catch(async (readErr) => {
@@ -461,8 +595,18 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       const rawData = snap.data() as Record<string, unknown>;
       const profile = normalizeProfile({ ...(rawData as Partial<PlayerProfile>), uid: user.uid });
 
-      // Single-write schema migration / zero-due self-heal if legacy or stale doc detected
-      if (!isCleanPlayerFirestoreDoc(rawData, user.uid) && verified) {
+      // Auto-clear expired timed admin freeze locally & in Firestore
+      const freezeUntilMs = timestampToMillis(profile.frozenUntil);
+      const freezeExpired =
+        profile.accountStatus === 'frozen' && freezeUntilMs !== null && freezeUntilMs <= Date.now();
+      if (freezeExpired) {
+        profile.accountStatus = 'active';
+        profile.frozenUntil = null;
+        profile.accountNote = '';
+      }
+
+      // Single-write schema migration / zero-due / expired-freeze self-heal (never if blocked or actively frozen)
+      if (!isCleanPlayerFirestoreDoc(rawData, user.uid) && verified && !isPlayerAccountFrozen(profile)) {
         const sanitized = buildSanitizedPlayerWriteDoc(rawData, user.uid);
         try {
           await setDoc(publicRef, sanitized);
@@ -477,17 +621,24 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
             markFirestoreQuotaExceededFromError(migrateErr);
           }
         }
+      } else if (freezeExpired && verified && !isFirestoreWriteQuotaExceeded()) {
+        await updateDoc(publicRef, {
+          accountStatus: 'active',
+          frozenUntil: null,
+          accountNote: '',
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
       }
 
       // Only write back on profile load when freezing an overdue unpaid subscription (> $0)
       const dueMs = timestampToMillis(profile.subscriptionDueAt);
-      const shouldFreeze =
+      const shouldFreezeUnpaid =
         profile.subscriptionStatus === 'due' &&
         profile.subscriptionDueUsd > 0 &&
         dueMs !== null &&
         dueMs < Date.now();
 
-      if (shouldFreeze) {
+      if (shouldFreezeUnpaid) {
         profile.subscriptionStatus = 'frozen';
         if (!isFirestoreWriteQuotaExceeded() && verified) {
           await updateDoc(publicRef, {
@@ -501,63 +652,7 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
         }
       }
 
-      // Keep private PII doc synced whenever signed-in account email or photoURL changes
-      const privKey = `${PRIV_SYNC_PREFIX}${user.uid}`;
-      const privSignature = `${currentEmail}|${currentPhotoUrl}`;
-      let lastPrivSignature = '';
-      try {
-        lastPrivSignature = localStorage.getItem(privKey) || '';
-      } catch {
-        lastPrivSignature = '';
-      }
-
-      if (lastPrivSignature !== privSignature && !isFirestoreWriteQuotaExceeded() && verified) {
-        const privSnap = await getDocFromServer(privateRef)
-          .catch(() => getDoc(privateRef))
-          .catch((err) => {
-            if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
-            return null;
-          });
-        if (privSnap) {
-          const existingPriv = privSnap.exists()
-            ? (privSnap.data() as Record<string, unknown>)
-            : null;
-          const existingCreatedAt = existingPriv ? toFirestoreTimestamp(existingPriv.createdAt) : null;
-          const needsPrivWrite =
-            !existingPriv ||
-            existingPriv.email !== currentEmail ||
-            existingPriv.photoURL !== currentPhotoUrl ||
-            !existingCreatedAt;
-
-          if (needsPrivWrite && !isFirestoreWriteQuotaExceeded()) {
-            await setDoc(privateRef, {
-              uid: user.uid,
-              email: currentEmail,
-              photoURL: currentPhotoUrl,
-              createdAt: existingCreatedAt ?? serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            })
-              .then(() => {
-                clearFirestoreWriteQuotaExceeded();
-                try {
-                  localStorage.setItem(privKey, privSignature);
-                } catch {
-                  // Ignore storage issues
-                }
-              })
-              .catch((err) => {
-                if (isQuotaError(err)) markFirestoreQuotaExceededFromError(err);
-              });
-          } else {
-            try {
-              localStorage.setItem(privKey, privSignature);
-            } catch {
-              // Ignore storage issues
-            }
-          }
-        }
-      }
-
+      await syncPrivateDoc();
       saveCachedPlayerProfile(profile);
       return profile;
     }
@@ -591,6 +686,9 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       subscriptionDueAt: null,
       subscriptionStatus: 'clear',
       subscriptionPaymentNote: '',
+      accountStatus: 'active',
+      frozenUntil: null,
+      accountNote: '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -599,12 +697,26 @@ export async function ensurePlayerProfile(user: User): Promise<PlayerProfile> {
       await setDoc(publicRef, newProfile);
     } catch (createErr) {
       if (isPermissionError(createErr)) {
+        // Brief pause + token refresh handles auth/Firestore token propagation lag right after login
+        await new Promise((r) => setTimeout(r, 250));
+        await user.reload().catch(() => {});
         await user.getIdToken(true).catch(() => {});
+        const retrySnap = await getDocFromServer(publicRef).catch(() => null);
+        if (retrySnap?.exists()) {
+          const existing = normalizeProfile({
+            ...(retrySnap.data() as Partial<PlayerProfile>),
+            uid: user.uid,
+          });
+          await syncPrivateDoc();
+          saveCachedPlayerProfile(existing);
+          return existing;
+        }
         await setDoc(publicRef, newProfile);
       } else {
         throw createErr;
       }
     }
+
     clearFirestoreWriteQuotaExceeded();
     const privSignature = `${currentEmail}|${currentPhotoUrl}`;
     await setDoc(privateRef, {
@@ -750,6 +862,9 @@ export async function updatePlayerProfile(
         subscriptionDueAt: null,
         subscriptionStatus: 'clear',
         subscriptionPaymentNote: '',
+        accountStatus: 'active',
+        frozenUntil: null,
+        accountNote: '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -773,6 +888,17 @@ export async function updatePlayerProfile(
       flagImageUrl: safeFlag,
       entranceSongUrl: safeSong,
       entranceSongTitle: safeTitle,
+    };
+
+    const formatFrozenErrorMessage = (p: PlayerProfile): string => {
+      if (isPlayerAccountBlocked(p)) {
+        return `Your account has been blocked by an Admin${p.accountNote ? ` (${p.accountNote})` : ''}. Profile edits are disabled.`;
+      }
+      if (isPlayerAdminFrozen(p)) {
+        const rem = getPlayerFreezeRemainingLabel(p);
+        return `Your account is temporarily frozen by an Admin${rem ? ` (${rem})` : ''}${p.accountNote ? ` — ${p.accountNote}` : ''}.`;
+      }
+      return `Your account is frozen pending your 20% monthly subscription balance ($${p.subscriptionDueUsd.toFixed(2)}). Settle it in Sponsor Ads Control before saving profile edits.`;
     };
 
     const writeWithServerMigration = async (fallbackRaw?: Record<string, unknown>) => {
@@ -816,9 +942,7 @@ export async function updatePlayerProfile(
             const serverRaw = serverRetrySnap.data() as Record<string, unknown>;
             const serverCur = normalizeProfile({ ...(serverRaw as Partial<PlayerProfile>), uid });
             if (isPlayerAccountFrozen(serverCur)) {
-              throw new Error(
-                `Your account is frozen pending your 20% monthly subscription balance ($${serverCur.subscriptionDueUsd.toFixed(2)}). Settle it in Sponsor Ads Control before saving profile edits.`,
-              );
+              throw new Error(formatFrozenErrorMessage(serverCur));
             }
             await writeWithServerMigration(serverRaw);
             clearFirestoreWriteQuotaExceeded();
@@ -833,9 +957,7 @@ export async function updatePlayerProfile(
     const raw = existingSnap.data() as Record<string, unknown>;
     const curProfile = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
     if (isPlayerAccountFrozen(curProfile)) {
-      throw new Error(
-        `Your account is frozen pending your 20% monthly subscription balance ($${curProfile.subscriptionDueUsd.toFixed(2)}). Settle it in Sponsor Ads Control before saving profile edits.`,
-      );
+      throw new Error(formatFrozenErrorMessage(curProfile));
     }
 
     if (!isCleanPlayerFirestoreDoc(raw, uid)) {
@@ -1001,14 +1123,17 @@ export async function fetchActiveAds(): Promise<SponsoredAd[]> {
     return getCachedActiveAds();
   }
   try {
-    const [adsSnap, frozenPlayersSnap] = await Promise.all([
+    const [adsSnap, feeFrozenSnap, moderatedSnap] = await Promise.all([
       getDocs(query(collection(db, 'sponsoredAds'), where('status', '==', 'active'), limit(35))),
       getDocs(query(collection(db, 'players'), where('subscriptionStatus', '==', 'frozen'), limit(50))),
+      getDocs(
+        query(collection(db, 'players'), where('accountStatus', 'in', ['frozen', 'blocked']), limit(50)),
+      ),
     ]);
     clearFirestoreReadQuotaExceeded();
 
     const frozenUids = new Set<string>();
-    for (const d of frozenPlayersSnap.docs) {
+    for (const d of [...feeFrozenSnap.docs, ...moderatedSnap.docs]) {
       const p = normalizeProfile(d.data() as PlayerProfile);
       if (isPlayerAccountFrozen(p)) {
         frozenUids.add(p.uid);
@@ -1269,15 +1394,54 @@ export async function submitMonthlySubscriptionPayment(
   }
 }
 
-export async function adminConfirmSubscriptionPaid(uid: string): Promise<void> {
+async function adminWritePlayerProfileOverrides(
+  uid: string,
+  adminOverrides: AdminWriteOverrides,
+  fallbackDisplayName?: string,
+): Promise<void> {
   const ref = doc(db, 'players', uid);
+  const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
+  const raw: Record<string, unknown> = snap.exists()
+    ? (snap.data() as Record<string, unknown>)
+    : {
+        uid,
+        displayName: fallbackDisplayName || 'Arkan Fighter',
+      };
+  const payload = buildSanitizedPlayerWriteDoc(raw, uid, undefined, adminOverrides);
+  await setDoc(ref, payload);
+  clearFirestoreWriteQuotaExceeded();
+}
+
+export async function adminConfirmSubscriptionPaid(uid: string): Promise<void> {
   try {
-    await updateDoc(ref, {
+    await adminWritePlayerProfileOverrides(uid, {
       subscriptionDueUsd: 0,
       subscriptionDueAt: null,
       subscriptionStatus: 'clear',
       subscriptionPaymentNote: '',
-      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
+  }
+}
+
+export async function adminForgivePlatformFee(uid: string, note = ''): Promise<void> {
+  try {
+    const ref = doc(db, 'players', uid);
+    const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
+    const raw = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+    const cur = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
+    const cleanNote = note.trim().slice(0, 160) || '20% platform fee forgiven by Admin';
+    await adminWritePlayerProfileOverrides(uid, {
+      subscriptionDueUsd: 0,
+      subscriptionDueAt: null,
+      subscriptionStatus: 'clear',
+      subscriptionPaymentNote: '',
+      ...(cur.accountStatus === 'frozen'
+        ? { accountStatus: 'active', frozenUntil: null, accountNote: cleanNote }
+        : cur.accountStatus !== 'blocked'
+          ? { accountNote: cleanNote }
+          : {}),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
@@ -1287,24 +1451,145 @@ export async function adminConfirmSubscriptionPaid(uid: string): Promise<void> {
 export async function adminSetAccountFreeze(uid: string, frozen: boolean): Promise<void> {
   const ref = doc(db, 'players', uid);
   try {
-    const snap = await getDoc(ref);
+    const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
     if (!snap.exists()) return;
-    const cur = normalizeProfile(snap.data() as PlayerProfile);
+    const raw = snap.data() as Record<string, unknown>;
+    const cur = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
     if (frozen && cur.subscriptionDueUsd <= 0) {
-      throw new Error('This fighter owes $0.00 in 20% platform fees and cannot be frozen.');
+      throw new Error('This fighter owes $0.00 in 20% platform fees. Use Freeze for Time or Block in Users & Accounts instead.');
     }
-    await updateDoc(ref, {
+    const existingDueMs = timestampToMillis(cur.subscriptionDueAt);
+    const graceDueAt =
+      !frozen && cur.subscriptionDueUsd > 0 && (existingDueMs === null || existingDueMs <= Date.now())
+        ? Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000)
+        : toFirestoreTimestamp(cur.subscriptionDueAt);
+
+    await adminWritePlayerProfileOverrides(uid, {
       subscriptionStatus: frozen ? 'frozen' : cur.subscriptionDueUsd > 0 ? 'due' : 'clear',
-      ...(frozen || cur.subscriptionDueUsd > 0
-        ? {}
-        : { subscriptionDueAt: null, subscriptionPaymentNote: '' }),
-      updatedAt: serverTimestamp(),
+      subscriptionDueAt: graceDueAt,
     });
   } catch (err) {
     if (err instanceof Error && err.message.includes('$0.00')) {
       throw err;
     }
     handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
+  }
+}
+
+export async function adminSetAccountModeration(params: {
+  uid: string;
+  status: AccountModerationStatus;
+  durationHours?: number | null;
+  note?: string;
+  fallbackName?: string;
+}): Promise<void> {
+  const { uid, status, durationHours, note = '', fallbackName } = params;
+  const ref = doc(db, 'players', uid);
+  try {
+    const snap = await getDocFromServer(ref).catch(() => getDoc(ref));
+    const raw = snap.exists() ? (snap.data() as Record<string, unknown>) : {};
+    const cur = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
+
+    let frozenUntil: Timestamp | null = null;
+    if (status === 'frozen' && typeof durationHours === 'number' && durationHours > 0) {
+      const clampedHours = Math.min(24 * 365, Math.max(0.25, durationHours));
+      frozenUntil = Timestamp.fromMillis(Date.now() + Math.round(clampedHours * 3600 * 1000));
+    }
+
+    const overrides: AdminWriteOverrides = {
+      accountStatus: status,
+      frozenUntil: status === 'frozen' ? frozenUntil : null,
+      accountNote: note.trim().slice(0, 160),
+    };
+
+    // Unblocking / unfreezing should immediately restore playable status even if fee freeze was active
+    if (status === 'active' && cur.subscriptionStatus === 'frozen') {
+      overrides.subscriptionStatus = cur.subscriptionDueUsd > 0 ? 'due' : 'clear';
+      if (cur.subscriptionDueUsd > 0) {
+        const dueMs = timestampToMillis(cur.subscriptionDueAt);
+        if (dueMs === null || dueMs <= Date.now()) {
+          overrides.subscriptionDueAt = Timestamp.fromMillis(Date.now() + 7 * 24 * 60 * 60 * 1000);
+        }
+      }
+    }
+
+    await adminWritePlayerProfileOverrides(uid, overrides, fallbackName);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
+  }
+}
+
+export async function fetchAdminAllUsers(): Promise<AdminUserAccount[]> {
+  if (isFirestoreReadQuotaExceeded()) {
+    return [];
+  }
+  try {
+    const [playersSnap, privateSnap] = await Promise.all([
+      getDocs(query(collection(db, 'players'), limit(100))),
+      getDocs(query(collection(db, 'playersPrivate'), limit(100))).catch(() => null),
+    ]);
+    clearFirestoreReadQuotaExceeded();
+
+    const privateMap = new Map<string, { email: string; photoURL: string }>();
+    if (privateSnap) {
+      for (const d of privateSnap.docs) {
+        const data = d.data() as { uid?: string; email?: string; photoURL?: string };
+        const uid = data.uid || d.id;
+        privateMap.set(uid, {
+          email: typeof data.email === 'string' ? data.email : '',
+          photoURL: typeof data.photoURL === 'string' ? data.photoURL : '',
+        });
+      }
+    }
+
+    const merged = new Map<string, AdminUserAccount>();
+    for (const d of playersSnap.docs) {
+      const raw = d.data() as Partial<PlayerProfile>;
+      const uid = raw.uid || d.id;
+      const profile = normalizeProfile({ ...raw, uid });
+      const pii = privateMap.get(uid);
+      merged.set(uid, {
+        profile,
+        email: pii?.email || '',
+        photoURL: pii?.photoURL || '',
+      });
+    }
+
+    // Also surface any user whose private account exists even if players/{uid} was never created
+    for (const [uid, pii] of privateMap.entries()) {
+      if (!merged.has(uid)) {
+        const defaultName = (pii.email.split('@')[0] || 'Arkan Fighter').slice(0, 40) || 'Arkan Fighter';
+        merged.set(uid, {
+          profile: normalizeProfile({ uid, displayName: defaultName }),
+          email: pii.email,
+          photoURL: pii.photoURL,
+        });
+      }
+    }
+
+    const list = Array.from(merged.values());
+    list.sort((a, b) => {
+      const rank = (u: AdminUserAccount) =>
+        isPlayerAccountBlocked(u.profile)
+          ? 0
+          : isPlayerAccountFrozen(u.profile)
+            ? 1
+            : u.profile.subscriptionStatus === 'payment_sent'
+              ? 2
+              : u.profile.subscriptionDueUsd > 0
+                ? 3
+                : 4;
+      const rDiff = rank(a) - rank(b);
+      if (rDiff !== 0) return rDiff;
+      return b.profile.points - a.profile.points;
+    });
+    return list;
+  } catch (err) {
+    if (isQuotaError(err)) {
+      markFirestoreQuotaExceededFromError(err);
+      return [];
+    }
+    handleFirestoreError(err, OperationType.LIST, 'players');
   }
 }
 

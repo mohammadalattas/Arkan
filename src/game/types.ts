@@ -491,6 +491,7 @@ export const DEFAULT_CAREER_STATS: CareerStats = {
 
 export type ModerationStatus = 'active' | 'flagged' | 'removed';
 export type SubscriptionStatus = 'clear' | 'due' | 'payment_sent' | 'frozen';
+export type AccountModerationStatus = 'active' | 'frozen' | 'blocked';
 
 export interface PlayerProfile {
   uid: string;
@@ -514,8 +515,17 @@ export interface PlayerProfile {
   subscriptionDueAt: unknown | null;
   subscriptionStatus: SubscriptionStatus;
   subscriptionPaymentNote: string;
+  accountStatus?: AccountModerationStatus;
+  frozenUntil?: unknown | null;
+  accountNote?: string;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface AdminUserAccount {
+  profile: PlayerProfile;
+  email: string;
+  photoURL: string;
 }
 
 export type AdStatus =
@@ -604,7 +614,18 @@ export function getAdRemainingDays(ad: SponsoredAd, nowMs = Date.now()): number 
   return Math.ceil(diff / (24 * 60 * 60 * 1000));
 }
 
-export function isPlayerAccountFrozen(profile: PlayerProfile | null, nowMs = Date.now()): boolean {
+export function isPlayerAccountBlocked(profile: PlayerProfile | null): boolean {
+  return profile?.accountStatus === 'blocked';
+}
+
+export function isPlayerAdminFrozen(profile: PlayerProfile | null, nowMs = Date.now()): boolean {
+  if (!profile || profile.accountStatus !== 'frozen') return false;
+  const untilMs = timestampToMillis(profile.frozenUntil);
+  if (untilMs !== null && untilMs <= nowMs) return false;
+  return true;
+}
+
+export function isPlayerUnpaidFrozen(profile: PlayerProfile | null, nowMs = Date.now()): boolean {
   if (!profile) return false;
   const dueUsd = Number(profile.subscriptionDueUsd || 0);
   if (!Number.isFinite(dueUsd) || dueUsd <= 0) return false;
@@ -614,6 +635,31 @@ export function isPlayerAccountFrozen(profile: PlayerProfile | null, nowMs = Dat
     if (dueMs !== null && dueMs <= nowMs) return true;
   }
   return false;
+}
+
+export function isPlayerAccountFrozen(profile: PlayerProfile | null, nowMs = Date.now()): boolean {
+  if (!profile) return false;
+  if (isPlayerAccountBlocked(profile)) return true;
+  if (isPlayerAdminFrozen(profile, nowMs)) return true;
+  return isPlayerUnpaidFrozen(profile, nowMs);
+}
+
+export function getPlayerFreezeRemainingLabel(
+  profile: PlayerProfile | null,
+  nowMs = Date.now(),
+): string | null {
+  if (!profile || profile.accountStatus !== 'frozen') return null;
+  const untilMs = timestampToMillis(profile.frozenUntil);
+  if (untilMs === null) return 'Until unfrozen by Admin';
+  const diff = untilMs - nowMs;
+  if (diff <= 0) return null;
+  const totalMins = Math.max(1, Math.ceil(diff / 60000));
+  const days = Math.floor(totalMins / (60 * 24));
+  const hours = Math.floor((totalMins % (60 * 24)) / 60);
+  const mins = totalMins % 60;
+  if (days >= 1) return `${days}d ${hours}h left`;
+  if (hours >= 1) return `${hours}h ${mins}m left`;
+  return `${mins}m left`;
 }
 
 export interface RecordedParticipant {
