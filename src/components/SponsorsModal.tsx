@@ -29,7 +29,7 @@ import {
   SponsoredAd,
   timestampToMillis,
 } from '../game/types';
-import { formatPaymentLinkDisplay } from '../game/mediaUrl';
+import { formatPaymentLinkDisplay, normalizeFlexibleHttpsUrl } from '../game/mediaUrl';
 import { SafeMediaImage } from './SafeMediaImage';
 import {
   createAdProposal,
@@ -196,12 +196,14 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
       setFormError('Enter your brand or sponsor name.');
       return;
     }
-    if (!isSafeHttpsUrl(imageUrl)) {
+    const normalizedImageUrl = normalizeFlexibleHttpsUrl(imageUrl);
+    const normalizedLinkUrl = normalizeFlexibleHttpsUrl(linkUrl);
+    if (!isSafeHttpsUrl(normalizedImageUrl)) {
       setFormError('Ad picture URL must be a valid https:// image link (under 500 chars).');
       return;
     }
-    if (!isSafeHttpsUrl(linkUrl)) {
-      setFormError('Destination link must start with https://');
+    if (!isSafeHttpsUrl(normalizedLinkUrl)) {
+      setFormError('Destination link must be a valid https:// URL.');
       return;
     }
 
@@ -213,8 +215,8 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
         targetPlayer: selectedTarget,
         brandName,
         tagline,
-        imageUrl,
-        linkUrl,
+        imageUrl: normalizedImageUrl,
+        linkUrl: normalizedLinkUrl,
       });
       setBrandName('');
       setTagline('');
@@ -438,11 +440,11 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                         key={ad.id}
                         className="flex flex-col overflow-hidden rounded-xl border border-white/12 bg-[#151A24]"
                       >
-                        <div className="aspect-[16/9] w-full bg-[#0E1117] overflow-hidden relative">
+                        <div className="aspect-[16/9] w-full bg-[#5e6a7c] overflow-hidden relative">
                           <SafeMediaImage
                             src={ad.imageUrl}
                             alt={ad.brandName}
-                            className="h-full w-full object-cover"
+                            className="h-full w-full object-contain bg-[#5e6a7c] p-1"
                           />
                           {daysLeft !== null && (
                             <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded bg-black/80 px-2 py-0.5 font-mono-nums text-[10px] font-semibold text-amber-300">
@@ -520,6 +522,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                 </div>
               ) : (
                 <form
+                  noValidate
                   onSubmit={handleSubmitProposal}
                   className="space-y-4 rounded-xl border border-white/12 bg-[#151A24] p-5"
                 >
@@ -624,14 +627,14 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
 
                   <div>
                     <label className="mb-1 block text-xs font-medium text-slate-300">
-                      Ad Banner Picture URL (https://)
+                      Ad Banner Picture / GIF URL (https://)
                     </label>
                     <input
-                      type="url"
-                      required
+                      type="text"
+                      maxLength={500}
                       value={imageUrl}
                       onChange={(e) => setImageUrl(e.target.value)}
-                      placeholder="https://example.com/banner.jpg"
+                      placeholder="https://example.com/banner.gif (.png, .jpg, .webp, .svg, .gif, Giphy, Drive, Dropbox)"
                       className="w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
                     />
                   </div>
@@ -641,8 +644,8 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                       Destination Website Link (https://)
                     </label>
                     <input
-                      type="url"
-                      required
+                      type="text"
+                      maxLength={500}
                       value={linkUrl}
                       onChange={(e) => setLinkUrl(e.target.value)}
                       placeholder="https://example.com"
@@ -650,16 +653,33 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                     />
                   </div>
 
-                  {isSafeHttpsUrl(imageUrl) && (
-                    <div className="overflow-hidden rounded-lg border border-white/12 bg-[#0E1117]">
-                      <div className="px-3 py-1.5 text-[11px] text-slate-400">Banner Preview</div>
-                      <SafeMediaImage
-                        src={imageUrl}
-                        alt="Ad banner preview"
-                        className="h-36 w-full object-cover"
-                      />
-                    </div>
-                  )}
+                  {(() => {
+                    const previewUrl = normalizeFlexibleHttpsUrl(imageUrl);
+                    const isImgur = /(^|\.)imgur\.com$/i.test(
+                      (() => {
+                        try {
+                          return new URL(previewUrl).hostname;
+                        } catch {
+                          return '';
+                        }
+                      })(),
+                    );
+                    return isSafeHttpsUrl(previewUrl) ? (
+                      <div className="overflow-hidden rounded-lg border border-white/12 bg-[#0E1117]">
+                        <div className="px-3 py-1.5 text-[11px] text-slate-400">Banner Preview</div>
+                        <SafeMediaImage
+                          src={previewUrl}
+                          alt="Ad banner preview"
+                          className="h-36 w-full object-contain bg-[#5e6a7c] p-1"
+                        />
+                        {isImgur && (
+                          <div className="border-t border-white/10 px-3 py-1.5 text-[11px] text-amber-200/90">
+                            Tip: Imgur blocks some regions and non-direct album links (/a/...). If this preview does not show, use a direct .png, .gif, or .webp link from Postimages, Cloudinary, Dropbox, Drive, or GitHub.
+                          </div>
+                        )}
+                      </div>
+                    ) : null;
+                  })()}
 
                   {formError && (
                     <div className="rounded-lg border border-red-500/35 bg-red-500/10 px-3 py-2 text-xs text-red-300">
@@ -724,7 +744,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                               <SafeMediaImage
                                 src={ad.imageUrl}
                                 alt={ad.brandName}
-                                className="h-20 w-36 shrink-0 rounded-lg border border-white/10 object-cover bg-[#0E1117]"
+                                className="h-20 w-36 shrink-0 rounded-lg border border-white/15 object-contain bg-[#5e6a7c] p-1"
                               />
                               <div className="flex-1 min-w-0">
                                 <div className="flex flex-wrap items-center gap-2">
@@ -859,7 +879,7 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
                               <SafeMediaImage
                                 src={ad.imageUrl}
                                 alt={ad.brandName}
-                                className="h-20 w-36 shrink-0 rounded-lg border border-white/10 object-cover bg-[#0E1117]"
+                                className="h-20 w-36 shrink-0 rounded-lg border border-white/15 object-contain bg-[#5e6a7c] p-1"
                               />
                               <div className="flex-1 min-w-0">
                                 <div className="flex flex-wrap items-center gap-2">

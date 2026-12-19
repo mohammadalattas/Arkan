@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { getImageProxyUrl, isSafeHttpsMediaUrl, normalizeMediaUrl } from './mediaUrl';
+import { CanvasMediaFrame, loadCanvasMedia } from './animatedCanvasMedia';
+import { isSafeHttpsMediaUrl, normalizeFlexibleHttpsUrl } from './mediaUrl';
 import { ArenaId, CharacterConfig, SponsoredAd } from './types';
 
 function createCanvas(width = 512, height = width): [HTMLCanvasElement, CanvasRenderingContext2D] {
@@ -90,42 +91,46 @@ function heightCanvasToNormalTexture(
   return finalizeTexture(outCanvas, anisotropy, false, repeatX, repeatY);
 }
 
-function loadCanvasSafeImage(rawUrl: string, onLoad: (img: HTMLImageElement) => void): void {
-  const normalized = normalizeMediaUrl(rawUrl || '');
-  if (!normalized) return;
-  const isHttps = isSafeHttpsMediaUrl(normalized);
-  const isLocal = normalized.startsWith('/') || normalized.startsWith('./');
-  if (!isHttps && !isLocal) return;
-
-  const img = new Image();
-  img.crossOrigin = 'anonymous';
-  img.referrerPolicy = 'no-referrer';
-  let triedProxy = false;
-  img.onload = () => onLoad(img);
-  img.onerror = () => {
-    if (!triedProxy && isHttps) {
-      triedProxy = true;
-      const proxyUrl = getImageProxyUrl(normalized);
-      if (proxyUrl) {
-        img.src = proxyUrl;
-      }
-    }
-  };
-  img.src = normalized;
+export interface DynamicCanvasTexture {
+  texture: THREE.CanvasTexture;
+  update: (dt: number) => void;
+  dispose: () => void;
 }
 
-function drawImageCover(
+function drawImageContain(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  frame: CanvasMediaFrame,
   dx: number,
   dy: number,
   dw: number,
   dh: number,
 ): void {
-  const iw = img.naturalWidth || img.width;
-  const ih = img.naturalHeight || img.height;
+  const iw = frame.width;
+  const ih = frame.height;
   if (!iw || !ih) {
-    ctx.drawImage(img, dx, dy, dw, dh);
+    ctx.drawImage(frame.source, dx, dy, dw, dh);
+    return;
+  }
+  const scale = Math.min(dw / iw, dh / ih);
+  const rw = iw * scale;
+  const rh = ih * scale;
+  const rx = dx + (dw - rw) / 2;
+  const ry = dy + (dh - rh) / 2;
+  ctx.drawImage(frame.source, rx, ry, rw, rh);
+}
+
+function drawImageCover(
+  ctx: CanvasRenderingContext2D,
+  frame: CanvasMediaFrame,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+): void {
+  const iw = frame.width;
+  const ih = frame.height;
+  if (!iw || !ih) {
+    ctx.drawImage(frame.source, dx, dy, dw, dh);
     return;
   }
   const srcRatio = iw / ih;
@@ -141,7 +146,32 @@ function drawImageCover(
     sh = iw / dstRatio;
     sy = (ih - sh) / 2;
   }
-  ctx.drawImage(img, sx, sy, sw, sh, dx, dy, dw, dh);
+  ctx.drawImage(frame.source, sx, sy, sw, sh, dx, dy, dw, dh);
+}
+
+function drawImageFit(
+  ctx: CanvasRenderingContext2D,
+  frame: CanvasMediaFrame,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number,
+): void {
+  const iw = frame.width;
+  const ih = frame.height;
+  if (!iw || !ih) {
+    ctx.drawImage(frame.source, dx, dy, dw, dh);
+    return;
+  }
+  const srcRatio = iw / ih;
+  const dstRatio = dw / dh;
+  const ratioDiff = Math.max(srcRatio / dstRatio, dstRatio / srcRatio);
+  // Use cover when proportions are reasonably close; contain when very wide/tall so emblems/text aren't cropped
+  if (ratioDiff <= 1.65) {
+    drawImageCover(ctx, frame, dx, dy, dw, dh);
+  } else {
+    drawImageContain(ctx, frame, dx, dy, dw, dh);
+  }
 }
 
 export interface PBRMapSet {
@@ -1146,17 +1176,19 @@ export function createGloveCrestTexture(
 }
 
 /**
- * Generates dynamic 3D Arena Sponsored Billboard texture.
+ * Generates dynamic 3D Arena Sponsored Billboard texture (supports static images & animated GIF/WebP/APNG).
  */
 export function createSponsorBillboardTexture(
   ad: SponsoredAd | null,
   slotLabel: string,
   anisotropy: number,
-): THREE.CanvasTexture {
+): DynamicCanvasTexture {
   const [canvas, ctx] = createCanvas(512, 256);
   const tex = finalizeTexture(canvas, anisotropy, true, 1, 1);
+  let disposed = false;
 
-  const drawBase = (loadedImg?: HTMLImageElement) => {
+  const drawBase = (loadedFrame?: CanvasMediaFrame) => {
+    if (disposed) return;
     const bg = ctx.createLinearGradient(0, 0, 512, 256);
     if (ad) {
       bg.addColorStop(0, '#0f172a');
@@ -1168,13 +1200,20 @@ export function createSponsorBillboardTexture(
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, 512, 256);
 
-    if (loadedImg) {
+    if (loadedFrame) {
       ctx.save();
+      // Mid-slate backing keeps both dark and white transparent PNG logos legible
+      const plateGrad = ctx.createLinearGradient(16, 16, 16, 240);
+      plateGrad.addColorStop(0, '#6e7a8c');
+      plateGrad.addColorStop(1, '#525e70');
+      ctx.fillStyle = plateGrad;
+      ctx.fillRect(16, 16, 224, 224);
       ctx.beginPath();
-      ctx.rect(16, 16, 220, 224);
+      ctx.rect(16, 16, 224, 224);
       ctx.clip();
-      ctx.globalAlpha = 0.94;
-      drawImageCover(ctx, loadedImg, 16, 16, 220, 224);
+      ctx.globalAlpha = 1;
+      // Preserve full banner/logo/GIF content without cropping edges
+      drawImageContain(ctx, loadedFrame, 20, 20, 216, 216);
       ctx.restore();
     }
 
@@ -1183,7 +1222,7 @@ export function createSponsorBillboardTexture(
     ctx.strokeRect(6, 6, 500, 244);
 
     if (ad) {
-      const textX = loadedImg ? 252 : 34;
+      const textX = loadedFrame ? 256 : 34;
       ctx.fillStyle = '#f59e0b';
       ctx.font = '700 17px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'left';
@@ -1198,7 +1237,7 @@ export function createSponsorBillboardTexture(
       const tag = ad.tagline || 'Championship Arena Partner';
       ctx.fillText(tag.slice(0, 28), textX, 162);
 
-      let host = 'arken-sponsor';
+      let host = 'arkan-sponsor';
       try {
         host = new URL(ad.linkUrl).hostname.replace(/^www\./, '');
       } catch {
@@ -1229,15 +1268,28 @@ export function createSponsorBillboardTexture(
 
   drawBase();
 
-  if (ad?.imageUrl && isSafeHttpsMediaUrl(ad.imageUrl)) {
-    loadCanvasSafeImage(ad.imageUrl, (img) => drawBase(img));
-  }
+  const normalizedAdImage = ad?.imageUrl ? normalizeFlexibleHttpsUrl(ad.imageUrl) : '';
+  const mediaHandle =
+    normalizedAdImage && isSafeHttpsMediaUrl(normalizedAdImage)
+      ? loadCanvasMedia(normalizedAdImage, (frame) => drawBase(frame))
+      : null;
 
-  return tex;
+  return {
+    texture: tex,
+    update: (dt: number) => {
+      if (!disposed) mediaHandle?.tick(dt);
+    },
+    dispose: () => {
+      disposed = true;
+      mediaHandle?.dispose();
+      tex.dispose();
+    },
+  };
 }
 
 /**
- * Generates dynamic 3D Arena Entrance/Victory Flag & Portrait Banner texture for a fighter.
+ * Generates dynamic 3D Arena Entrance/Victory Flag & Portrait Banner texture for a fighter
+ * (supports static images & animated GIF/WebP/APNG).
  */
 export function createFlagBannerTexture(
   countryCode: string,
@@ -1245,14 +1297,16 @@ export function createFlagBannerTexture(
   customFlagUrl: string,
   portraitUrl: string,
   anisotropy: number,
-): THREE.CanvasTexture {
+): DynamicCanvasTexture {
   const [canvas, ctx] = createCanvas(512, 320);
   const tex = finalizeTexture(canvas, anisotropy, true, 1, 1);
+  let disposed = false;
 
-  let loadedFlag: HTMLImageElement | undefined;
-  let loadedPortrait: HTMLImageElement | undefined;
+  let loadedFlag: CanvasMediaFrame | undefined;
+  let loadedPortrait: CanvasMediaFrame | undefined;
 
   const drawFlag = () => {
+    if (disposed) return;
     const grad = ctx.createLinearGradient(0, 0, 512, 320);
     grad.addColorStop(0, '#0f172a');
     grad.addColorStop(0.5, '#1e293b');
@@ -1265,9 +1319,9 @@ export function createFlagBannerTexture(
       ctx.beginPath();
       ctx.rect(0, 0, 512, 240);
       ctx.clip();
-      drawImageCover(ctx, loadedFlag, 0, 0, 512, 240);
+      drawImageFit(ctx, loadedFlag, 0, 0, 512, 240);
       ctx.restore();
-      ctx.fillStyle = 'rgba(8, 10, 16, 0.36)';
+      ctx.fillStyle = 'rgba(8, 10, 16, 0.24)';
       ctx.fillRect(0, 0, 512, 240);
     } else {
       ctx.fillStyle = '#f59e0b';
@@ -1282,14 +1336,14 @@ export function createFlagBannerTexture(
     ctx.fillRect(cardX, cardY, cardW, cardH);
 
     if (loadedPortrait) {
-      const iw = loadedPortrait.naturalWidth || 1024;
-      const ih = loadedPortrait.naturalHeight || 1024;
+      const iw = loadedPortrait.width || 1024;
+      const ih = loadedPortrait.height || 1024;
       ctx.save();
       ctx.beginPath();
       ctx.rect(cardX + 3, cardY + 3, cardW - 6, cardH - 6);
       ctx.clip();
       ctx.drawImage(
-        loadedPortrait,
+        loadedPortrait.source,
         iw * 0.16,
         ih * 0.02,
         iw * 0.68,
@@ -1321,7 +1375,7 @@ export function createFlagBannerTexture(
       ctx.font = '700 20px "Plus Jakarta Sans", sans-serif';
       ctx.fillText('ARKAN FIGHTER', rightCenter, 186);
     } else {
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.72)';
       ctx.fillRect(216, 72, 260, 108);
       ctx.strokeStyle = 'rgba(251, 191, 36, 0.7)';
       ctx.lineWidth = 2;
@@ -1348,21 +1402,36 @@ export function createFlagBannerTexture(
 
   drawFlag();
 
-  if (customFlagUrl && isSafeHttpsMediaUrl(customFlagUrl)) {
-    loadCanvasSafeImage(customFlagUrl, (img) => {
-      loadedFlag = img;
-      drawFlag();
-    });
-  }
+  const normalizedFlagUrl = customFlagUrl ? normalizeFlexibleHttpsUrl(customFlagUrl) : '';
+  const flagHandle =
+    normalizedFlagUrl && isSafeHttpsMediaUrl(normalizedFlagUrl)
+      ? loadCanvasMedia(normalizedFlagUrl, (frame) => {
+          loadedFlag = frame;
+          drawFlag();
+        })
+      : null;
 
-  if (portraitUrl) {
-    loadCanvasSafeImage(portraitUrl, (img) => {
-      loadedPortrait = img;
-      drawFlag();
-    });
-  }
+  const portraitHandle = portraitUrl
+    ? loadCanvasMedia(portraitUrl, (frame) => {
+        loadedPortrait = frame;
+        drawFlag();
+      })
+    : null;
 
-  return tex;
+  return {
+    texture: tex,
+    update: (dt: number) => {
+      if (disposed) return;
+      flagHandle?.tick(dt);
+      portraitHandle?.tick(dt);
+    },
+    dispose: () => {
+      disposed = true;
+      flagHandle?.dispose();
+      portraitHandle?.dispose();
+      tex.dispose();
+    },
+  };
 }
 
 export function createStreetAsphaltPBR(anisotropy: number): PBRMapSet {

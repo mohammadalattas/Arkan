@@ -918,7 +918,7 @@ export const AdminModerationModal: React.FC<{
                           <SafeMediaImage
                             src={rep.previewUrl}
                             alt="Reported content preview"
-                            className="h-20 w-32 shrink-0 rounded-lg border border-white/12 object-cover bg-[#0E1117]"
+                            className="h-20 w-32 shrink-0 rounded-lg border border-white/12 object-contain bg-[#0E1117]"
                           />
                         ) : (
                           <div className="flex h-20 w-32 shrink-0 flex-col items-center justify-center rounded-lg border border-white/12 bg-[#0E1117] px-2 text-center text-[11px] text-slate-400">

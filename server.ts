@@ -134,6 +134,42 @@ function normalizePublicMediaUrl(rawUrl: string): string {
     }
   }
 
+  if (host === 'giphy.com' || host === 'www.giphy.com') {
+    const gifMatch = parsed.pathname.match(/^\/(?:gifs|clips|embed)\/(?:[^/]*-)?([a-zA-Z0-9]+)\/?$/);
+    if (gifMatch?.[1]) {
+      return `https://media.giphy.com/media/${encodeURIComponent(gifMatch[1])}/giphy.gif`;
+    }
+  }
+
+  if (host === 'i.imgur.com') {
+    const gifvMatch = parsed.pathname.match(/^\/([a-zA-Z0-9]{5,12})\.gifv$/i);
+    if (gifvMatch?.[1]) {
+      return `https://i.imgur.com/${encodeURIComponent(gifvMatch[1])}.gif`;
+    }
+  }
+
+  if (host === 'imgur.com' || host === 'www.imgur.com' || host === 'm.imgur.com') {
+    const directExtMatch = parsed.pathname.match(
+      /^\/([a-zA-Z0-9]{5,12})\.(png|jpe?g|gif|gifv|webp|apng)$/i,
+    );
+    if (directExtMatch?.[1] && directExtMatch?.[2]) {
+      const ext = directExtMatch[2].toLowerCase() === 'gifv' ? 'gif' : directExtMatch[2].toLowerCase();
+      return `https://i.imgur.com/${encodeURIComponent(directExtMatch[1])}.${ext}`;
+    }
+    const singleMatch = parsed.pathname.match(/^\/([a-zA-Z0-9]{5,12})\/?$/);
+    if (singleMatch?.[1]) {
+      return `https://i.imgur.com/${encodeURIComponent(singleMatch[1])}.png`;
+    }
+    if (!/^\/a\//i.test(parsed.pathname)) {
+      const galleryOrSlugMatch = parsed.pathname.match(
+        /^\/(?:gallery|t\/[^/]+)\/(?:[a-zA-Z0-9_%-]+-)?([a-zA-Z0-9]{5,12})\/?$/,
+      ) || parsed.pathname.match(/^\/[a-zA-Z0-9_%-]+-([a-zA-Z0-9]{5,12})\/?$/);
+      if (galleryOrSlugMatch?.[1]) {
+        return `https://i.imgur.com/${encodeURIComponent(galleryOrSlugMatch[1])}.png`;
+      }
+    }
+  }
+
   return parsed.toString();
 }
 
@@ -211,6 +247,11 @@ async function validatePublicMediaTarget(rawUrl: string): Promise<URL | null> {
 
 function detectImageMimeFromBuffer(buf: Buffer): string | null {
   if (buf.byteLength >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    // Check for APNG animation control chunk (acTL) within first 64KB
+    const scanLen = Math.min(buf.byteLength, 65536);
+    if (buf.subarray(0, scanLen).includes(Buffer.from('acTL', 'ascii'))) {
+      return 'image/apng';
+    }
     return 'image/png';
   }
   if (buf.byteLength >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
@@ -232,16 +273,93 @@ function detectImageMimeFromBuffer(buf: Buffer): string | null {
   if (buf.byteLength >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00) {
     return 'image/x-icon';
   }
+  if (buf.byteLength >= 4 && buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x02 && buf[3] === 0x00) {
+    return 'image/x-icon';
+  }
+  if (
+    buf.byteLength >= 4 &&
+    ((buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00) ||
+      (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a))
+  ) {
+    return 'image/tiff';
+  }
   if (buf.byteLength >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
     const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
     if (brand === 'avif' || brand === 'avis') return 'image/avif';
-    if (brand === 'heic' || brand === 'heix' || brand === 'mif1') return 'image/heic';
+    if (brand === 'heic' || brand === 'heix' || brand === 'hevc' || brand === 'hevx' || brand === 'mif1' || brand === 'msf1') {
+      return 'image/heic';
+    }
   }
-  const headText = buf.subarray(0, Math.min(buf.byteLength, 512)).toString('utf8').trimStart();
-  if (/^(<\?xml[^>]*>\s*)?(<!DOCTYPE\s+svg[^>]*>\s*)?<svg[\s>]/i.test(headText)) {
+  const headText = buf.subarray(0, Math.min(buf.byteLength, 2048)).toString('utf8').trimStart();
+  if (/^(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*(?:<!DOCTYPE\s+svg[^>]*>\s*)?<svg[\s>]/i.test(headText)) {
     return 'image/svg+xml';
   }
   return null;
+}
+
+function canonicalizeDeclaredImageMime(declared: string): string | null {
+  switch (declared) {
+    case 'image/png':
+    case 'image/x-png':
+      return 'image/png';
+    case 'image/apng':
+      return 'image/apng';
+    case 'image/jpeg':
+    case 'image/jpg':
+    case 'image/pjpeg':
+      return 'image/jpeg';
+    case 'image/gif':
+      return 'image/gif';
+    case 'image/webp':
+      return 'image/webp';
+    case 'image/avif':
+      return 'image/avif';
+    case 'image/bmp':
+    case 'image/x-ms-bmp':
+    case 'image/x-bmp':
+      return 'image/bmp';
+    case 'image/svg+xml':
+    case 'image/svg':
+      return 'image/svg+xml';
+    case 'image/x-icon':
+    case 'image/vnd.microsoft.icon':
+    case 'image/ico':
+      return 'image/x-icon';
+    case 'image/heic':
+    case 'image/heif':
+      return declared;
+    case 'image/tiff':
+      return 'image/tiff';
+    default:
+      return null;
+  }
+}
+
+async function readResponseBytesBounded(response: Response, maxBytes: number): Promise<Buffer | null> {
+  if (!response.body) {
+    const ab = await response.arrayBuffer();
+    return ab.byteLength > maxBytes ? null : Buffer.from(ab);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+    throw new Error('Stream read error');
+  }
+  return Buffer.concat(chunks, total);
 }
 
 function detectAudioMimeFromBuffer(buf: Buffer, urlPath: string): string | null {
@@ -1044,69 +1162,106 @@ async function startServer() {
       return;
     }
 
-    const MAX_BYTES = 8 * 1024 * 1024;
-    try {
-      const result = await fetchValidatedUpstream(
-        target,
-        {
-          Accept: 'image/avif,image/webp,image/png,image/jpeg,image/gif,image/svg+xml,image/*;q=0.8,*/*;q=0.5',
-          'User-Agent': 'Mozilla/5.0 (compatible; ArkanArenaMedia/1.0)',
-        },
-        9000,
-      );
-      if ('errorStatus' in result) {
-        res.status(result.errorStatus).end(result.errorMessage);
-        return;
-      }
+    const MAX_BYTES = 20 * 1024 * 1024;
+    const reqHeaders = {
+      Accept:
+        'image/gif,image/webp,image/apng,image/avif,image/png,image/jpeg,image/svg+xml,image/*;q=0.8,*/*;q=0.5',
+      'User-Agent': 'Mozilla/5.0 (compatible; ArkanArenaMedia/1.0)',
+    };
 
+    const tryFetchImage = async (
+      urlTarget: URL,
+    ): Promise<
+      { buf: Buffer; mime: string } | { errorStatus: number; errorMessage: string; isHtml?: boolean }
+    > => {
+      const result = await fetchValidatedUpstream(urlTarget, reqHeaders, 12000);
+      if ('errorStatus' in result) {
+        return result;
+      }
       const upstream = result.response;
       if (!upstream.ok) {
         await upstream.body?.cancel().catch(() => {});
-        res.status(502).end('Failed to fetch upstream image');
-        return;
+        return { errorStatus: 502, errorMessage: 'Failed to fetch upstream image' };
       }
 
       const declaredType = (upstream.headers.get('content-type') || '')
         .split(';')[0]
         .trim()
         .toLowerCase();
-      const isAllowedDeclared =
-        /^image\/(png|jpe?g|webp|gif|avif|bmp|svg\+xml|x-icon|vnd\.microsoft\.icon|heic|heif)$/.test(
-          declaredType,
-        );
-      const isGenericBinary =
+      const canonicalDeclared = canonicalizeDeclaredImageMime(declaredType);
+      const isSniffable =
         !declaredType ||
         declaredType === 'application/octet-stream' ||
-        declaredType === 'binary/octet-stream';
+        declaredType === 'binary/octet-stream' ||
+        declaredType === 'text/plain' ||
+        declaredType === 'text/xml' ||
+        declaredType === 'application/xml';
 
-      if (!isAllowedDeclared && !isGenericBinary) {
+      if (!canonicalDeclared && !isSniffable) {
         await upstream.body?.cancel().catch(() => {});
-        res.status(415).end('Unsupported image content type');
-        return;
+        return {
+          errorStatus: 415,
+          errorMessage: 'Unsupported image content type',
+          isHtml: declaredType === 'text/html',
+        };
       }
 
       const contentLen = Number(upstream.headers.get('content-length') || '0');
       if (contentLen > MAX_BYTES) {
         await upstream.body?.cancel().catch(() => {});
-        res.status(413).end('Image too large');
+        return { errorStatus: 413, errorMessage: 'Image too large' };
+      }
+
+      const buf = await readResponseBytesBounded(upstream, MAX_BYTES);
+      if (!buf || buf.byteLength === 0) {
+        return { errorStatus: 413, errorMessage: 'Invalid image payload size' };
+      }
+
+      const sniffed = detectImageMimeFromBuffer(buf);
+      if (sniffed) {
+        return { buf, mime: sniffed };
+      }
+      // Reject HTML/script bodies even if upstream mislabeled them with an image Content-Type
+      const headLower = buf.subarray(0, Math.min(buf.byteLength, 256)).toString('utf8').trimStart().toLowerCase();
+      if (
+        headLower.startsWith('<!doctype html') ||
+        headLower.startsWith('<html') ||
+        headLower.startsWith('<script')
+      ) {
+        return { errorStatus: 415, errorMessage: 'Upstream returned HTML instead of an image', isHtml: true };
+      }
+      if (canonicalDeclared) {
+        return { buf, mime: canonicalDeclared };
+      }
+      return { errorStatus: 415, errorMessage: 'Payload is not a supported image format' };
+    };
+
+    try {
+      let outcome = await tryFetchImage(target);
+
+      // Google Drive /uc?export=download sometimes serves an HTML interstitial; fall back to validated thumbnail endpoint
+      if (
+        'errorStatus' in outcome &&
+        outcome.isHtml &&
+        target.hostname.toLowerCase() === 'drive.google.com' &&
+        target.searchParams.get('id')
+      ) {
+        const fileId = target.searchParams.get('id') || '';
+        const fallbackUrl = `https://drive.google.com/thumbnail?id=${encodeURIComponent(fileId)}&sz=w1600`;
+        const fallbackTarget = await validatePublicMediaTarget(fallbackUrl);
+        if (fallbackTarget) {
+          outcome = await tryFetchImage(fallbackTarget);
+        }
+      }
+
+      if ('errorStatus' in outcome) {
+        res.status(outcome.errorStatus).end(outcome.errorMessage);
         return;
       }
 
-      const buf = Buffer.from(await upstream.arrayBuffer());
-      if (buf.byteLength === 0 || buf.byteLength > MAX_BYTES) {
-        res.status(413).end('Invalid image payload size');
-        return;
-      }
-
-      const resolvedType = isAllowedDeclared ? declaredType : detectImageMimeFromBuffer(buf);
-      if (!resolvedType) {
-        res.status(415).end('Payload is not a supported image format');
-        return;
-      }
-
-      res.setHeader('Content-Type', resolvedType);
+      res.setHeader('Content-Type', outcome.mime);
       res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.status(200).send(buf);
+      res.status(200).send(outcome.buf);
     } catch {
       res.status(504).end('Image fetch error');
     }
@@ -1607,10 +1762,91 @@ async function startServer() {
     });
   });
 
-  // Vite middleware in dev, static SPA if dist/ exists, or standalone WebSocket status endpoint
+  // Serve built dist/ bundle when available to avoid 40+ unbundled dev requests triggering proxy 429 limits.
+  // Set VITE_DEV_MIDDLEWARE=true to force unbundled Vite middleware in local dev.
   const wsOnly = process.env.WS_ONLY === 'true';
+  const forceViteMiddleware = process.env.VITE_DEV_MIDDLEWARE === 'true';
+  const distPath = path.resolve(__dirname, 'dist');
+  const indexHtml = path.join(distPath, 'index.html');
+  const hasDistBuild = !wsOnly && fs.existsSync(indexHtml);
 
-  if (process.env.NODE_ENV !== 'production' && !wsOnly) {
+  if (hasDistBuild && !forceViteMiddleware) {
+    let cachedHtmlMtimeMs = -1;
+    let cachedServedHtml = '';
+    const getServedIndexHtml = (): string => {
+      const stat = fs.statSync(indexHtml);
+      if (cachedServedHtml && stat.mtimeMs === cachedHtmlMtimeMs) {
+        return cachedServedHtml;
+      }
+      let html = fs.readFileSync(indexHtml, 'utf8');
+      // Normalize relative build URLs to root-relative for Express SPA serving
+      html = html
+        .replace(/(href|src|content)="\.\/(assets\/|favicon|apple-touch-icon)/g, '$1="/$2')
+        .replace(
+          /<script(\s+type="module")\s+crossorigin(\s+src="\/assets\/[^"]+")/g,
+          '<script$1$2',
+        );
+      // Inline the compiled stylesheet so styles cannot drop out to unstyled HTML on proxy 429s
+      const assetsDir = path.resolve(distPath, 'assets');
+      html = html.replace(
+        /<link\s+rel="stylesheet"(?:\s+crossorigin)?\s+href="\/assets\/([^"]+\.css)"\s*\/?>/g,
+        (fullMatch, cssFileName: string) => {
+          const resolvedCss = path.resolve(assetsDir, cssFileName);
+          if (!resolvedCss.startsWith(assetsDir + path.sep) || !fs.existsSync(resolvedCss)) {
+            return fullMatch.replace(/\s+crossorigin/, '');
+          }
+          try {
+            const cssContent = fs.readFileSync(resolvedCss, 'utf8');
+            if (
+              cssContent.length > 0 &&
+              cssContent.length <= 512 * 1024 &&
+              !/<\/style/i.test(cssContent) &&
+              !/<\/head/i.test(cssContent)
+            ) {
+              return `<style>${cssContent}</style>`;
+            }
+          } catch {
+            // Fall back to external stylesheet link
+          }
+          return fullMatch.replace(/\s+crossorigin/, '');
+        },
+      );
+      cachedHtmlMtimeMs = stat.mtimeMs;
+      cachedServedHtml = html;
+      return cachedServedHtml;
+    };
+
+    app.use(
+      '/assets',
+      express.static(path.join(distPath, 'assets'), {
+        maxAge: '7d',
+        etag: true,
+        setHeaders: (res, filePath) => {
+          // Content-hashed JS/CSS bundles are safe to cache long-term
+          if (/-[A-Za-z0-9_-]{8}\.(js|css|wasm)$/.test(path.basename(filePath))) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      }),
+    );
+    app.use('/assets', (_req, res) => {
+      res.status(404).end('Asset not found');
+    });
+    app.use(express.static(distPath, { index: false, maxAge: '1h', etag: true }));
+    app.get('*', (req, res, next) => {
+      if (req.path.startsWith('/api/') || req.path === '/ws') {
+        next();
+        return;
+      }
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      try {
+        res.send(getServedIndexHtml());
+      } catch {
+        res.sendFile(indexHtml);
+      }
+    });
+  } else if (process.env.NODE_ENV !== 'production' && !wsOnly) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -1618,23 +1854,14 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(__dirname, 'dist');
-    const indexHtml = path.join(distPath, 'index.html');
-    if (!wsOnly && fs.existsSync(indexHtml)) {
-      app.use(express.static(distPath));
-      app.get('*', (_req, res) => {
-        res.sendFile(indexHtml);
+    app.get('/', (_req, res) => {
+      res.json({
+        ok: true,
+        service: 'arkan-pvp-ws',
+        wsPath: '/ws',
+        healthPath: '/api/health',
       });
-    } else {
-      app.get('/', (_req, res) => {
-        res.json({
-          ok: true,
-          service: 'arkan-pvp-ws',
-          wsPath: '/ws',
-          healthPath: '/api/health',
-        });
-      });
-    }
+    });
   }
 
   const PORT = Number(process.env.PORT) || 3000;
@@ -1657,6 +1884,10 @@ async function startServer() {
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
 
 startServer().catch((err) => {
   console.error('Failed to start server:', err);

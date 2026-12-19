@@ -540,9 +540,7 @@ function ArkanAppInner() {
     });
 
     engineRef.current = engine;
-    if (activeAds.length > 0) {
-      engine.setSponsoredAds(activeAds);
-    }
+    engine.setSponsoredAds(activeAds);
 
     return () => {
       engine.dispose();

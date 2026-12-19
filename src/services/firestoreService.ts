@@ -167,8 +167,8 @@ function normalizeAd(id: string, raw: Partial<SponsoredAd>): SponsoredAd {
     targetPlayerName: raw.targetPlayerName || 'Fighter',
     brandName: raw.brandName || 'Brand',
     tagline: raw.tagline || '',
-    imageUrl: raw.imageUrl || '',
-    linkUrl: raw.linkUrl || '',
+    imageUrl: sanitizeOptionalHttpsUrl(typeof raw.imageUrl === 'string' ? raw.imageUrl : ''),
+    linkUrl: sanitizeOptionalHttpsUrl(typeof raw.linkUrl === 'string' ? raw.linkUrl : ''),
     priceUsd,
     platformFeeUsd:
       typeof raw.platformFeeUsd === 'number' && Number.isFinite(raw.platformFeeUsd)
@@ -955,15 +955,20 @@ export async function updatePlayerProfile(
     const accStatus = lastRawForDiag ? String(lastRawForDiag.accountStatus ?? 'missing') : 'n/a';
     const flagStatus = lastRawForDiag ? String(lastRawForDiag.flagStatus ?? 'missing') : 'n/a';
     const songStatus = lastRawForDiag ? String(lastRawForDiag.songStatus ?? 'missing') : 'n/a';
+    const payOk = safePaymentLink === '' || (/^https:\/\//.test(safePaymentLink) && safePaymentLink.length >= 8 && safePaymentLink.length <= 500);
+    const flagOk = safeFlag === '' || (/^https:\/\//.test(safeFlag) && safeFlag.length >= 8 && safeFlag.length <= 500);
+    const songOk = safeSong === '' || (/^https:\/\//.test(safeSong) && safeSong.length >= 8 && safeSong.length <= 500);
+    const ccOk = /^[A-Z]{2}$/.test(country.code) && country.name.length >= 2 && country.name.length <= 48;
     const parts = [
       `stage=${stage}`,
       `docExists=${lastDocExists === null ? 'unknown' : String(lastDocExists)}`,
       `admin=${lastIsAdmin ? 'yes' : 'no'}`,
       `emailVerified=${String(Boolean(currentUser?.emailVerified))}`,
       `price=${safePrice}`,
-      `payLen=${safePaymentLink.length}`,
-      `flagLen=${safeFlag.length}`,
-      `songLen=${safeSong.length}`,
+      `payLen=${safePaymentLink.length}(${payOk ? 'ok' : 'bad'})`,
+      `flagLen=${safeFlag.length}(${flagOk ? 'ok' : 'bad'})`,
+      `songLen=${safeSong.length}(${songOk ? 'ok' : 'bad'})`,
+      `cc=${country.code}(${ccOk ? 'ok' : 'bad'})`,
       `nameLen=${safeName.length}`,
       `titleLen=${safeTitle.length}`,
     ];

@@ -161,27 +161,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top))' }}
         >
           <div className="flex items-center gap-1.5 min-w-0">
-            <svg
-              width="30"
-              height="30"
-              viewBox="0 0 44 44"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-              aria-hidden="true"
-              className="shrink-0"
-            >
-              <polygon
-                points="22,2 41,12 41,32 22,42 3,32 3,12"
-                fill="#151921"
-                stroke="#F59E0B"
-                strokeWidth="2.4"
-              />
-              <path
-                d="M22 10L31 31H26.4L24.5 26.2H19.5L17.6 31H13L22 10ZM22 16.8L20.4 22.4H23.6L22 16.8Z"
-                fill="#F8FAFC"
-              />
-              <rect x="15" y="34" width="14" height="2.4" fill="#EF4444" />
-            </svg>
+            <img
+              src={`${import.meta.env.BASE_URL}assets/aistudio/Designer_9ed30c91.png`}
+              alt="ARKAN logo"
+              className="w-8 h-8 object-contain shrink-0 drop-shadow-[0_1px_4px_rgba(245,158,11,0.35)]"
+            />
             <h1 className="font-display text-xl sm:text-2xl font-extrabold tracking-wider text-white leading-none whitespace-nowrap">
               ARKAN
             </h1>
@@ -774,27 +758,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
       {/* Top Navigation & Account Bar */}
       <div className="relative z-10 flex flex-wrap items-start justify-between gap-3">
         <div className="pointer-events-auto flex items-center gap-3">
-          <svg
-            width="42"
-            height="42"
-            viewBox="0 0 44 44"
-            fill="none"
-            xmlns="http://www.w3.org/2000/svg"
-            aria-hidden="true"
-            className="shrink-0"
-          >
-            <polygon
-              points="22,2 41,12 41,32 22,42 3,32 3,12"
-              fill="#151921"
-              stroke="#F59E0B"
-              strokeWidth="2.2"
-            />
-            <path
-              d="M22 10L31 31H26.4L24.5 26.2H19.5L17.6 31H13L22 10ZM22 16.8L20.4 22.4H23.6L22 16.8Z"
-              fill="#F8FAFC"
-            />
-            <rect x="15" y="34" width="14" height="2.4" fill="#EF4444" />
-          </svg>
+          <img
+            src={`${import.meta.env.BASE_URL}assets/aistudio/Designer_9ed30c91.png`}
+            alt="ARKAN logo"
+            className="w-11 h-11 md:w-12 md:h-12 object-contain shrink-0 drop-shadow-[0_2px_8px_rgba(245,158,11,0.35)]"
+          />
           <div>
             <div className="flex items-center gap-2">
               <h1 className="font-display text-3xl md:text-4xl font-extrabold tracking-wider text-white leading-none">

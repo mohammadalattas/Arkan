@@ -468,14 +468,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               )}
             </div>
             <p className="mt-1 text-[11px] text-slate-400">
-              Paste any https:// image link (.png, .jpg, .webp, .svg, .gif, Dropbox, Google Drive) for your personal or country flag banner. Must not contain nudity or bad language.
+              Paste any https:// image link (.png, .jpg, .webp, .svg, .gif, Giphy, Dropbox, Google Drive) for your personal or country flag banner. Must not contain nudity or bad language.
             </p>
             <input
               type="text"
               maxLength={500}
               value={flagImageUrl}
               onChange={(e) => setFlagImageUrl(e.target.value)}
-              placeholder="https://example.com/my-flag.png (optional)"
+              placeholder="https://example.com/my-flag.gif (optional)"
               className="mt-2.5 w-full rounded-lg border border-white/12 bg-[#0E1117] px-3 py-2 text-xs text-white focus:border-amber-400 focus:outline-none"
             />
             {isSafeHttpsUrl(normalizedFlagPreview) && (
@@ -483,7 +483,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 <SafeMediaImage
                   src={normalizedFlagPreview}
                   alt="Custom flag preview"
-                  className="h-14 w-24 rounded-md border border-white/15 object-cover bg-[#0E1117]"
+                  className="h-14 w-24 rounded-md border border-white/15 object-contain bg-[#0E1117]"
                 />
                 <span className="text-[11px] text-slate-400">
                   Displayed on your corner flagpole when you enter or win!

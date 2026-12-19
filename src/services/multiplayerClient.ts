@@ -10,7 +10,7 @@ import {
   RoomState,
   RoomSummary,
 } from '../game/types';
-import { normalizeMediaUrl } from '../game/mediaUrl';
+import { normalizeFlexibleHttpsUrl } from '../game/mediaUrl';
 
 export interface ServerGlbModelSummary {
   characterId: GlbSlotId;
@@ -289,11 +289,11 @@ export class MultiplayerClient {
         countryName: params.profile.countryName,
         flagImageUrl:
           params.profile.flagStatus === 'active'
-            ? normalizeMediaUrl(params.profile.flagImageUrl)
+            ? normalizeFlexibleHttpsUrl(params.profile.flagImageUrl)
             : '',
         entranceSongUrl:
           params.profile.songStatus === 'active'
-            ? normalizeMediaUrl(params.profile.entranceSongUrl)
+            ? normalizeFlexibleHttpsUrl(params.profile.entranceSongUrl)
             : '',
         entranceSongTitle:
           params.profile.songStatus === 'active'
@@ -313,9 +313,9 @@ export class MultiplayerClient {
         countryCode: profile.countryCode,
         countryName: profile.countryName,
         flagImageUrl:
-          profile.flagStatus === 'active' ? normalizeMediaUrl(profile.flagImageUrl) : '',
+          profile.flagStatus === 'active' ? normalizeFlexibleHttpsUrl(profile.flagImageUrl) : '',
         entranceSongUrl:
-          profile.songStatus === 'active' ? normalizeMediaUrl(profile.entranceSongUrl) : '',
+          profile.songStatus === 'active' ? normalizeFlexibleHttpsUrl(profile.entranceSongUrl) : '',
         entranceSongTitle:
           profile.songStatus === 'active' ? profile.entranceSongTitle : 'Arkan Arena Walkout',
       },

@@ -8,6 +8,7 @@ import {
   createRingCanvasPBR,
   createSponsorBillboardTexture,
   createStreetAsphaltPBR,
+  DynamicCanvasTexture,
   PBRMapSet,
 } from './textures';
 
@@ -1675,6 +1676,9 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     [boardDist, 3.6, 0, -Math.PI / 2, 'EAST BOARD'],
   ];
 
+  const billboardHandles: DynamicCanvasTexture[] = [];
+  const flagHandles: DynamicCanvasTexture[] = [];
+
   billboardPositions.forEach(([bx, by, bz, rotY, label]) => {
     const bGroup = new THREE.Group();
     bGroup.position.set(bx, by, bz);
@@ -1691,9 +1695,9 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     casing.castShadow = true;
     bGroup.add(casing);
 
-    const initTex = createSponsorBillboardTexture(null, label, maxAnisotropy);
-    dynamicTextures.push(initTex);
-    const faceMat = trackMat(new THREE.MeshBasicMaterial({ map: initTex }));
+    const initHandle = createSponsorBillboardTexture(null, label, maxAnisotropy);
+    billboardHandles.push(initHandle);
+    const faceMat = trackMat(new THREE.MeshBasicMaterial({ map: initHandle.texture }));
     const screen = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(5.9, 2.85)), faceMat);
     screen.position.z = 0.13;
     bGroup.add(screen);
@@ -1729,20 +1733,20 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     finial.position.y = 6.26;
     fGroup.add(finial);
 
-    const initFlagTex = createFlagBannerTexture(
+    const initFlagHandle = createFlagBannerTexture(
       idx % 2 === 0 ? 'AR' : 'VS',
       idx % 2 === 0 ? 'PLAYER 1' : 'CHALLENGER',
       '',
       '',
       maxAnisotropy,
     );
-    dynamicTextures.push(initFlagTex);
+    flagHandles.push(initFlagHandle);
 
     const flagMat = trackMat(
       new THREE.MeshStandardMaterial({
-        map: initFlagTex,
+        map: initFlagHandle.texture,
         emissive: new THREE.Color(0xffffff),
-        emissiveMap: initFlagTex,
+        emissiveMap: initFlagHandle.texture,
         emissiveIntensity: 0.14,
         roughness: 0.72,
         metalness: 0.02,
@@ -1760,50 +1764,38 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
   const crowd = createCheeringCrowd(crowdSlots, trackGeo, trackMat);
   group.add(crowd.group);
 
-  const billboardTextures = new Set<THREE.Texture>();
-  const flagTextures = new Set<THREE.Texture>();
-  dynamicTextures.forEach((tex, idx) => {
-    if (idx < billboardSlots.length) {
-      billboardTextures.add(tex);
-    } else {
-      flagTextures.add(tex);
-    }
-  });
-
   const setSponsoredAds = (ads: SponsoredAd[]) => {
     const active = ads.filter((a) => a.status === 'active');
-    const prevList = Array.from(billboardTextures);
-    billboardTextures.clear();
+    const prevHandles = billboardHandles.splice(0, billboardHandles.length);
     billboardSlots.forEach((slot, idx) => {
       const ad = active.length > 0 ? active[idx % active.length] : null;
-      const newTex = createSponsorBillboardTexture(ad, slot.label, maxAnisotropy);
-      billboardTextures.add(newTex);
-      slot.mat.map = newTex;
+      const newHandle = createSponsorBillboardTexture(ad, slot.label, maxAnisotropy);
+      billboardHandles.push(newHandle);
+      slot.mat.map = newHandle.texture;
       slot.mat.needsUpdate = true;
     });
-    prevList.forEach((t) => t.dispose());
+    prevHandles.forEach((h) => h.dispose());
   };
 
   const setFighterFlags = (flags: ArenaFlagDescriptor[]) => {
     if (flags.length === 0) return;
-    const prevList = Array.from(flagTextures);
-    flagTextures.clear();
+    const prevHandles = flagHandles.splice(0, flagHandles.length);
     flagPoles.forEach((pole, idx) => {
       const desc = flags[idx % flags.length];
       if (!desc) return;
-      const newTex = createFlagBannerTexture(
+      const newHandle = createFlagBannerTexture(
         desc.countryCode,
         desc.fighterName,
         desc.flagImageUrl,
         desc.portraitUrl || '',
         maxAnisotropy,
       );
-      flagTextures.add(newTex);
-      pole.mat.map = newTex;
-      pole.mat.emissiveMap = newTex;
+      flagHandles.push(newHandle);
+      pole.mat.map = newHandle.texture;
+      pole.mat.emissiveMap = newHandle.texture;
       pole.mat.needsUpdate = true;
     });
-    prevList.forEach((t) => t.dispose());
+    prevHandles.forEach((h) => h.dispose());
   };
 
   return {
@@ -1813,6 +1805,8 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
       flagPoles.forEach((fp, idx) => {
         fp.mesh.rotation.y = Math.sin(time * 3.1 + idx * 1.4) * 0.16;
       });
+      billboardHandles.forEach((h) => h.update(dt));
+      flagHandles.forEach((h) => h.update(dt));
       if (extraUpdate) extraUpdate(time, dt);
     },
     setSponsoredAds,
@@ -1826,8 +1820,9 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
       mapSets.forEach((ms) => ms.dispose());
-      billboardTextures.forEach((t) => t.dispose());
-      flagTextures.forEach((t) => t.dispose());
+      dynamicTextures.forEach((t) => t.dispose());
+      billboardHandles.forEach((h) => h.dispose());
+      flagHandles.forEach((h) => h.dispose());
     },
     backgroundHex,
     fogColorHex,

@@ -51,7 +51,58 @@ export function normalizeMediaUrl(rawUrl: string): string {
     }
   }
 
+  // Giphy page / embed links -> direct animated GIF URL
+  if (host === 'giphy.com' || host === 'www.giphy.com') {
+    const gifMatch = parsed.pathname.match(/^\/(?:gifs|clips|embed)\/(?:[^/]*-)?([a-zA-Z0-9]+)\/?$/);
+    if (gifMatch?.[1]) {
+      return `https://media.giphy.com/media/${encodeURIComponent(gifMatch[1])}/giphy.gif`;
+    }
+  }
+
+  // Imgur .gifv video wrapper links -> direct animated .gif
+  if (host === 'i.imgur.com') {
+    const gifvMatch = parsed.pathname.match(/^\/([a-zA-Z0-9]{5,12})\.gifv$/i);
+    if (gifvMatch?.[1]) {
+      return `https://i.imgur.com/${encodeURIComponent(gifvMatch[1])}.gif`;
+    }
+  }
+
+  // Imgur single-image page, extension-without-i-subdomain, and slug/gallery links -> direct i.imgur.com link
+  if (host === 'imgur.com' || host === 'www.imgur.com' || host === 'm.imgur.com') {
+    const directExtMatch = parsed.pathname.match(
+      /^\/([a-zA-Z0-9]{5,12})\.(png|jpe?g|gif|gifv|webp|apng)$/i,
+    );
+    if (directExtMatch?.[1] && directExtMatch?.[2]) {
+      const ext = directExtMatch[2].toLowerCase() === 'gifv' ? 'gif' : directExtMatch[2].toLowerCase();
+      return `https://i.imgur.com/${encodeURIComponent(directExtMatch[1])}.${ext}`;
+    }
+    const singleMatch = parsed.pathname.match(/^\/([a-zA-Z0-9]{5,12})\/?$/);
+    if (singleMatch?.[1]) {
+      return `https://i.imgur.com/${encodeURIComponent(singleMatch[1])}.png`;
+    }
+    if (!/^\/a\//i.test(parsed.pathname)) {
+      const galleryOrSlugMatch = parsed.pathname.match(
+        /^\/(?:gallery|t\/[^/]+)\/(?:[a-zA-Z0-9_%-]+-)?([a-zA-Z0-9]{5,12})\/?$/,
+      ) || parsed.pathname.match(/^\/[a-zA-Z0-9_%-]+-([a-zA-Z0-9]{5,12})\/?$/);
+      if (galleryOrSlugMatch?.[1]) {
+        return `https://i.imgur.com/${encodeURIComponent(galleryOrSlugMatch[1])}.png`;
+      }
+    }
+  }
+
   return parsed.toString();
+}
+
+export function isImgurUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const u = new URL(trimmed.startsWith('http') ? trimmed : `https://${trimmed}`);
+    const host = u.hostname.toLowerCase();
+    return host === 'imgur.com' || host.endsWith('.imgur.com');
+  } catch {
+    return false;
+  }
 }
 
 export function isSafeHttpsMediaUrl(rawUrl: string): boolean {

@@ -427,7 +427,7 @@ export const GameOverModal: React.FC<{
             <SafeMediaImage
               src={winnerFlagUrl}
               alt="Winner custom flag"
-              className="h-16 w-28 rounded-lg border border-amber-400/50 object-cover bg-[#0E1117]"
+              className="h-16 w-28 rounded-lg border border-amber-400/50 object-contain bg-[#0E1117]"
               fallback={
                 <div className="flex items-center gap-2 rounded-lg border border-white/12 bg-[#161B25] px-3 py-1.5 text-sm text-white">
                   <span className="text-xl">{country.flag}</span>

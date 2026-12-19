@@ -132,7 +132,7 @@ export const RankingsModal: React.FC<RankingsModalProps> = ({
                               <SafeMediaImage
                                 src={p.flagImageUrl}
                                 alt={`${p.displayName} custom flag`}
-                                className="h-5 w-8 rounded border border-white/15 object-cover bg-[#181D27]"
+                                className="h-5 w-8 rounded border border-white/15 object-contain bg-[#181D27]"
                                 fallback={<span className="text-base">{country.flag}</span>}
                               />
                             ) : (

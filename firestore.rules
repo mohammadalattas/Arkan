@@ -254,6 +254,17 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPlayerProfileFields(data) {
+      return data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40
+        && data.countryCode is string && data.countryCode.size() == 2 && data.countryCode.matches('^[A-Z]{2}$')
+        && data.countryName is string && data.countryName.size() >= 2 && data.countryName.size() <= 48
+        && data.adSlotPriceUsd is number && data.adSlotPriceUsd >= 1 && data.adSlotPriceUsd <= 100000
+        && (!('paymentLink' in data) || isOptionalHttpsUrl(data.paymentLink))
+        && isOptionalHttpsUrl(data.flagImageUrl)
+        && isOptionalHttpsUrl(data.entranceSongUrl)
+        && data.entranceSongTitle is string && data.entranceSongTitle.size() <= 60;
+    }
+
     function isValidPlayerPrivate(data, uid) {
       return data.keys().hasAll(['uid', 'email', 'photoURL', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'email', 'photoURL', 'createdAt', 'updatedAt'])
@@ -516,12 +527,24 @@ service cloud.firestore {
 
       allow update: if isValidId(uid)
         && isVerifiedUser()
-        && isValidPlayerProfile(incoming(), uid)
         && incoming().updatedAt == request.time
         && (
-          // Admin moderation, timed freeze, block, unblock, fee forgiveness & profile rescue
+          // Owner updates ONLY safe profile fields (immune to missing/legacy untouched fields)
           (
-            isAdmin()
+            isOwner(uid)
+            && !existingIsBlockedOrFrozen(existing())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'countryCode', 'countryName', 'adSlotPriceUsd', 'paymentLink',
+              'flagImageUrl', 'entranceSongUrl', 'entranceSongTitle', 'updatedAt'
+            ])
+            && isValidPlayerProfileFields(incoming())
+          )
+          || (
+            isValidPlayerProfile(incoming(), uid)
+            && (
+              // Admin moderation, timed freeze, block, unblock, fee forgiveness & profile rescue
+              (
+                isAdmin()
             && (
               !('createdAt' in existing())
               || !(existing().createdAt is timestamp)
@@ -708,6 +731,8 @@ service cloud.firestore {
             && ('songStatus' in existing())
             && existing().songStatus == 'active'
             && incoming().songStatus == 'flagged'
+          )
+            )
           )
         );
 
