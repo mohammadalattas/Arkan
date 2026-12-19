@@ -50,7 +50,10 @@ service cloud.firestore {
     }
 
     function isValidCharacterId(id) {
-      return id in ['asian', 'african', 'western', 'middle_eastern'];
+      return id in [
+        'asian', 'african', 'western', 'middle_eastern',
+        'minion_asian', 'minion_african', 'minion_western', 'minion_middle_eastern'
+      ];
     }
 
     function isValidChunkId(id) {
@@ -309,7 +312,7 @@ service cloud.firestore {
           'durationSec', 'participants', 'replayFrames', 'expiresAt', 'createdAt'
         ])
         && isValidId(data.createdByUid)
-        && data.arena in ['street', 'ring', 'mall', 'beach']
+        && data.arena in ['street', 'ring', 'mall', 'beach', 'town']
         && data.mode in ['1v1', '2v2', 'ffa']
         && data.isPvp is bool
         && data.winnerName is string && data.winnerName.size() >= 1 && data.winnerName.size() <= 48
@@ -436,7 +439,7 @@ service cloud.firestore {
     // Shared 3D Fighter Models (Publicly readable by all players; strictly Admin-only writes)
     match /characterModels/{characterId} {
       allow get: if isValidCharacterId(characterId);
-      allow list: if request.query.limit <= 10;
+      allow list: if request.query.limit <= 20;
 
       allow create: if isValidCharacterId(characterId)
         && isAdmin()

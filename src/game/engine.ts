@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ArenaBuildResult, buildArena } from './arenas';
+import { ArenaBuildResult, buildArena, TOWN_CORNERS, TownCornerLayout } from './arenas';
 import { soundEngine } from './audio';
 import {
   animateFighterRig,
@@ -36,6 +36,10 @@ import {
   ReplayFrame,
   RoomState,
   SponsoredAd,
+  TownHUDState,
+  TownMinimapUnit,
+  TownUnitRole,
+  TownUnitSummary,
 } from './types';
 import { multiplayerClient } from '../services/multiplayerClient';
 
@@ -99,6 +103,18 @@ interface FighterActor {
   limbsBroken: number;
   faceStompFinishers: number;
   highestStreakDamage: number;
+  role: TownUnitRole;
+  ownerMasterId: string;
+  cornerIndex: number;
+  unitLabel: string;
+  aiDifficultyOverride?: AiDifficultyId;
+  pantsColorOverride?: number;
+  pantsAccentOverride?: number;
+  scaleOverride?: number;
+  useMinionGlb?: boolean;
+  skipGlb?: boolean;
+  isHealing?: boolean;
+  healCalloutAccum?: number;
 }
 
 interface ImpactParticle {
@@ -164,7 +180,8 @@ export type TouchFightAction =
   | 'break'
   | 'stand'
   | 'run_toggle'
-  | 'stop';
+  | 'stop'
+  | 'switch_unit';
 
 const MAX_PARTICLES = 90;
 const _vec3 = new THREE.Vector3();
@@ -612,7 +629,11 @@ export class ArkanEngine {
 
   private findTrackTarget(player: FighterActor): FighterActor | null {
     const aliveEnemies = this.fighters.filter(
-      (f) => f.id !== player.id && f.team !== player.team && f.state !== 'ko',
+      (f) =>
+        f.id !== player.id &&
+        f.team !== player.team &&
+        f.state !== 'ko' &&
+        f.role !== 'healer',
     );
     if (aliveEnemies.length === 0) {
       this.lockedTargetId = null;
@@ -782,6 +803,9 @@ export class ArkanEngine {
         this.touchMove.x = 0;
         this.touchMove.y = 0;
         break;
+      case 'switch_unit':
+        this.switchTownUnit();
+        break;
     }
   }
 
@@ -855,6 +879,12 @@ export class ArkanEngine {
       e.preventDefault();
       this.exitPointerLockSafe();
       this.callbacks.onToggleScoreboard();
+      return;
+    }
+
+    if (code === 'KeyT' && !e.repeat && this.phase === 'playing' && this.config.arena === 'town') {
+      e.preventDefault();
+      this.switchTownUnit();
       return;
     }
 
@@ -967,7 +997,14 @@ export class ArkanEngine {
       const oldRig = f.rig;
       this.scene.remove(oldRig.root);
       oldRig.dispose();
-      const nextRig = createFighterRig(charCfg, teamRingColor, this.shadowTexture, maxAniso);
+      const nextRig = createFighterRig(charCfg, teamRingColor, this.shadowTexture, maxAniso, {
+        role: f.role,
+        pantsColorOverride: f.pantsColorOverride,
+        pantsAccentOverride: f.pantsAccentOverride,
+        scaleOverride: f.scaleOverride,
+        useMinionGlb: f.useMinionGlb,
+        skipGlb: f.skipGlb,
+      });
       nextRig.root.position.set(f.x, 0, f.z);
       nextRig.root.rotation.y = f.rotY;
       this.scene.add(nextRig.root);
@@ -985,6 +1022,66 @@ export class ArkanEngine {
       this.camera.add(this.fpRig.root);
     }
     this.syncFirstPersonVisibility();
+  }
+
+  public switchTownUnit(targetUnitId?: string): void {
+    if (this.config.arena !== 'town' || this.playMode !== 'solo' || this.phase !== 'playing') {
+      return;
+    }
+    const current = this.fighters.find((f) => f.isPlayer);
+    const ownerMasterId = current?.ownerMasterId || 'p1';
+    const playerMaster = this.fighters.find((f) => f.id === ownerMasterId && f.role === 'master');
+    if (!playerMaster || playerMaster.state === 'ko') {
+      return;
+    }
+
+    const switchables = this.fighters.filter(
+      (f) =>
+        f.ownerMasterId === ownerMasterId &&
+        f.state !== 'ko' &&
+        (f.role === 'master' || f.role === 'attacker' || f.role === 'defender'),
+    );
+    if (switchables.length <= 1) return;
+
+    let next: FighterActor | undefined;
+    if (targetUnitId) {
+      next = switchables.find((f) => f.id === targetUnitId);
+    }
+    if (!next) {
+      const idx = switchables.findIndex((f) => f.id === current?.id);
+      next = switchables[(idx + 1) % switchables.length];
+    }
+    if (!next || next.id === current?.id) return;
+
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+    for (const f of this.fighters) {
+      const nowPlayer = f.id === next.id;
+      f.isPlayer = nowPlayer;
+      const ringMat = f.rig.teamRing.material as THREE.MeshBasicMaterial;
+      if (ringMat && ringMat.color) {
+        ringMat.color.setHex(
+          nowPlayer
+            ? 0xf59e0b
+            : f.team === playerMaster.team
+              ? 0x10b981
+              : 0xef4444,
+        );
+      }
+    }
+
+    this.lockedTargetId = null;
+    this.cameraTurnTargetYaw = null;
+    this.cameraPitchTarget = null;
+    if (this.fpRig) {
+      this.camera.remove(this.fpRig.root);
+      this.fpRig.dispose();
+      this.fpRig = null;
+    }
+    this.fpRig = createFirstPersonRig(getCharacterConfig(next.characterId), maxAniso);
+    this.camera.add(this.fpRig.root);
+    this.syncFirstPersonVisibility();
+    this.spawnCallout(next.x, 2.0, next.z, `CONTROLLING ${next.unitLabel.toUpperCase()}`, '#10B981');
+    this.emitHud();
   }
 
   private resetMatchCounters(): void {
@@ -1505,7 +1602,15 @@ export class ArkanEngine {
     }
 
     this.renderer.toneMappingExposure =
-      arenaId === 'mall' ? 0.92 : arenaId === 'beach' ? 0.94 : arenaId === 'ring' ? 0.98 : 0.98;
+      arenaId === 'mall'
+        ? 0.92
+        : arenaId === 'beach'
+          ? 0.94
+          : arenaId === 'town'
+            ? 0.96
+            : arenaId === 'ring'
+              ? 0.98
+              : 0.98;
 
     this.scene.background = new THREE.Color(this.arenaBuild.backgroundHex);
     this.scene.fog = new THREE.Fog(
@@ -1540,20 +1645,43 @@ export class ArkanEngine {
     style?: FightStyleId;
     mode: MatchModeId;
     maxAniso: number;
+    role?: TownUnitRole;
+    ownerMasterId?: string;
+    cornerIndex?: number;
+    unitLabel?: string;
+    maxHp?: number;
+    aiDifficultyOverride?: AiDifficultyId;
+    pantsColorOverride?: number;
+    pantsAccentOverride?: number;
+    scaleOverride?: number;
+    useMinionGlb?: boolean;
+    skipGlb?: boolean;
   }): FighterActor {
     const charCfg = getCharacterConfig(params.charId);
+    const role: TownUnitRole = params.role ?? 'master';
     const teamRingColor = params.isPlayer
       ? 0xf59e0b
-      : params.mode === '2v2' && params.team === 0
+      : role === 'healer'
         ? 0x10b981
-        : params.mode === 'ffa'
-          ? [0xf59e0b, 0xef4444, 0x38bdf8, 0xa855f7][params.team % 4]
-          : 0xef4444;
+        : params.mode === '2v2' && params.team === 0
+          ? 0x10b981
+          : params.mode === 'ffa'
+            ? [0xf59e0b, 0xef4444, 0x38bdf8, 0xa855f7][params.team % 4]
+            : 0xef4444;
 
-    const rig = createFighterRig(charCfg, teamRingColor, this.shadowTexture, params.maxAniso);
+    const rig = createFighterRig(charCfg, teamRingColor, this.shadowTexture, params.maxAniso, {
+      role,
+      pantsColorOverride: params.pantsColorOverride,
+      pantsAccentOverride: params.pantsAccentOverride,
+      scaleOverride: params.scaleOverride,
+      useMinionGlb: params.useMinionGlb,
+      skipGlb: params.skipGlb,
+    });
     rig.root.position.set(params.x, 0, params.z);
     rig.root.rotation.y = params.rotY;
     this.scene.add(rig.root);
+
+    const hpMax = params.maxHp ?? 100;
 
     return {
       id: params.id,
@@ -1582,8 +1710,8 @@ export class ArkanEngine {
       remoteTargetZ: params.z,
       remoteTargetY: 0,
       remoteTargetRotY: params.rotY,
-      hp: 100,
-      maxHp: 100,
+      hp: hpMax,
+      maxHp: hpMax,
       style: params.style ?? charCfg.defaultStyle,
       state: 'idle',
       stateTime: 0,
@@ -1615,6 +1743,18 @@ export class ArkanEngine {
       limbsBroken: 0,
       faceStompFinishers: 0,
       highestStreakDamage: 0,
+      role,
+      ownerMasterId: params.ownerMasterId ?? params.id,
+      cornerIndex: params.cornerIndex ?? -1,
+      unitLabel: params.unitLabel ?? params.name,
+      aiDifficultyOverride: params.aiDifficultyOverride,
+      pantsColorOverride: params.pantsColorOverride,
+      pantsAccentOverride: params.pantsAccentOverride,
+      scaleOverride: params.scaleOverride,
+      useMinionGlb: params.useMinionGlb,
+      skipGlb: params.skipGlb,
+      isHealing: false,
+      healCalloutAccum: 0,
     };
   }
 
@@ -1716,20 +1856,188 @@ export class ArkanEngine {
       );
     }
 
-    this.arenaBuild?.setFighterFlags(
-      this.fighters.map((f) => ({
+    if (cfg.arena === 'town') {
+      const masters = [...this.fighters];
+      const cornerOrder =
+        cfg.mode === '1v1' ? [0, 3] : cfg.mode === '2v2' ? [0, 2, 1, 3] : [0, 1, 2, 3];
+      const cornerColors = [0xd97706, 0x2563eb, 0xdc2626, 0x059669];
+      let nextSeat = 10;
+
+      masters.forEach((master, mIdx) => {
+        const cIdx = cornerOrder[mIdx % cornerOrder.length];
+        const corner = TOWN_CORNERS[cIdx];
+        const masterCharCfg = getCharacterConfig(master.characterId);
+        cornerColors[cIdx] = masterCharCfg.pantsColor;
+
+        // Place Master near their corner Dojo entrance facing town center
+        master.role = 'master';
+        master.ownerMasterId = master.id;
+        master.cornerIndex = cIdx;
+        master.unitLabel = 'Master';
+        master.x = corner.masterSpawn.x;
+        master.z = corner.masterSpawn.z;
+        master.rotY = Math.atan2(-master.x, -master.z);
+        master.rig.root.position.set(master.x, 0, master.z);
+        master.rig.root.rotation.y = master.rotY;
+
+        // 2 Attackers (men, Medium AI, half HP, start in center town square fighting opponents!)
+        corner.attackerSpawns.forEach((sp, aIdx) => {
+          this.fighters.push(
+            this.createActor({
+              id: `${master.id}_atk_${aIdx + 1}`,
+              uid: `${master.uid}_atk_${aIdx + 1}`,
+              seatIndex: nextSeat++,
+              charId: master.characterId,
+              name: `${master.name} Student ${aIdx + 1}`,
+              unitLabel: `Attacker ${aIdx + 1}`,
+              countryCode: master.countryCode,
+              flagImageUrl: '',
+              entranceSongUrl: '',
+              entranceSongTitle: '',
+              isPlayer: false,
+              isRemoteHuman: false,
+              team: master.team,
+              x: sp.x,
+              z: sp.z,
+              rotY: Math.atan2(-sp.x, -sp.z),
+              style: master.style,
+              mode: cfg.mode,
+              maxAniso,
+              role: 'attacker',
+              ownerMasterId: master.id,
+              cornerIndex: cIdx,
+              maxHp: 50,
+              aiDifficultyOverride: 'medium',
+              pantsColorOverride: masterCharCfg.pantsColor,
+              pantsAccentOverride: masterCharCfg.pantsAccent,
+              useMinionGlb: true,
+            }),
+          );
+        });
+
+        // 2 Defenders (kids, Easy AI, 0.72 scale, half HP, defend inside Dojo)
+        corner.defenderSpawns.forEach((sp, dIdx) => {
+          this.fighters.push(
+            this.createActor({
+              id: `${master.id}_def_${dIdx + 1}`,
+              uid: `${master.uid}_def_${dIdx + 1}`,
+              seatIndex: nextSeat++,
+              charId: master.characterId,
+              name: `${master.name} Kid ${dIdx + 1}`,
+              unitLabel: `Defender ${dIdx + 1}`,
+              countryCode: master.countryCode,
+              flagImageUrl: '',
+              entranceSongUrl: '',
+              entranceSongTitle: '',
+              isPlayer: false,
+              isRemoteHuman: false,
+              team: master.team,
+              x: sp.x,
+              z: sp.z,
+              rotY: Math.atan2(-sp.x, -sp.z),
+              style: master.style,
+              mode: cfg.mode,
+              maxAniso,
+              role: 'defender',
+              ownerMasterId: master.id,
+              cornerIndex: cIdx,
+              maxHp: 50,
+              aiDifficultyOverride: 'easy',
+              pantsColorOverride: masterCharCfg.pantsColor,
+              pantsAccentOverride: masterCharCfg.pantsAccent,
+              scaleOverride: 0.72,
+              useMinionGlb: true,
+            }),
+          );
+        });
+
+        // 1 Hospital Security Guard (man, Hard AI, FULL HP bar, master's style & pants color)
+        this.fighters.push(
+          this.createActor({
+            id: `${master.id}_guard`,
+            uid: `${master.uid}_guard`,
+            seatIndex: nextSeat++,
+            charId: master.characterId,
+            name: `${master.name} Guard`,
+            unitLabel: 'Hospital Guard',
+            countryCode: master.countryCode,
+            flagImageUrl: '',
+            entranceSongUrl: '',
+            entranceSongTitle: '',
+            isPlayer: false,
+            isRemoteHuman: false,
+            team: master.team,
+            x: corner.guardPost.x,
+            z: corner.guardPost.z,
+            rotY: Math.atan2(-corner.guardPost.x, -corner.guardPost.z),
+            style: master.style,
+            mode: cfg.mode,
+            maxAniso,
+            role: 'guard',
+            ownerMasterId: master.id,
+            cornerIndex: cIdx,
+            maxHp: 100,
+            aiDifficultyOverride: 'hard',
+            pantsColorOverride: masterCharCfg.pantsColor,
+            pantsAccentOverride: masterCharCfg.pantsAccent,
+            skipGlb: true,
+          }),
+        );
+
+        // 1 Lady Healer (non-combatant standing inside Hospital healing allies)
+        this.fighters.push(
+          this.createActor({
+            id: `${master.id}_healer`,
+            uid: `${master.uid}_healer`,
+            seatIndex: nextSeat++,
+            charId: master.characterId,
+            name: `${master.name} Healer`,
+            unitLabel: 'Healer',
+            countryCode: master.countryCode,
+            flagImageUrl: '',
+            entranceSongUrl: '',
+            entranceSongTitle: '',
+            isPlayer: false,
+            isRemoteHuman: false,
+            team: master.team,
+            x: corner.healerPos.x,
+            z: corner.healerPos.z,
+            rotY: Math.atan2(-corner.healerPos.x, -corner.healerPos.z),
+            style: master.style,
+            mode: cfg.mode,
+            maxAniso,
+            role: 'healer',
+            ownerMasterId: master.id,
+            cornerIndex: cIdx,
+            maxHp: 100,
+            skipGlb: true,
+          }),
+        );
+      });
+
+      this.arenaBuild?.setTownCornerColors?.(cornerColors);
+    }
+
+    const masterFlags = this.fighters
+      .filter((f) => f.role === 'master')
+      .map((f) => ({
         countryCode: f.countryCode,
         fighterName: f.name,
         flagImageUrl: f.flagImageUrl,
         portraitUrl: f.portraitUrl,
-      })),
-    );
+      }));
+    this.arenaBuild?.setFighterFlags(masterFlags);
 
     if (isTitlePreview) {
       this.camera.fov = 46;
       this.camera.updateProjectionMatrix();
-      this.camPos.set(0, 5.2, 10.6);
-      this.camLookAt.set(0, 1.35, 0);
+      if (cfg.arena === 'town') {
+        this.camPos.set(0, 14.5, 22);
+        this.camLookAt.set(0, 1.4, 0);
+      } else {
+        this.camPos.set(0, 5.2, 10.6);
+        this.camLookAt.set(0, 1.35, 0);
+      }
     }
     this.syncFirstPersonVisibility();
   }
@@ -2078,6 +2386,10 @@ export class ArkanEngine {
       if (f.state === 'ko') {
         f.vx *= 0.85;
         f.vz *= 0.85;
+        // If player was controlling a Town minion that got KO'd, switch back to their Master automatically
+        if (f.isPlayer && this.config.arena === 'town' && f.role !== 'master') {
+          this.switchTownUnit(f.ownerMasterId);
+        }
         continue;
       }
 
@@ -2088,6 +2400,10 @@ export class ArkanEngine {
       }
 
       this.stepFighterPhysicsAndState(f, dt);
+    }
+
+    if (this.config.arena === 'town') {
+      this.updateTownHealing(dt);
     }
 
     if (this.playMode !== 'spectate_live') {
@@ -2766,82 +3082,126 @@ export class ArkanEngine {
   }
 
   private getActiveAiDifficulty(): AiDifficultyId {
-    return this.playMode === 'solo' ? (this.config.difficulty ?? 'medium') : 'medium';
+    return this.playMode === 'solo' ? (this.config.difficulty ?? 'easy') : 'medium';
+  }
+
+  private updateTownHealing(dt: number): void {
+    const healers = this.fighters.filter((f) => f.role === 'healer' && f.cornerIndex >= 0);
+    for (const f of this.fighters) {
+      f.isHealing = false;
+      if (f.state === 'ko' || f.role === 'healer' || f.hp >= f.maxHp) continue;
+      for (const h of healers) {
+        if (h.team !== f.team) continue;
+        const corner = TOWN_CORNERS[h.cornerIndex];
+        if (!corner) continue;
+        const b = corner.hospitalBounds;
+        if (f.x >= b.minX && f.x <= b.maxX && f.z >= b.minZ && f.z <= b.maxZ) {
+          f.hp = Math.min(f.maxHp, f.hp + 14 * dt);
+          f.isHealing = true;
+          f.healCalloutAccum = (f.healCalloutAccum ?? 0) + dt;
+          if (f.healCalloutAccum >= 0.85) {
+            f.healCalloutAccum = 0;
+            this.spawnCallout(f.x, 1.9, f.z, '+HP HEALING', '#10B981');
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  private isInsideTownBounds(x: number, z: number, corner: TownCornerLayout, pad = 0): boolean {
+    const b = corner.dojoBounds;
+    return x >= b.minX - pad && x <= b.maxX + pad && z >= b.minZ - pad && z <= b.maxZ + pad;
   }
 
   private updateAI(ai: FighterActor, dt: number): void {
-    const diffLevel = this.getActiveAiDifficulty();
+    // Healers are non-combatants standing peacefully inside their corner Hospital
+    if (ai.role === 'healer') {
+      const corner = ai.cornerIndex >= 0 ? TOWN_CORNERS[ai.cornerIndex] : null;
+      if (corner) {
+        ai.x = corner.healerPos.x;
+        ai.z = corner.healerPos.z;
+        ai.rotY = Math.atan2(-ai.x, -ai.z);
+      }
+      ai.vx = 0;
+      ai.vz = 0;
+      ai.state = 'idle';
+      return;
+    }
+
+    const diffLevel: AiDifficultyId = ai.aiDifficultyOverride ?? this.getActiveAiDifficulty();
     const aiTuning =
-      diffLevel === 'extreme'
+      diffLevel === 'hard'
         ? {
-            breakDelay: 0.56,
-            standupTime: 1.15,
-            downedCaptureChance: 0.42,
-            downedBlockChance: 0.65,
-            blockChance: 0.54,
-            captureRollMax: 0.78,
-            blockHold: 0.24,
-            styleSwitchChance: 0.2,
-            aimHeadChance: 0.74,
-            headshotFinishAim: 0.92,
-            downedStompAimHead: 0.9,
-            downedStompCooldown: 0.62,
-            attackCooldownMin: 0.13,
-            attackCooldownSpan: 0.18,
-            jumpBackThreshold: 0.93,
-            jumpGapChance: 0.38,
-            jumpGapCooldown: 0.7,
-            downedGroundCaptureChance: 0.26,
-            turnRate: 18,
-            walkSpeed: 5.1,
-            runSpeed: 7.8,
+            breakDelay: 0.68,
+            standupTime: 1.45,
+            downedCaptureChance: 0.34,
+            downedBlockChance: 0.52,
+            blockChance: 0.44,
+            captureRollMax: 0.62,
+            blockHold: 0.3,
+            styleSwitchChance: 0.14,
+            aimHeadChance: 0.62,
+            headshotFinishAim: 0.84,
+            downedStompAimHead: 0.78,
+            downedStompCooldown: 0.72,
+            attackCooldownMin: 0.2,
+            attackCooldownSpan: 0.24,
+            jumpBackThreshold: 0.91,
+            jumpGapChance: 0.3,
+            jumpGapCooldown: 0.8,
+            downedGroundCaptureChance: 0.18,
+            turnRate: 15,
+            walkSpeed: 4.7,
+            runSpeed: 7.3,
           }
-        : diffLevel === 'hard'
+        : diffLevel === 'medium'
           ? {
-              breakDelay: 0.78,
-              standupTime: 1.75,
-              downedCaptureChance: 0.26,
-              downedBlockChance: 0.42,
-              blockChance: 0.38,
-              captureRollMax: 0.52,
-              blockHold: 0.34,
-              styleSwitchChance: 0.13,
-              aimHeadChance: 0.56,
-              headshotFinishAim: 0.78,
-              downedStompAimHead: 0.7,
-              downedStompCooldown: 0.82,
-              attackCooldownMin: 0.26,
-              attackCooldownSpan: 0.28,
-              jumpBackThreshold: 0.9,
-              jumpGapChance: 0.26,
-              jumpGapCooldown: 0.88,
-              downedGroundCaptureChance: 0.12,
-              turnRate: 14,
-              walkSpeed: 4.5,
-              runSpeed: 7.0,
+              breakDelay: 0.96,
+              standupTime: 2.25,
+              downedCaptureChance: 0.16,
+              downedBlockChance: 0.26,
+              blockChance: 0.24,
+              captureRollMax: 0.34,
+              blockHold: 0.4,
+              styleSwitchChance: 0.08,
+              aimHeadChance: 0.38,
+              headshotFinishAim: 0.56,
+              downedStompAimHead: 0.48,
+              downedStompCooldown: 0.98,
+              attackCooldownMin: 0.38,
+              attackCooldownSpan: 0.38,
+              jumpBackThreshold: 0.89,
+              jumpGapChance: 0.18,
+              jumpGapCooldown: 1.08,
+              downedGroundCaptureChance: 0.06,
+              turnRate: 11,
+              walkSpeed: 4.0,
+              runSpeed: 6.4,
             }
           : {
-              breakDelay: 1.05,
-              standupTime: 2.65,
-              downedCaptureChance: 0.12,
-              downedBlockChance: 0.2,
-              blockChance: 0.22,
-              captureRollMax: 0.28,
-              blockHold: 0.44,
-              styleSwitchChance: 0.06,
-              aimHeadChance: 0.34,
-              headshotFinishAim: 0.5,
-              downedStompAimHead: 0.42,
-              downedStompCooldown: 1.1,
-              attackCooldownMin: 0.44,
-              attackCooldownSpan: 0.42,
-              jumpBackThreshold: 0.88,
-              jumpGapChance: 0.16,
-              jumpGapCooldown: 1.15,
-              downedGroundCaptureChance: 0.04,
-              turnRate: 10,
-              walkSpeed: 3.9,
-              runSpeed: 6.2,
+              // Easy: beginner-friendly sparring so new players can learn controls cleanly
+              breakDelay: 1.45,
+              standupTime: 3.1,
+              downedCaptureChance: 0.05,
+              downedBlockChance: 0.1,
+              blockChance: 0.11,
+              captureRollMax: 0.14,
+              blockHold: 0.52,
+              styleSwitchChance: 0.02,
+              aimHeadChance: 0.18,
+              headshotFinishAim: 0.28,
+              downedStompAimHead: 0.22,
+              downedStompCooldown: 1.55,
+              attackCooldownMin: 0.72,
+              attackCooldownSpan: 0.55,
+              jumpBackThreshold: 0.92,
+              jumpGapChance: 0.06,
+              jumpGapCooldown: 1.8,
+              downedGroundCaptureChance: 0.01,
+              turnRate: 7.5,
+              walkSpeed: 3.1,
+              runSpeed: 4.9,
             };
 
     if (ai.state === 'captured') {
@@ -2877,7 +3237,7 @@ export class ArkanEngine {
           Math.hypot(other.x - ai.x, other.z - ai.z) < 4.5,
       );
       if (threateningJump && ai.aiDecisionTimer <= 0) {
-        ai.aiDecisionTimer = diffLevel === 'extreme' ? 0.35 : diffLevel === 'hard' ? 0.5 : 0.7;
+        ai.aiDecisionTimer = diffLevel === 'hard' ? 0.38 : diffLevel === 'medium' ? 0.55 : 0.82;
         if (Math.random() < aiTuning.downedCaptureChance && this.tryCaptureIncomingAttack(ai)) {
           return;
         }
@@ -2919,8 +3279,82 @@ export class ArkanEngine {
       return;
     }
 
-    const target = this.findNearestEnemy(ai);
+    // Town role-scoped targeting (Attackers: enemy minions/threats near Master; Defenders: intruders in Dojo; Guard: Hospital threats)
+    let target: FighterActor | null = null;
+    let returnGoal: { x: number; z: number } | null = null;
+    if (this.config.arena === 'town' && ai.cornerIndex >= 0) {
+      const corner = TOWN_CORNERS[ai.cornerIndex];
+      if (ai.role === 'defender' && corner) {
+        let bestD = Infinity;
+        for (const f of this.fighters) {
+          if (f.team === ai.team || f.state === 'ko' || f.role === 'healer') continue;
+          if (!this.isInsideTownBounds(f.x, f.z, corner, 1.4)) continue;
+          const d = Math.hypot(f.x - ai.x, f.z - ai.z);
+          if (d < bestD) {
+            bestD = d;
+            target = f;
+          }
+        }
+        if (!target) {
+          returnGoal = { x: corner.dojoCenter.x, z: corner.dojoCenter.z };
+        }
+      } else if (ai.role === 'guard' && corner) {
+        let bestD = Infinity;
+        for (const f of this.fighters) {
+          if (f.team === ai.team || f.state === 'ko' || f.role === 'healer') continue;
+          const dHosp = Math.hypot(f.x - corner.hospitalCenter.x, f.z - corner.hospitalCenter.z);
+          if (dHosp > 8.8) continue;
+          const d = Math.hypot(f.x - ai.x, f.z - ai.z);
+          if (d < bestD) {
+            bestD = d;
+            target = f;
+          }
+        }
+        if (!target) {
+          returnGoal = corner.guardPost;
+        }
+      } else if (ai.role === 'attacker') {
+        const myMaster = this.fighters.find((f) => f.id === ai.ownerMasterId && f.state !== 'ko');
+        const allyMasters = this.fighters.filter(
+          (f) => f.role === 'master' && f.team === ai.team && f.id !== ai.ownerMasterId && f.state !== 'ko',
+        );
+        let bestScore = Infinity;
+        for (const f of this.fighters) {
+          if (f.team === ai.team || f.state === 'ko' || f.role === 'healer') continue;
+          const dSelf = Math.hypot(f.x - ai.x, f.z - ai.z);
+          const nearMyMaster = myMaster
+            ? Math.hypot(f.x - myMaster.x, f.z - myMaster.z) < 10.5
+            : false;
+          const nearAllyMaster = allyMasters.some(
+            (m) => Math.hypot(f.x - m.x, f.z - m.z) < 10.5,
+          );
+          const score =
+            dSelf - (nearMyMaster ? 12 : nearAllyMaster ? 7 : f.role === 'attacker' ? 4 : 0);
+          if (score < bestScore) {
+            bestScore = score;
+            target = f;
+          }
+        }
+      } else {
+        target = this.findNearestEnemy(ai);
+      }
+    } else {
+      target = this.findNearestEnemy(ai);
+    }
+
     if (!target) {
+      if (returnGoal) {
+        const rdx = returnGoal.x - ai.x;
+        const rdz = returnGoal.z - ai.z;
+        const rDist = Math.hypot(rdx, rdz);
+        if (rDist > 1.2) {
+          ai.rotY = Math.atan2(rdx, rdz);
+          ai.vx = THREE.MathUtils.damp(ai.vx, (rdx / rDist) * aiTuning.walkSpeed, 8, dt);
+          ai.vz = THREE.MathUtils.damp(ai.vz, (rdz / rDist) * aiTuning.walkSpeed, 8, dt);
+          ai.state = 'move';
+          return;
+        }
+      }
       ai.state = 'idle';
       ai.vx *= 0.85;
       ai.vz *= 0.85;
@@ -2945,7 +3379,7 @@ export class ArkanEngine {
         target.state === 'jump_attack') &&
       dist < 1.85;
 
-    if (enemyAttacking && ai.aiDecisionTimer <= (diffLevel === 'extreme' ? 0.24 : 0.16)) {
+    if (enemyAttacking && ai.aiDecisionTimer <= (diffLevel === 'hard' ? 0.22 : 0.14)) {
       const roll = Math.random();
       if (roll < aiTuning.blockChance) {
         ai.isBlocking = true;
@@ -2968,8 +3402,12 @@ export class ArkanEngine {
       ai.state = 'idle';
     }
 
-    if (ai.aiDecisionTimer <= 0 && Math.random() < aiTuning.styleSwitchChance) {
-      if (diffLevel === 'extreme') {
+    // Town students & hospital guards strictly keep their Master's fighting style!
+    const lockedToMasterStyle =
+      this.config.arena === 'town' &&
+      (ai.role === 'attacker' || ai.role === 'defender' || ai.role === 'guard');
+    if (!lockedToMasterStyle && ai.aiDecisionTimer <= 0 && Math.random() < aiTuning.styleSwitchChance) {
+      if (diffLevel === 'hard') {
         if (target.headshotCount === 1) {
           ai.style = 4; // Karate for headshot knockdown bonus
         } else if (target.consecutiveHitsTaken >= 2) {
@@ -3027,7 +3465,7 @@ export class ArkanEngine {
 
     if (dist >= 2.7 && dist <= 4.6 && ai.aiDecisionTimer <= 0 && Math.random() < aiTuning.jumpGapChance) {
       ai.rotY = desiredAngle;
-      this.startJumpAttack(ai, diffLevel === 'extreme' && Math.random() < 0.45, target);
+      this.startJumpAttack(ai, diffLevel === 'hard' && Math.random() < 0.4, target);
       ai.aiDecisionTimer = aiTuning.jumpGapCooldown;
       return;
     }
@@ -3035,11 +3473,11 @@ export class ArkanEngine {
     if (ai.aiDecisionTimer <= 0) {
       ai.aiStrafeDir = Math.random() > 0.5 ? 1 : -1;
       ai.aiDecisionTimer =
-        diffLevel === 'extreme'
-          ? 0.25 + Math.random() * 0.25
-          : diffLevel === 'hard'
-            ? 0.38 + Math.random() * 0.35
-            : 0.55 + Math.random() * 0.5;
+        diffLevel === 'hard'
+          ? 0.28 + Math.random() * 0.28
+          : diffLevel === 'medium'
+            ? 0.44 + Math.random() * 0.4
+            : 0.72 + Math.random() * 0.55;
     }
 
     const dirX = dx / Math.max(dist, 0.001);
@@ -3047,7 +3485,7 @@ export class ArkanEngine {
     const strafeX = -dirZ * ai.aiStrafeDir;
     const strafeZ = dirX * ai.aiStrafeDir;
 
-    const wantRun = dist > (diffLevel === 'extreme' ? 3.8 : 5.0);
+    const wantRun = dist > (diffLevel === 'hard' ? 4.0 : 5.4);
     ai.isRunning = wantRun;
     const speed =
       (wantRun ? aiTuning.runSpeed : aiTuning.walkSpeed) * (0.92 + aiStyleCfg.speedMult * 0.08);
@@ -3205,7 +3643,13 @@ export class ArkanEngine {
     const defFwdZ = Math.cos(defender.rotY);
 
     for (const attacker of this.fighters) {
-      if (attacker.id === defender.id || attacker.team === defender.team) continue;
+      if (
+        attacker.id === defender.id ||
+        attacker.team === defender.team ||
+        attacker.role === 'healer'
+      ) {
+        continue;
+      }
       if (
         attacker.state === 'ko' ||
         attacker.state === 'captured' ||
@@ -3285,9 +3729,9 @@ export class ArkanEngine {
       attacker.attackHitApplied = true;
       attacker.vx = 0;
       attacker.vz = 0;
-      const diffLevel = this.getActiveAiDifficulty();
-      const escapeBase = diffLevel === 'extreme' ? 0.45 : diffLevel === 'hard' ? 0.82 : 1.2;
-      const escapeSpan = diffLevel === 'extreme' ? 0.32 : diffLevel === 'hard' ? 0.48 : 0.65;
+      const escapeDiff = defender.aiDifficultyOverride ?? this.getActiveAiDifficulty();
+      const escapeBase = escapeDiff === 'hard' ? 0.56 : escapeDiff === 'medium' ? 0.92 : 1.4;
+      const escapeSpan = escapeDiff === 'hard' ? 0.36 : escapeDiff === 'medium' ? 0.52 : 0.72;
       attacker.aiEscapeTimer = escapeBase + Math.random() * escapeSpan;
 
       const angle = Math.atan2(dx, dz);
@@ -3767,7 +4211,13 @@ export class ArkanEngine {
 
     let anyHit = false;
     for (const victim of this.fighters) {
-      if (victim.id === attacker.id || victim.team === attacker.team) continue;
+      if (
+        victim.id === attacker.id ||
+        victim.team === attacker.team ||
+        victim.role === 'healer'
+      ) {
+        continue;
+      }
       if (victim.state === 'ko' || victim.state === 'downed' || victim.state === 'jump_back') continue;
 
       const dx = victim.x - attacker.x;
@@ -3932,6 +4382,7 @@ export class ArkanEngine {
         const a = this.fighters[i];
         const b = this.fighters[j];
         if (a.state === 'ko' || b.state === 'ko') continue;
+        if (a.role === 'healer' || b.role === 'healer') continue;
         if (a.capturePartnerId === b.id) continue;
         if (a.state === 'jump_attack' || b.state === 'jump_attack') continue;
 
@@ -3966,7 +4417,14 @@ export class ArkanEngine {
     let best: FighterActor | null = null;
     let bestDist = Infinity;
     for (const f of this.fighters) {
-      if (f.id === self.id || f.team === self.team || f.state === 'ko') continue;
+      if (
+        f.id === self.id ||
+        f.team === self.team ||
+        f.state === 'ko' ||
+        f.role === 'healer'
+      ) {
+        continue;
+      }
       const d = Math.hypot(f.x - self.x, f.z - self.z);
       if (d < bestDist) {
         bestDist = d;
@@ -3983,7 +4441,14 @@ export class ArkanEngine {
       let best: FighterActor | null = null;
       let bestScore = -Infinity;
       for (const f of this.fighters) {
-        if (f.id === player.id || f.team === player.team || f.state === 'ko') continue;
+        if (
+          f.id === player.id ||
+          f.team === player.team ||
+          f.state === 'ko' ||
+          f.role === 'healer'
+        ) {
+          continue;
+        }
         const dx = f.x - player.x;
         const dz = f.z - player.z;
         const dist = Math.hypot(dx, dz);
@@ -4000,7 +4465,14 @@ export class ArkanEngine {
     let best: FighterActor | null = null;
     let bestScore = Infinity;
     for (const f of this.fighters) {
-      if (f.id === player.id || f.team === player.team || f.state === 'ko') continue;
+      if (
+        f.id === player.id ||
+        f.team === player.team ||
+        f.state === 'ko' ||
+        f.role === 'healer'
+      ) {
+        continue;
+      }
       const distToMouse = Math.hypot(f.x - this.mouseWorldPoint.x, f.z - this.mouseWorldPoint.z);
       const distToPlayer = Math.hypot(f.x - player.x, f.z - player.z);
       const score = distToMouse * 0.72 + distToPlayer * 0.28;
@@ -4013,20 +4485,35 @@ export class ArkanEngine {
   }
 
   private checkVictoryCondition(): void {
-    const alive = this.fighters.filter((f) => f.state !== 'ko');
+    const isTown = this.config.arena === 'town';
+    const contenderPool = isTown
+      ? this.fighters.filter((f) => f.role === 'master')
+      : this.fighters;
+    const alive = contenderPool.filter((f) => f.state !== 'ko');
     const aliveTeams = new Set(alive.map((f) => f.team));
-    const player = this.fighters.find((f) => f.isPlayer);
+    const controlled = this.fighters.find((f) => f.isPlayer);
+    const playerMaster = isTown
+      ? this.fighters.find((f) => f.id === (controlled?.ownerMasterId || 'p1'))
+      : controlled;
 
-    if (aliveTeams.size <= 1) {
+    const playerMasterLost = isTown && playerMaster && playerMaster.state === 'ko';
+
+    if (aliveTeams.size <= 1 || playerMasterLost) {
       this.sampleReplayFrame();
       this.matchEnded = true;
       this.phase = 'gameover';
       this.exitPointerLockSafe();
       this.syncFirstPersonVisibility();
 
-      const champ = alive[0] ?? this.fighters[0];
-      const winningTeam = alive.length > 0 ? alive[0].team : -1;
-      const didPlayerWin = player ? winningTeam === player.team : false;
+      const champ = playerMasterLost
+        ? alive.find((f) => f.team !== playerMaster?.team) ?? alive[0] ?? contenderPool[0]
+        : alive[0] ?? contenderPool[0];
+      const winningTeam = champ ? champ.team : -1;
+      const didPlayerWin = playerMasterLost
+        ? false
+        : playerMaster
+          ? winningTeam === playerMaster.team
+          : false;
       this.playerWon = this.playMode === 'spectate_live' ? null : didPlayerWin;
 
       this.winnerFlagUrl = champ?.flagImageUrl || '';
@@ -4034,7 +4521,26 @@ export class ArkanEngine {
       this.winnerUid = champ?.uid || '';
       this.winnerEntranceSongTitle = champ?.entranceSongTitle || 'Arkan Arena Walkout';
 
-      if (this.config.mode === '2v2') {
+      if (isTown) {
+        if (this.config.mode === '2v2') {
+          const alliedAlive = alive.some((m) => playerMaster && m.team === playerMaster.team);
+          this.winnerText = didPlayerWin
+            ? 'ALLIANCE VICTORY'
+            : playerMasterLost && alliedAlive
+              ? 'YOUR DOJO FELL'
+              : 'ALLIANCE DEFEATED';
+          this.winnerReason = didPlayerWin
+            ? 'Your two Dojos defeated both rival Dojos across The Town.'
+            : playerMasterLost && alliedAlive
+              ? 'Your Dojo Master was knocked out — defend the Master to hold The Town.'
+              : 'Both allied Dojo Masters fell to the rival Dojo alliance.';
+        } else {
+          this.winnerText = didPlayerWin ? 'TOWN CONQUERED' : 'DOJO MASTER DEFEATED';
+          this.winnerReason = didPlayerWin
+            ? 'Every rival Dojo Master has fallen across The Town.'
+            : 'Your Dojo Master was knocked out — defend the Master to hold The Town.';
+        }
+      } else if (this.config.mode === '2v2') {
         this.winnerText =
           this.playMode === 'spectate_live'
             ? `TEAM ${winningTeam + 1} WINS`
@@ -4058,7 +4564,6 @@ export class ArkanEngine {
         this.winnerReason = `${champ?.name ?? 'Champion'} (${champ?.countryCode ?? 'US'}) claimed the arena.`;
       }
 
-      // Raise winner's flag & portrait on arena poles & play winner's victory song!
       if (champ) {
         this.arenaBuild?.setFighterFlags([
           {
@@ -4081,7 +4586,8 @@ export class ArkanEngine {
         multiplayerClient.sendMatchFinish(this.winnerText, this.winnerReason);
       }
 
-      const participants: RecordedParticipant[] = this.fighters.map((f) => ({
+      // Keep Firestore RecordedMatch.participants strictly within 2..4 Masters!
+      const participants: RecordedParticipant[] = contenderPool.slice(0, 4).map((f) => ({
         id: f.id,
         uid: f.uid,
         name: f.name,
@@ -4109,12 +4615,12 @@ export class ArkanEngine {
         participants,
         replayFrames: [...this.recordedFrames],
         playerStats: {
-          kos: player?.kos ?? 0,
-          damageDealt: player?.damageDealt ?? 0,
-          headshotsLanded: player?.headshotsLanded ?? 0,
-          limbsBroken: player?.limbsBroken ?? 0,
-          faceStompFinishers: player?.faceStompFinishers ?? 0,
-          highestStreakDamage: player?.highestStreakDamage ?? 0,
+          kos: playerMaster?.kos ?? 0,
+          damageDealt: playerMaster?.damageDealt ?? 0,
+          headshotsLanded: playerMaster?.headshotsLanded ?? 0,
+          limbsBroken: playerMaster?.limbsBroken ?? 0,
+          faceStompFinishers: playerMaster?.faceStompFinishers ?? 0,
+          highestStreakDamage: playerMaster?.highestStreakDamage ?? 0,
         },
       });
     }
@@ -4213,6 +4719,33 @@ export class ArkanEngine {
       this.camPos.lerp(_vec3, camSmooth);
       this.camLookAt.lerp(_vec3B, lookSmooth);
 
+      const shakeX = (Math.random() - 0.5) * this.shakeIntensity;
+      const shakeY = (Math.random() - 0.5) * this.shakeIntensity;
+      this.camera.position.set(this.camPos.x + shakeX, this.camPos.y + shakeY, this.camPos.z);
+      this.camera.lookAt(this.camLookAt);
+      return;
+    }
+
+    // In The Town, third-person camera tightly follows the active controlled unit (never zooms out 60m)
+    if (
+      this.config.arena === 'town' &&
+      player &&
+      this.phase === 'playing' &&
+      (this.playMode === 'solo' || this.playMode === 'pvp')
+    ) {
+      const nearestEnemy = this.findNearestEnemy(player);
+      const focusX = nearestEnemy && Math.hypot(nearestEnemy.x - player.x, nearestEnemy.z - player.z) < 7.5
+        ? player.x * 0.72 + nearestEnemy.x * 0.28
+        : player.x;
+      const focusZ = nearestEnemy && Math.hypot(nearestEnemy.x - player.x, nearestEnemy.z - player.z) < 7.5
+        ? player.z * 0.72 + nearestEnemy.z * 0.28
+        : player.z;
+      _vec3.set(player.x, 6.2, player.z + 9.2);
+      _vec3B.set(focusX, 1.25, focusZ);
+      const camSmooth = 1 - Math.exp(-9 * dt);
+      const lookSmooth = 1 - Math.exp(-12 * dt);
+      this.camPos.lerp(_vec3, camSmooth);
+      this.camLookAt.lerp(_vec3B, lookSmooth);
       const shakeX = (Math.random() - 0.5) * this.shakeIntensity;
       const shakeY = (Math.random() - 0.5) * this.shakeIntensity;
       this.camera.position.set(this.camPos.x + shakeX, this.camPos.y + shakeY, this.camPos.z);
@@ -4459,7 +4992,81 @@ export class ArkanEngine {
       damageDealt: Math.round(f.damageDealt),
       headshotsLanded: f.headshotsLanded,
       limbsBroken: f.limbsBroken,
+      role: f.role,
+      ownerMasterId: f.ownerMasterId,
+      isControlled: f.isPlayer,
+      isHealing: Boolean(f.isHealing),
     }));
+
+    let townHud: TownHUDState | undefined;
+    if (this.config.arena === 'town') {
+      const ownerMasterId = player?.ownerMasterId || 'p1';
+      const playerMaster = this.fighters.find((f) => f.id === ownerMasterId);
+      const pTeam = playerMaster?.team ?? 0;
+      const cornerUnits: TownUnitSummary[] = this.fighters
+        .filter((f) => f.ownerMasterId === ownerMasterId && f.role !== 'healer')
+        .map((f) => ({
+          id: f.id,
+          label: f.unitLabel,
+          role: f.role,
+          hp: Math.ceil(f.hp),
+          maxHp: f.maxHp,
+          isKO: f.state === 'ko',
+          isControlled: f.isPlayer,
+          isHealing: Boolean(f.isHealing),
+          switchable:
+            f.state !== 'ko' &&
+            (f.role === 'master' || f.role === 'attacker' || f.role === 'defender'),
+        }));
+
+      const allMasters = this.fighters.filter((f) => f.role === 'master');
+      const minimapUnits: TownMinimapUnit[] = this.fighters.map((f) => {
+        const ch = getCharacterConfig(f.characterId);
+        return {
+          id: f.id,
+          x: f.x,
+          z: f.z,
+          team: f.team,
+          role: f.role,
+          isControlled: f.isPlayer,
+          isPlayerTeam: f.team === pTeam,
+          isKO: f.state === 'ko',
+          colorHex: f.role === 'healer' ? '#10B981' : `#${ch.pantsColor.toString(16).padStart(6, '0')}`,
+        };
+      });
+
+      townHud = {
+        radius: 30,
+        controlledUnitId: player?.id ?? '',
+        controlledRole: player?.role ?? 'master',
+        controlledLabel: player?.unitLabel ?? 'Master',
+        isHealing: Boolean(player?.isHealing),
+        playerCornerUnits: cornerUnits,
+        mastersAlive: allMasters.filter((m) => m.state !== 'ko').length,
+        alliedMastersAlive: allMasters.filter((m) => m.team === pTeam && m.state !== 'ko').length,
+        enemyMastersAlive: allMasters.filter((m) => m.team !== pTeam && m.state !== 'ko').length,
+        isTeamWar: this.config.mode === '2v2',
+        minimapUnits,
+        corners: TOWN_CORNERS.map((c) => {
+          const masterInCorner = allMasters.find((m) => m.cornerIndex === c.index);
+          const colorHex = masterInCorner
+            ? `#${getCharacterConfig(masterInCorner.characterId).pantsColor.toString(16).padStart(6, '0')}`
+            : '#64748b';
+          const cornerTeam = masterInCorner ? masterInCorner.team : -1;
+          return {
+            index: c.index,
+            label: c.label,
+            team: cornerTeam,
+            isPlayerTeam: cornerTeam === pTeam,
+            dojoX: c.dojoCenter.x,
+            dojoZ: c.dojoCenter.z,
+            hospitalX: c.hospitalCenter.x,
+            hospitalZ: c.hospitalCenter.z,
+            colorHex,
+          };
+        }),
+      };
+    }
 
     const replayMaxT =
       this.activeReplay?.replayFrames[this.activeReplay.replayFrames.length - 1]?.t ?? 0;
@@ -4486,6 +5093,7 @@ export class ArkanEngine {
       winnerUid: this.winnerUid,
       winnerEntranceSongTitle: this.winnerEntranceSongTitle,
       playerWon: this.playerWon,
+      town: townHud,
       replayProgress:
         this.playMode === 'replay'
           ? {

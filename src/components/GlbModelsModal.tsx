@@ -11,7 +11,7 @@ import {
   CloudUpload,
   Server,
 } from 'lucide-react';
-import { CHARACTERS, CharacterId } from '../game/types';
+import { CHARACTERS, getMinionGlbId, GlbSlotId } from '../game/types';
 import {
   GlbSlotMeta,
   removeCharacterGlb,
@@ -22,7 +22,7 @@ import {
 
 interface GlbModelsModalProps {
   isAdmin: boolean;
-  glbMeta: Partial<Record<CharacterId, GlbSlotMeta>>;
+  glbMeta: Partial<Record<GlbSlotId, GlbSlotMeta>>;
   onModelsChanged: () => void;
   onNotify: (msg: string) => void;
   onClose: () => void;
@@ -39,7 +39,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
   onNotify,
   onClose,
 }) => {
-  const [busyId, setBusyId] = useState<CharacterId | null>(null);
+  const [busyId, setBusyId] = useState<GlbSlotId | null>(null);
   const [progressPct, setProgressPct] = useState<number>(0);
   const [error, setError] = useState<string | null>(null);
 
@@ -78,12 +78,16 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
     );
   }
 
-  const unsyncedIds = CHARACTERS.map((c) => c.id).filter((id) => {
+  const allSlotIds: GlbSlotId[] = [
+    ...CHARACTERS.map((c) => c.id),
+    ...CHARACTERS.map((c) => getMinionGlbId(c.id)),
+  ];
+  const unsyncedIds = allSlotIds.filter((id) => {
     const m = glbMeta[id];
     return Boolean(m && !m.cloudSynced);
   });
 
-  const handleFileChange = async (charId: CharacterId, file: File | null) => {
+  const handleFileChange = async (charId: GlbSlotId, file: File | null) => {
     if (!file) return;
     setError(null);
     setBusyId(charId);
@@ -99,7 +103,7 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
         );
       } else {
         onNotify(
-          `Loaded original 3D model locally for ${charId.replace('_', ' ')} — tap Sync to Server when connected.`,
+          `Loaded original 3D model locally for ${charId.replace(/_/g, ' ')} — tap Sync to Server when connected.`,
         );
       }
     } catch (err) {
@@ -110,14 +114,14 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
     }
   };
 
-  const handleSyncSingle = async (charId: CharacterId) => {
+  const handleSyncSingle = async (charId: GlbSlotId) => {
     setError(null);
     setBusyId(charId);
     setProgressPct(0);
     try {
       await syncCharacterGlbToServer(charId, (pct) => setProgressPct(pct));
       onModelsChanged();
-      onNotify(`Published ${charId.replace('_', ' ')} 3D model across the server for all players!`);
+      onNotify(`Published ${charId.replace(/_/g, ' ')} 3D model across the server for all players!`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to sync model to server.');
     } finally {
@@ -146,13 +150,13 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
     onNotify('All 3D models saved & populated across the server for all players!');
   };
 
-  const handleRemove = async (charId: CharacterId) => {
+  const handleRemove = async (charId: GlbSlotId) => {
     setError(null);
     setBusyId(charId);
     try {
       await removeCharacterGlb(charId);
       onModelsChanged();
-      onNotify('Removed custom 3D model from server and reverted fighter.');
+      onNotify('Removed custom 3D model from server.');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to remove model.');
     } finally {
@@ -338,6 +342,115 @@ export const GlbModelsModal: React.FC<GlbModelsModalProps> = ({
                 </div>
               );
             })}
+          </div>
+
+          {/* Minion / Student Optional GLB Section for The Town */}
+          <div className="pt-3 border-t border-white/10">
+            <div className="mb-3">
+              <h3 className="font-display text-lg font-bold tracking-wide text-emerald-300">
+                The Town · Minion / Student 3D Models (.GLB)
+              </h3>
+              <p className="text-xs text-slate-400">
+                Optional dedicated .GLB models for each race&apos;s Dojo minions (Attackers &amp; Defenders).
+                If left empty, minions stay with no GLB (built-in procedural body wearing the Master&apos;s pants color).
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              {CHARACTERS.map((char) => {
+                const slotId = getMinionGlbId(char.id);
+                const meta = glbMeta[slotId];
+                const isBusy = busyId === slotId;
+                return (
+                  <div
+                    key={slotId}
+                    className="flex gap-3.5 rounded-xl border border-emerald-500/20 bg-[#131A22] p-3.5"
+                  >
+                    <div className="flex flex-1 flex-col justify-between min-w-0">
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-base font-bold text-white">
+                            {char.name} Minion · {char.origin}
+                          </span>
+                          {meta ? (
+                            meta.cloudSynced ? (
+                              <span className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                                <CheckCircle2 className="h-3 w-3" /> SERVER SYNCED
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
+                                LOCAL ONLY
+                              </span>
+                            )
+                          ) : (
+                            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                              No GLB
+                            </span>
+                          )}
+                        </div>
+                        {meta ? (
+                          <div className="mt-1 text-[11px] text-slate-300 truncate">
+                            {meta.fileName} ({formatMb(meta.sizeBytes)}) ·{' '}
+                            {meta.hasSkeleton
+                              ? `Original Rig (${meta.boneCount} bones)`
+                              : 'Original 3D Model'}
+                          </div>
+                        ) : (
+                          <div className="mt-1 text-[11px] text-slate-400">
+                            No minion GLB uploaded — stays procedural (does not copy Master GLB)
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap items-center gap-2">
+                        {meta && !meta.cloudSynced && (
+                          <button
+                            type="button"
+                            disabled={busyId !== null}
+                            onClick={() => handleSyncSingle(slotId)}
+                            className="inline-flex items-center justify-center gap-1 rounded-lg bg-sky-500 px-2.5 py-1.5 text-xs font-bold text-slate-950 hover:bg-sky-400 disabled:opacity-60 cursor-pointer"
+                          >
+                            <CloudUpload className="h-3.5 w-3.5" />
+                            {isBusy ? `${progressPct}%` : 'Sync Server'}
+                          </button>
+                        )}
+                        <label className="flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-bold text-slate-950 hover:bg-emerald-400 cursor-pointer">
+                          <Upload className="h-3.5 w-3.5" />
+                          {isBusy
+                            ? progressPct > 0
+                              ? `Saving ${progressPct}%…`
+                              : 'Uploading…'
+                            : meta
+                              ? 'Replace Minion .GLB'
+                              : 'Upload Minion .GLB'}
+                          <input
+                            type="file"
+                            accept=".glb,.gltf"
+                            disabled={busyId !== null}
+                            className="hidden"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0] ?? null;
+                              e.target.value = '';
+                              handleFileChange(slotId, f);
+                            }}
+                          />
+                        </label>
+                        {meta && (
+                          <button
+                            type="button"
+                            disabled={busyId !== null}
+                            onClick={() => handleRemove(slotId)}
+                            title="Remove minion GLB and revert to no GLB"
+                            className="rounded-lg border border-red-500/35 bg-red-500/15 p-1.5 text-red-300 hover:bg-red-500/25 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       </div>

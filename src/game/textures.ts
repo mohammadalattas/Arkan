@@ -183,6 +183,14 @@ export function createArenaEnvironmentMap(
     skyGrad.addColorStop(0.52, '#cbd5e1');
     skyGrad.addColorStop(0.75, '#78716c');
     skyGrad.addColorStop(1, '#44403c');
+  } else if (arenaId === 'town') {
+    // Bright sunlit martial-arts town village
+    skyGrad.addColorStop(0, '#4a90d9');
+    skyGrad.addColorStop(0.32, '#93c5fd');
+    skyGrad.addColorStop(0.49, '#e0f2fe');
+    skyGrad.addColorStop(0.54, '#86a374');
+    skyGrad.addColorStop(0.78, '#6b7e55');
+    skyGrad.addColorStop(1, '#4a563b');
   } else {
     // Sunset beach
     skyGrad.addColorStop(0, '#1e3a5f');
@@ -234,6 +242,9 @@ export function createArenaEnvironmentMap(
     for (let i = 0; i < 5; i++) {
       addLightPanel((i + 0.5) * (w / 5), 42, 44, 18, 'rgba(255,255,255,0.46)', 'rgba(226,232,240,0.18)');
     }
+  } else if (arenaId === 'town') {
+    addLightPanel(w * 0.28, 62, 66, 48, 'rgba(255,252,235,0.62)', 'rgba(253,230,138,0.18)');
+    addLightPanel(w * 0.72, 74, 58, 28, 'rgba(224,242,254,0.34)', 'rgba(147,197,253,0.10)');
   } else {
     addLightPanel(w * 0.36, 112, 54, 48, 'rgba(255,251,220,0.56)', 'rgba(251,191,36,0.22)');
     addLightPanel(w * 0.72, 68, 70, 32, 'rgba(254,215,170,0.32)', 'rgba(251,146,60,0.10)');

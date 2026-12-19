@@ -19,7 +19,7 @@ import {
   ServerGlbDeletedEntry,
   ServerGlbModelSummary,
 } from '../services/multiplayerClient';
-import { CharacterId } from './types';
+import { ALL_GLB_SLOTS, CharacterId, getMinionGlbId, GlbSlotId } from './types';
 
 export interface HumanoidBoneMap {
   hips?: THREE.Bone;
@@ -99,7 +99,7 @@ export interface GlbColorPalette {
 }
 
 export interface GlbSlotMeta {
-  characterId: CharacterId;
+  characterId: GlbSlotId;
   fileName: string;
   sizeBytes: number;
   hasSkeleton: boolean;
@@ -118,7 +118,7 @@ interface CachedGlbEntry {
 }
 
 interface StoredDbRecord {
-  characterId: CharacterId;
+  characterId: GlbSlotId;
   fileName: string;
   sizeBytes: number;
   updatedAt: number;
@@ -131,13 +131,13 @@ const DB_NAME = 'arkan_glb_models_v1';
 const STORE_NAME = 'models';
 const EXPLICIT_GLB_DELETED_KEY = 'arkan_glb_explicit_deleted_v1';
 
-function getExplicitGlbDeletedMap(): Partial<Record<CharacterId, number>> {
+function getExplicitGlbDeletedMap(): Partial<Record<GlbSlotId, number>> {
   try {
     const raw = localStorage.getItem(EXPLICIT_GLB_DELETED_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const out: Partial<Record<CharacterId, number>> = {};
-    for (const key of ['asian', 'african', 'western', 'middle_eastern'] as CharacterId[]) {
+    const out: Partial<Record<GlbSlotId, number>> = {};
+    for (const key of ALL_GLB_SLOTS) {
       const val = Number(parsed?.[key]);
       if (Number.isFinite(val) && val > 0) {
         out[key] = val;
@@ -149,11 +149,11 @@ function getExplicitGlbDeletedMap(): Partial<Record<CharacterId, number>> {
   }
 }
 
-function getExplicitDeletionAt(characterId: CharacterId): number {
+function getExplicitDeletionAt(characterId: GlbSlotId): number {
   return getExplicitGlbDeletedMap()[characterId] ?? 0;
 }
 
-function recordExplicitDeletion(characterId: CharacterId, deletedAt: number): void {
+function recordExplicitDeletion(characterId: GlbSlotId, deletedAt: number): void {
   try {
     const map = getExplicitGlbDeletedMap();
     const prev = map[characterId] ?? 0;
@@ -166,7 +166,7 @@ function recordExplicitDeletion(characterId: CharacterId, deletedAt: number): vo
   }
 }
 
-function clearExplicitDeletion(characterId: CharacterId): void {
+function clearExplicitDeletion(characterId: GlbSlotId): void {
   try {
     const map = getExplicitGlbDeletedMap();
     if (characterId in map) {
@@ -183,7 +183,7 @@ const draco = new DRACOLoader();
 draco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.6/');
 loader.setDRACOLoader(draco);
 
-const modelCache = new Map<CharacterId, CachedGlbEntry>();
+const modelCache = new Map<GlbSlotId, CachedGlbEntry>();
 const listeners = new Set<() => void>();
 
 function notifyListeners(): void {
@@ -210,7 +210,7 @@ function openDb(): Promise<IDBDatabase> {
 }
 
 async function saveBufferToDb(
-  characterId: CharacterId,
+  characterId: GlbSlotId,
   fileName: string,
   buffer: ArrayBuffer,
   version: number,
@@ -234,7 +234,7 @@ async function saveBufferToDb(
   });
 }
 
-async function deleteBufferFromDb(characterId: CharacterId): Promise<void> {
+async function deleteBufferFromDb(characterId: GlbSlotId): Promise<void> {
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
     const tx = db.transaction(STORE_NAME, 'readwrite');
@@ -1004,7 +1004,7 @@ function parseGlbBuffer(
 }
 
 async function uploadGlbToServer(params: {
-  characterId: CharacterId;
+  characterId: GlbSlotId;
   fileName: string;
   buffer: ArrayBuffer;
   hasSkeleton: boolean;
@@ -1115,7 +1115,7 @@ async function fetchServerGlbBuffer(model: ServerGlbModelSummary): Promise<Array
 }
 
 export async function uploadCharacterGlb(
-  characterId: CharacterId,
+  characterId: GlbSlotId,
   file: File,
   onProgress?: (pct: number) => void,
 ): Promise<GlbSlotMeta> {
@@ -1223,7 +1223,7 @@ export async function uploadCharacterGlb(
 }
 
 export async function syncCharacterGlbToServer(
-  characterId: CharacterId,
+  characterId: GlbSlotId,
   onProgress?: (pct: number) => void,
 ): Promise<GlbSlotMeta> {
   const entry = modelCache.get(characterId);
@@ -1339,7 +1339,7 @@ export async function syncPendingGlbsToServer(): Promise<number> {
   return pendingSyncPromise;
 }
 
-export async function removeCharacterGlb(characterId: CharacterId): Promise<void> {
+export async function removeCharacterGlb(characterId: GlbSlotId): Promise<void> {
   const user = auth.currentUser;
   recordExplicitDeletion(characterId, Date.now());
   modelCache.delete(characterId);
@@ -1979,7 +1979,7 @@ function extractGlbPalette(template: THREE.Group): GlbColorPalette {
   };
 }
 
-export function getCharacterGlbPalette(characterId: CharacterId): GlbColorPalette | null {
+export function getCharacterGlbPalette(characterId: GlbSlotId): GlbColorPalette | null {
   const entry = modelCache.get(characterId);
   if (!entry) return null;
   if (!entry.palette) {
@@ -1988,15 +1988,20 @@ export function getCharacterGlbPalette(characterId: CharacterId): GlbColorPalett
   return entry.palette;
 }
 
-export function getAllGlbMeta(): Partial<Record<CharacterId, GlbSlotMeta>> {
-  const out: Partial<Record<CharacterId, GlbSlotMeta>> = {};
+export function getAllGlbMeta(): Partial<Record<GlbSlotId, GlbSlotMeta>> {
+  const out: Partial<Record<GlbSlotId, GlbSlotMeta>> = {};
   modelCache.forEach((entry, key) => {
     out[key] = entry.meta;
   });
   return out;
 }
 
-export function instantiateCharacterGlb(characterId: CharacterId): LoadedGlbInstance | null {
+export function instantiateMinionGlb(raceId: CharacterId): LoadedGlbInstance | null {
+  // Strictly look up the dedicated minion GLB slot ONLY — never fall back to the master's GLB.
+  return instantiateCharacterGlb(getMinionGlbId(raceId));
+}
+
+export function instantiateCharacterGlb(characterId: GlbSlotId): LoadedGlbInstance | null {
   const entry = modelCache.get(characterId);
   if (!entry) return null;
 

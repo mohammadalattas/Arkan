@@ -5,6 +5,7 @@ import {
   Footprints,
   Grab,
   Hand,
+  RefreshCw,
   Shield,
   Square,
   Zap,
@@ -419,8 +420,21 @@ export const MobileFightControls: React.FC<MobileFightControlsProps> = ({
           paddingBottom: 'env(safe-area-inset-bottom, 0px)',
         }}
       >
-        {/* Top Row: CATCH (C), BREAK (V), JUMP (Space) — reachable by direct tap OR sliding up from AIM */}
+        {/* Top Row: [SWAP], CATCH (C), BREAK (V), JUMP (Space) */}
         <div className="flex items-center gap-1.5 sm:gap-2">
+          {hud.town && (
+            <button
+              type="button"
+              onPointerDown={fireAction('switch_unit')}
+              aria-label="Switch Town Unit (T)"
+              className="w-[50px] h-[38px] sm:w-[58px] sm:h-[42px] rounded-xl border-2 border-emerald-400/75 bg-emerald-950/90 text-emerald-200 active:bg-emerald-500 active:text-slate-950 transition-transform active:scale-95 touch-none cursor-pointer flex flex-col items-center justify-center shadow-lg"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span className="text-[8px] sm:text-[9px] font-extrabold tracking-wide leading-none mt-0.5">
+                SWAP
+              </span>
+            </button>
+          )}
           <button
             ref={(el) => {
               optionBtnRefs.current.capture = el;

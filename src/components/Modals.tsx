@@ -17,6 +17,7 @@ const CONTROL_ROWS: Array<{ key: string; action: string }> = [
   { key: 'Space', action: 'Big jump attack forward (or back-off leap with S)' },
   { key: 'R', action: 'Stand up when knocked down' },
   { key: '1 – 4', action: 'Switch style (1 Muay Thai · 2 Shaolin · 3 Capoeira · 4 Karate)' },
+  { key: 'T', action: 'The Town: Switch control (Master / Attacker / Defender)' },
   { key: 'B', action: 'Toggle run / sprint' },
   { key: 'P', action: 'Toggle scoreboard' },
   { key: 'Tab', action: 'Toggle control keys' },

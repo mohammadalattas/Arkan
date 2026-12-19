@@ -47,6 +47,7 @@ import {
   FightStyleId,
   GamePhase,
   getCharacterConfig,
+  GlbSlotId,
   getPlayerFreezeRemainingLabel,
   isPlayerAccountBlocked,
   isPlayerAccountFrozen,
@@ -145,7 +146,7 @@ function ArkanAppInner() {
   const [selectedStyle, setSelectedStyle] = useState<FightStyleId>(1);
   const [selectedArena, setSelectedArena] = useState<ArenaId>('ring');
   const [selectedMode, setSelectedMode] = useState<MatchModeId>('1v1');
-  const [selectedDifficulty, setSelectedDifficulty] = useState<AiDifficultyId>('medium');
+  const [selectedDifficulty, setSelectedDifficulty] = useState<AiDifficultyId>('easy');
   const [muted, setMuted] = useState(false);
   const [touchControlsEnabled, setTouchControlsEnabled] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -169,7 +170,7 @@ function ArkanAppInner() {
   >('live');
   const [sponsorTarget, setSponsorTarget] = useState<PlayerProfile | null>(null);
   const [showGlbModels, setShowGlbModels] = useState(false);
-  const [glbMeta, setGlbMeta] = useState<Partial<Record<CharacterId, GlbSlotMeta>>>(() =>
+  const [glbMeta, setGlbMeta] = useState<Partial<Record<GlbSlotId, GlbSlotMeta>>>(() =>
     getAllGlbMeta(),
   );
   const [showProfile, setShowProfile] = useState(false);
@@ -807,7 +808,10 @@ function ArkanAppInner() {
           subscriptionDueUsd={subscriptionDueUsd}
           onSelectCharacter={handleSelectCharacter}
           onSelectStyle={setSelectedStyle}
-          onSelectArena={setSelectedArena}
+          onSelectArena={(arena) => {
+            setSelectedArena(arena);
+            if (arena === 'town') setSelectedMode('2v2');
+          }}
           onSelectMode={setSelectedMode}
           onSelectDifficulty={setSelectedDifficulty}
           onStartMatch={handleStartMatch}
@@ -868,6 +872,7 @@ function ArkanAppInner() {
           onReplayTogglePause={() => engineRef.current?.toggleReplayPause()}
           onReplaySeek={(sec) => engineRef.current?.seekReplay(sec)}
           onReplaySpeed={(spd) => engineRef.current?.setReplaySpeed(spd)}
+          onSwitchTownUnit={(unitId) => engineRef.current?.switchTownUnit(unitId)}
         />
       )}
 

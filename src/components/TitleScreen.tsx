@@ -388,7 +388,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
                     <div>
                       <div className="text-[11px] font-semibold text-slate-400 mb-1">Arena</div>
-                      <div className="grid grid-cols-2 gap-1.5">
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                         {ARENAS.map((arena) => {
                           const active = arena.id === selectedArena;
                           return (
@@ -399,7 +399,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                               className={`min-h-[40px] px-2.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer truncate ${
                                 active
                                   ? 'bg-white text-slate-950 border-white'
-                                  : 'bg-[#181E2A] text-slate-200 border-white/10'
+                                  : arena.id === 'town'
+                                    ? 'bg-emerald-950/60 text-emerald-200 border-emerald-500/35'
+                                    : 'bg-[#181E2A] text-slate-200 border-white/10'
                               }`}
                             >
                               {arena.name}
@@ -407,6 +409,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                           );
                         })}
                       </div>
+                      {selectedArena === 'town' && (
+                        <p className="mt-1 text-[10px] text-emerald-300/90 leading-snug">
+                          2 allied Dojos (West) fight together against 2 rival Dojos (East).
+                        </p>
+                      )}
                     </div>
 
                     <div>
@@ -442,11 +449,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                         {AI_DIFFICULTIES.map((diff) => {
                           const active = diff.id === selectedDifficulty;
                           const activeClass =
-                            diff.id === 'extreme'
+                            diff.id === 'hard'
                               ? 'bg-red-600 text-white border-red-400'
-                              : diff.id === 'hard'
-                                ? 'bg-orange-500 text-slate-950 border-orange-300'
-                                : 'bg-amber-500 text-slate-950 border-amber-300';
+                              : diff.id === 'medium'
+                                ? 'bg-amber-500 text-slate-950 border-amber-300'
+                                : 'bg-emerald-500 text-slate-950 border-emerald-300';
                           return (
                             <button
                               key={diff.id}
@@ -1116,7 +1123,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
               <div>
                 <div className="text-xs font-semibold text-slate-300 mb-1.5">Arena</div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5">
                   {ARENAS.map((arena) => {
                     const active = arena.id === selectedArena;
                     return (
@@ -1124,10 +1131,13 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                         key={arena.id}
                         type="button"
                         onClick={() => onSelectArena(arena.id)}
-                        className={`px-2.5 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap truncate ${
+                        title={arena.subtitle}
+                        className={`px-2 py-2 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap truncate ${
                           active
                             ? 'bg-white text-slate-950 border-white font-semibold'
-                            : 'bg-[#181d27] text-slate-300 border-white/10 hover:text-white hover:border-white/25'
+                            : arena.id === 'town'
+                              ? 'bg-emerald-950/60 text-emerald-200 border-emerald-500/35 hover:text-white hover:border-emerald-400'
+                              : 'bg-[#181d27] text-slate-300 border-white/10 hover:text-white hover:border-white/25'
                         }`}
                       >
                         {arena.name}
@@ -1135,6 +1145,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     );
                   })}
                 </div>
+                {selectedArena === 'town' && (
+                  <p className="mt-1 text-[11px] text-emerald-300/90 leading-snug">
+                    2 allied Dojos (West) fight together against 2 rival Dojos (East) · switch units with T.
+                  </p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -1172,11 +1187,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
                     {AI_DIFFICULTIES.map((diff) => {
                       const active = diff.id === selectedDifficulty;
                       const activeClass =
-                        diff.id === 'extreme'
+                        diff.id === 'hard'
                           ? 'bg-red-600 text-white border-red-500 font-semibold'
-                          : diff.id === 'hard'
-                            ? 'bg-orange-500 text-slate-950 border-orange-400 font-semibold'
-                            : 'bg-amber-500 text-slate-950 border-amber-400 font-semibold';
+                          : diff.id === 'medium'
+                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
+                            : 'bg-emerald-500 text-slate-950 border-emerald-400 font-semibold';
                       return (
                         <button
                           key={diff.id}

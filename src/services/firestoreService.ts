@@ -46,6 +46,7 @@ import {
   ContentReport,
   DEFAULT_PAYPAL_SETTINGS,
   getCountryOption,
+  GlbSlotId,
   getPlayerFreezeRemainingLabel,
   isAdExpired,
   isPlayerAccountBlocked,
@@ -2252,7 +2253,7 @@ export const GLB_CHUNK_BYTES = 524288; // 512 KiB binary -> ~699 KB base64 (< 1 
 export const MAX_GLB_CLOUD_BYTES = 25 * 1024 * 1024; // 25 MB max (<= 50 chunks)
 
 export interface CloudCharacterModelMeta {
-  characterId: CharacterId;
+  characterId: GlbSlotId;
   fileName: string;
   sizeBytes: number;
   chunkCount: number;
@@ -2289,13 +2290,13 @@ export async function fetchCloudCharacterModelsMeta(): Promise<CloudCharacterMod
     return [];
   }
   try {
-    const q = query(collection(db, 'characterModels'), limit(10));
+    const q = query(collection(db, 'characterModels'), limit(20));
     const snap = await getDocs(q);
     clearFirestoreReadQuotaExceeded();
     return snap.docs.map((d) => {
       const raw = d.data() as Partial<CloudCharacterModelMeta> & { updatedAt?: unknown };
       return {
-        characterId: (raw.characterId || d.id) as CharacterId,
+        characterId: (raw.characterId || d.id) as GlbSlotId,
         fileName: raw.fileName || `${d.id}.glb`,
         sizeBytes: Number(raw.sizeBytes || 0),
         chunkCount: Number(raw.chunkCount || 0),
@@ -2356,7 +2357,7 @@ export async function fetchCloudCharacterModelBuffer(
 }
 
 export async function saveCloudCharacterModel(params: {
-  characterId: CharacterId;
+  characterId: GlbSlotId;
   fileName: string;
   buffer: ArrayBuffer;
   hasSkeleton: boolean;
@@ -2466,7 +2467,7 @@ export async function saveCloudCharacterModel(params: {
   };
 }
 
-export async function deleteCloudCharacterModel(characterId: CharacterId): Promise<void> {
+export async function deleteCloudCharacterModel(characterId: GlbSlotId): Promise<void> {
   const path = `characterModels/${characterId}`;
   try {
     const chunksSnap = await getDocs(

@@ -2,6 +2,7 @@ import {
   ArenaId,
   CharacterId,
   FightStyleId,
+  GlbSlotId,
   MatchModeId,
   PlayerProfile,
   PvpCombatEvent,
@@ -12,7 +13,7 @@ import {
 import { normalizeMediaUrl } from '../game/mediaUrl';
 
 export interface ServerGlbModelSummary {
-  characterId: CharacterId;
+  characterId: GlbSlotId;
   fileName: string;
   sizeBytes: number;
   version: number;
@@ -25,7 +26,7 @@ export interface ServerGlbModelSummary {
 }
 
 export interface ServerGlbDeletedEntry {
-  characterId: CharacterId;
+  characterId: GlbSlotId;
   deletedAt: number;
 }
 

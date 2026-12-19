@@ -18,11 +18,70 @@ export interface ArenaFlagDescriptor {
   portraitUrl?: string;
 }
 
+export interface TownRectBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface TownCornerLayout {
+  index: number;
+  label: string;
+  signX: -1 | 1;
+  signZ: -1 | 1;
+  dojoCenter: { x: number; z: number };
+  dojoBounds: TownRectBounds;
+  masterSpawn: { x: number; z: number };
+  defenderSpawns: Array<{ x: number; z: number }>;
+  hospitalCenter: { x: number; z: number };
+  hospitalBounds: TownRectBounds;
+  healerPos: { x: number; z: number };
+  guardPost: { x: number; z: number };
+  attackerSpawns: Array<{ x: number; z: number }>;
+}
+
+function makeTownCorner(index: number, label: string, sx: -1 | 1, sz: -1 | 1): TownCornerLayout {
+  const dx = sx * 20;
+  const dz = sz * 20;
+  const hx = sx * 10.5;
+  const hz = sz * 22;
+  return {
+    index,
+    label,
+    signX: sx,
+    signZ: sz,
+    dojoCenter: { x: dx, z: dz },
+    dojoBounds: { minX: dx - 4.4, maxX: dx + 4.4, minZ: dz - 4.4, maxZ: dz + 4.4 },
+    masterSpawn: { x: dx - sx * 5.2, z: dz - sz * 5.2 },
+    defenderSpawns: [
+      { x: dx - sx * 1.4, z: dz - sz * 1.2 },
+      { x: dx + sx * 1.2, z: dz - sz * 1.8 },
+    ],
+    hospitalCenter: { x: hx, z: hz },
+    hospitalBounds: { minX: hx - 3.6, maxX: hx + 3.6, minZ: hz - 3.4, maxZ: hz + 3.4 },
+    healerPos: { x: hx, z: hz + sz * 1.2 },
+    guardPost: { x: hx, z: hz - sz * 4.2 },
+    attackerSpawns: [
+      { x: sx * 2.4, z: sz * 3.4 },
+      { x: sx * 4.0, z: sz * 1.8 },
+    ],
+  };
+}
+
+export const TOWN_CORNERS: TownCornerLayout[] = [
+  makeTownCorner(0, 'SW Corner', -1, 1),
+  makeTownCorner(1, 'SE Corner', 1, 1),
+  makeTownCorner(2, 'NW Corner', -1, -1),
+  makeTownCorner(3, 'NE Corner', 1, -1),
+];
+
 export interface ArenaBuildResult {
   group: THREE.Group;
   update: (time: number, dt: number, crowdHype: number) => void;
   setSponsoredAds: (ads: SponsoredAd[]) => void;
   setFighterFlags: (flags: ArenaFlagDescriptor[]) => void;
+  setTownCornerColors?: (colors: number[]) => void;
   dispose: () => void;
   backgroundHex: number;
   fogColorHex: number;
@@ -1047,7 +1106,7 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     const groundCrowd = generatePerimeterCrowd(12.2, 12.2, 1, 26, 0, 0, false);
     const upperCrowd = generatePerimeterCrowd(17.5, 16.2, 1, 24, 4.9, 0, true);
     crowdSlots = [...groundCrowd, ...upperCrowd];
-  } else {
+  } else if (arenaId === 'beach') {
     backgroundHex = 0xf4a261;
     fogColorHex = 0xf4a261;
     fogNear = 46;
@@ -1238,10 +1297,374 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     };
 
     crowdSlots = generatePerimeterCrowd(12.6, 12.6, 2, 22, 0, 0.05, false);
+  } else if (arenaId === 'town') {
+    backgroundHex = 0xbfdcf5;
+    fogColorHex = 0xbfdcf5;
+    fogNear = 70;
+    fogFar = 200;
+    keyLightColor = 0xfff5e0;
+    keyLightIntensity = 2.1;
+    hemiSkyColor = 0xbae6fd;
+    hemiGroundColor = 0x7a8a63;
+    hemiIntensity = 1.05;
+
+    // Extended meadow ground fading naturally into horizon fog (no floating slab)
+    const grassTexCanvas = document.createElement('canvas');
+    grassTexCanvas.width = 512;
+    grassTexCanvas.height = 512;
+    const gCtx = grassTexCanvas.getContext('2d')!;
+    gCtx.fillStyle = '#5c7f49';
+    gCtx.fillRect(0, 0, 512, 512);
+    for (let i = 0; i < 6500; i++) {
+      const gx = (i * 73) % 512;
+      const gy = (i * 197 + Math.floor(i / 7) * 29) % 512;
+      gCtx.fillStyle = i % 3 === 0 ? 'rgba(134,173,94,0.34)' : 'rgba(64,92,48,0.28)';
+      gCtx.fillRect(gx, gy, 3 + (i % 4), 2 + (i % 3));
+    }
+    const grassTex = new THREE.CanvasTexture(grassTexCanvas);
+    grassTex.colorSpace = THREE.SRGBColorSpace;
+    grassTex.wrapS = THREE.RepeatWrapping;
+    grassTex.wrapT = THREE.RepeatWrapping;
+    grassTex.repeat.set(28, 28);
+    grassTex.anisotropy = maxAnisotropy;
+    dynamicTextures.push(grassTex);
+
+    const meadow = new THREE.Mesh(
+      trackGeo(new THREE.PlaneGeometry(340, 340)),
+      trackMat(new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.96, metalness: 0.0 })),
+    );
+    meadow.rotation.x = -Math.PI / 2;
+    meadow.position.y = -0.04;
+    meadow.receiveShadow = true;
+    group.add(meadow);
+
+    // Cobblestone texture for Town square & roads
+    const cobbleCanvas = document.createElement('canvas');
+    cobbleCanvas.width = 512;
+    cobbleCanvas.height = 512;
+    const cCtx = cobbleCanvas.getContext('2d')!;
+    cCtx.fillStyle = '#6c7279';
+    cCtx.fillRect(0, 0, 512, 512);
+    for (let row = 0; row < 16; row++) {
+      const offset = (row % 2) * 16;
+      for (let col = -1; col < 17; col++) {
+        const tone = 132 + (((row * 31 + col * 17) * 13) % 44);
+        cCtx.fillStyle = `rgb(${tone}, ${tone - 3}, ${tone - 8})`;
+        cCtx.fillRect(col * 32 + offset + 2, row * 32 + 2, 28, 28);
+      }
+    }
+    const cobbleTex = new THREE.CanvasTexture(cobbleCanvas);
+    cobbleTex.colorSpace = THREE.SRGBColorSpace;
+    cobbleTex.wrapS = THREE.RepeatWrapping;
+    cobbleTex.wrapT = THREE.RepeatWrapping;
+    cobbleTex.repeat.set(5, 5);
+    cobbleTex.anisotropy = maxAnisotropy;
+    dynamicTextures.push(cobbleTex);
+
+    const cobbleMat = trackMat(
+      new THREE.MeshStandardMaterial({ map: cobbleTex, roughness: 0.88, metalness: 0.02 }),
+    );
+    const curbMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xa8a29e, roughness: 0.85, metalness: 0.04 }),
+    );
+    const plaza = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(17.5, 0.08, 17.5)), cobbleMat);
+    plaza.position.y = -0.01;
+    plaza.receiveShadow = true;
+    group.add(plaza);
+
+    // Subtle stone fighting circle in center of the Town where students clash
+    const centerRing = new THREE.Mesh(
+      trackGeo(new THREE.RingGeometry(4.4, 4.95, 48)),
+      trackMat(new THREE.MeshStandardMaterial({ color: 0xd6d3d1, roughness: 0.8, metalness: 0.05 })),
+    );
+    centerRing.rotation.x = -Math.PI / 2;
+    centerRing.position.y = 0.036;
+    centerRing.receiveShadow = true;
+    group.add(centerRing);
+
+    // Stone cross-roads & outer loop connecting all 4 corners
+    const roadNS = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(5.6, 0.06, 56)), cobbleMat);
+    roadNS.position.y = -0.02;
+    roadNS.receiveShadow = true;
+    const roadEW = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(56, 0.06, 5.6)), cobbleMat);
+    roadEW.position.y = -0.02;
+    roadEW.receiveShadow = true;
+    group.add(roadNS, roadEW);
+
+    // Distant rolling hills ring for rich horizon framing
+    const hillMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x5c784d, roughness: 0.96, metalness: 0.0 }),
+    );
+    for (let i = 0; i < 16; i++) {
+      const ang = (i / 16) * Math.PI * 2;
+      const dist = 88 + (i % 3) * 14;
+      const r = 18 + (i % 4) * 5;
+      const hill = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(r, 12, 8)), hillMat);
+      hill.position.set(Math.cos(ang) * dist, -r * 0.42, Math.sin(ang) * dist);
+      hill.scale.set(1.6, 0.52, 1.3);
+      group.add(hill);
+    }
+
+    // Playable perimeter wooden/stone village wall & boundary hedge at ±31.4m
+    const wallStoneMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xc2b8a3, roughness: 0.88, metalness: 0.02 }),
+    );
+    const roofTileMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.72, metalness: 0.14 }),
+    );
+    const wallDefs: Array<[number, number, number, number]> = [
+      [0, -31.4, 63.6, 1.1],
+      [0, 31.4, 63.6, 1.1],
+      [-31.4, 0, 1.1, 63.6],
+      [31.4, 0, 1.1, 63.6],
+    ];
+    wallDefs.forEach(([wx, wz, ww, wd]) => {
+      const wall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(ww, 2.0, wd)), wallStoneMat);
+      wall.position.set(wx, 1.0, wz);
+      wall.castShadow = true;
+      wall.receiveShadow = true;
+      group.add(wall);
+      const cap = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(ww + 0.35, 0.28, wd + 0.35)), roofTileMat);
+      cap.position.set(wx, 2.1, wz);
+      group.add(cap);
+    });
+
+    // Shared building materials
+    const woodMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x5d3d25, roughness: 0.8, metalness: 0.04 }),
+    );
+    const deckMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x8b6239, roughness: 0.78, metalness: 0.02 }),
+    );
+    const tatamiMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xb5b37c, roughness: 0.88, metalness: 0.02 }),
+    );
+    const clinicWallMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.76, metalness: 0.02 }),
+    );
+    const clinicRoofMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x0f766e, roughness: 0.62, metalness: 0.14 }),
+    );
+    const redCrossMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xdc2626,
+        emissive: 0x7f1d1d,
+        emissiveIntensity: 0.25,
+        roughness: 0.5,
+      }),
+    );
+    const healPadMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x10b981,
+        emissive: 0x10b981,
+        emissiveIntensity: 0.55,
+        roughness: 0.4,
+        transparent: true,
+        opacity: 0.72,
+      }),
+    );
+    const lanternMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xfef3c7,
+        emissive: 0xf59e0b,
+        emissiveIntensity: 0.65,
+        roughness: 0.4,
+      }),
+    );
+    const defaultCornerColors = [0xd97706, 0x2563eb, 0xdc2626, 0x059669];
+    const cornerBannerMats: THREE.MeshStandardMaterial[] = [];
+    const healPads: THREE.Mesh[] = [];
+
+    // 4 Corner Dojo + Hospital Compounds
+    TOWN_CORNERS.forEach((corner, idx) => {
+      const sx = corner.signX;
+      const sz = corner.signZ;
+      const bannerMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: defaultCornerColors[idx],
+          roughness: 0.72,
+          metalness: 0.05,
+        }),
+      );
+      cornerBannerMats.push(bannerMat);
+
+      // --- DOJO ---
+      const dojoGroup = new THREE.Group();
+      dojoGroup.position.set(corner.dojoCenter.x, 0, corner.dojoCenter.z);
+
+      const deck = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(8.8, 0.2, 8.8)), deckMat);
+      deck.position.y = 0.06;
+      deck.receiveShadow = true;
+      dojoGroup.add(deck);
+
+      const tatami = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(7.8, 0.06, 7.8)), tatamiMat);
+      tatami.position.y = 0.17;
+      tatami.receiveShadow = true;
+      dojoGroup.add(tatami);
+
+      // 4 open timber corner pillars so camera has clean sightlines inside the Dojo
+      [-3.9, 3.9].forEach((px) => {
+        [-3.9, 3.9].forEach((pz) => {
+          const pillar = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.36, 4.1, 0.36)), woodMat);
+          pillar.position.set(px, 2.08, pz);
+          pillar.castShadow = true;
+          dojoGroup.add(pillar);
+        });
+      });
+
+      // Outer back wall (facing away from town center) with master pants-color banner
+      const backWallZ = sz * 4.05;
+      const backWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(8.3, 3.2, 0.28)), wallStoneMat);
+      backWall.position.set(0, 1.72, backWallZ);
+      backWall.castShadow = true;
+      backWall.receiveShadow = true;
+      dojoGroup.add(backWall);
+
+      const dojoBanner = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.4, 1.1, 0.16)), bannerMat);
+      dojoBanner.position.set(0, 2.55, backWallZ - sz * 0.18);
+      dojoGroup.add(dojoBanner);
+
+      // Side low decorative trim beam + corner flag strip facing town center
+      const frontBeam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(8.4, 0.42, 0.34)), bannerMat);
+      frontBeam.position.set(0, 3.92, -sz * 3.9);
+      dojoGroup.add(frontBeam);
+
+      // Pitched Dojo roof (open eaves high above fighters)
+      const roofBase = new THREE.Mesh(trackGeo(new THREE.ConeGeometry(7.2, 2.2, 4)), roofTileMat);
+      roofBase.rotation.y = Math.PI / 4;
+      roofBase.position.y = 5.25;
+      roofBase.castShadow = true;
+      dojoGroup.add(roofBase);
+
+      // Warm entrance lanterns
+      [-2.8, 2.8].forEach((lx) => {
+        const lan = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.22, 10, 8)), lanternMat);
+        lan.position.set(lx, 3.45, -sz * 3.9);
+        dojoGroup.add(lan);
+      });
+
+      group.add(dojoGroup);
+
+      // --- HOSPITAL ---
+      const hospGroup = new THREE.Group();
+      hospGroup.position.set(corner.hospitalCenter.x, 0, corner.hospitalCenter.z);
+
+      const hFloor = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(7.2, 0.14, 6.8)), curbMat);
+      hFloor.position.y = 0.04;
+      hFloor.receiveShadow = true;
+      hospGroup.add(hFloor);
+
+      // White clinic walls — wide open doorway facing town center (-sz)
+      const hBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(7.0, 3.5, 0.28)), clinicWallMat);
+      hBack.position.set(0, 1.8, sz * 3.25);
+      hBack.castShadow = true;
+      hBack.receiveShadow = true;
+      hospGroup.add(hBack);
+
+      [-3.38, 3.38].forEach((wx) => {
+        const sideW = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 3.5, 6.6)), clinicWallMat);
+        sideW.position.set(wx, 1.8, 0);
+        sideW.castShadow = true;
+        hospGroup.add(sideW);
+      });
+
+      // Roof + prominent Red Cross clinic sign visible from across the town
+      const hRoof = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(7.6, 0.45, 7.2)), clinicRoofMat);
+      hRoof.position.y = 3.72;
+      hRoof.castShadow = true;
+      hospGroup.add(hRoof);
+
+      const signBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(2.1, 1.5, 0.22)), clinicWallMat);
+      signBack.position.set(0, 4.65, -sz * 2.8);
+      hospGroup.add(signBack);
+      const crossH = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(1.15, 0.34, 0.26)), redCrossMat);
+      crossH.position.set(0, 4.65, -sz * 2.8);
+      const crossV = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.34, 1.15, 0.26)), redCrossMat);
+      crossV.position.set(0, 4.65, -sz * 2.8);
+      hospGroup.add(crossH, crossV);
+
+      // Emerald floor healing pad inside hospital where allies recover HP
+      const pad = new THREE.Mesh(trackGeo(new THREE.RingGeometry(1.4, 2.35, 32)), healPadMat);
+      pad.rotation.x = -Math.PI / 2;
+      pad.position.set(0, 0.14, 0.2 * sz);
+      hospGroup.add(pad);
+      healPads.push(pad);
+
+      // Diagonal stone path connecting Dojo entrance to Hospital doorway
+      const walkway = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(4.2, 0.06, 2.2)), cobbleMat);
+      walkway.position.set(corner.dojoCenter.x - sx * 4.7, -0.01, corner.dojoCenter.z - sz * 1.2);
+      group.add(walkway);
+
+      group.add(hospGroup);
+    });
+
+    // Stylized village trees & lanterns framing the streets (kept out of fighting lanes)
+    const trunkMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x5b3a24, roughness: 0.9 }));
+    const foliageMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x2e6f40, roughness: 0.85 }));
+    const treeCoords: Array<[number, number]> = [
+      [-14, 11], [14, 11], [-14, -11], [14, -11],
+      [-26, 8], [26, 8], [-26, -8], [26, -8],
+      [-6, 27], [6, 27], [-6, -27], [6, -27],
+    ];
+    treeCoords.forEach(([tx, tz], i) => {
+      const tGroup = new THREE.Group();
+      tGroup.position.set(tx, 0, tz);
+      const trunk = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.22, 0.3, 2.4, 8)), trunkMat);
+      trunk.position.y = 1.2;
+      trunk.castShadow = true;
+      tGroup.add(trunk);
+      const crown = new THREE.Mesh(
+        trackGeo(new THREE.DodecahedronGeometry(1.45 + (i % 3) * 0.22, 0)),
+        foliageMat,
+      );
+      crown.position.y = 3.2;
+      crown.castShadow = true;
+      tGroup.add(crown);
+      group.add(tGroup);
+    });
+
+    // Roadway lantern posts around center plaza
+    [
+      [-9.2, -9.2],
+      [9.2, -9.2],
+      [-9.2, 9.2],
+      [9.2, 9.2],
+    ].forEach(([lx, lz]) => {
+      const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.12, 3.8, 8)), woodMat);
+      post.position.set(lx, 1.9, lz);
+      post.castShadow = true;
+      const orb = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.26, 10, 8)), lanternMat);
+      orb.position.set(lx, 3.9, lz);
+      group.add(post, orb);
+    });
+
+    extraUpdate = (time: number) => {
+      const pulse = 0.5 + 0.22 * Math.sin(time * 3.2);
+      healPadMat.emissiveIntensity = 0.42 + pulse * 0.5;
+      healPads.forEach((p, idx) => {
+        const s = 0.96 + 0.05 * Math.sin(time * 2.6 + idx);
+        p.scale.set(s, s, 1);
+      });
+    };
+
+    (group.userData as { setTownCornerColors?: (colors: number[]) => void }).setTownCornerColors = (
+      colors: number[],
+    ) => {
+      cornerBannerMats.forEach((mat, i) => {
+        const hex = colors[i];
+        if (typeof hex === 'number') {
+          mat.color.setHex(hex);
+          mat.needsUpdate = true;
+        }
+      });
+    };
+
+    // Light village spectators watching along the center square perimeter
+    crowdSlots = generatePerimeterCrowd(18.5, 18.5, 1, 10, 0, 0.04, false);
   }
 
   // --- 3D Sponsored Arena Ad Billboards (3 illuminated perimeter boards) ---
-  const boardDist = arenaId === 'ring' ? 11.4 : 13.6;
+  const boardDist = arenaId === 'town' ? 33.4 : arenaId === 'ring' ? 11.4 : 13.6;
   const boardFrameMat = trackMat(
     new THREE.MeshStandardMaterial({ color: 0x1e2432, roughness: 0.35, metalness: 0.78 }),
   );
@@ -1281,7 +1704,7 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
 
   // --- 3D Fighter Entrance, Portrait & Victory Flag Poles (4 corner arena banners) ---
   const flagPoles: Array<{ mesh: THREE.Mesh; mat: THREE.MeshStandardMaterial; baseRotY: number }> = [];
-  const flagDist = arenaId === 'ring' ? 10.2 : 12.2;
+  const flagDist = arenaId === 'town' ? 28.6 : arenaId === 'ring' ? 10.2 : 12.2;
   const flagCoords: Array<[number, number, number]> = [
     [-flagDist * 0.78, -flagDist * 0.84, 0.38],
     [flagDist * 0.78, -flagDist * 0.84, -0.38],
@@ -1394,6 +1817,11 @@ export function buildArena(arenaId: ArenaId, maxAnisotropy: number): ArenaBuildR
     },
     setSponsoredAds,
     setFighterFlags,
+    setTownCornerColors: (colors: number[]) => {
+      const fn = (group.userData as { setTownCornerColors?: (c: number[]) => void })
+        .setTownCornerColors;
+      if (fn) fn(colors);
+    },
     dispose: () => {
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());

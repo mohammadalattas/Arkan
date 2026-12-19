@@ -9,12 +9,28 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 
 type CharacterId = 'asian' | 'african' | 'western' | 'middle_eastern';
+type MinionGlbId =
+  | 'minion_asian'
+  | 'minion_african'
+  | 'minion_western'
+  | 'minion_middle_eastern';
+type GlbSlotId = CharacterId | MinionGlbId;
 type FightStyleId = 1 | 2 | 3 | 4;
-type ArenaId = 'street' | 'ring' | 'mall' | 'beach';
+type ArenaId = 'street' | 'ring' | 'mall' | 'beach' | 'town';
 type MatchModeId = '1v1' | '2v2' | 'ffa';
 
 const VALID_CHARACTERS: CharacterId[] = ['asian', 'african', 'western', 'middle_eastern'];
-const VALID_ARENAS: ArenaId[] = ['street', 'ring', 'mall', 'beach'];
+const VALID_GLB_SLOTS: GlbSlotId[] = [
+  'asian',
+  'african',
+  'western',
+  'middle_eastern',
+  'minion_asian',
+  'minion_african',
+  'minion_western',
+  'minion_middle_eastern',
+];
+const VALID_ARENAS: ArenaId[] = ['street', 'ring', 'mall', 'beach', 'town'];
 const VALID_MODES: MatchModeId[] = ['1v1', '2v2', 'ffa'];
 
 interface SeatData {
@@ -339,7 +355,7 @@ function loadFirebaseServerConfig(): { projectId: string; databaseId: string } {
 const { projectId: FIREBASE_PROJECT_ID, databaseId: FIREBASE_DATABASE_ID } = loadFirebaseServerConfig();
 
 interface ServerGlbMeta {
-  characterId: CharacterId;
+  characterId: GlbSlotId;
   fileName: string;
   sizeBytes: number;
   version: number;
@@ -350,14 +366,14 @@ interface ServerGlbMeta {
   updatedAt: number;
 }
 
-const serverGlbModels = new Map<CharacterId, ServerGlbMeta>();
-const deletedGlbModels = new Map<CharacterId, number>();
+const serverGlbModels = new Map<GlbSlotId, ServerGlbMeta>();
+const deletedGlbModels = new Map<GlbSlotId, number>();
 const DELETED_GLB_INDEX_PATH = path.resolve(GLB_STORAGE_DIR, 'deleted.json');
 
 function saveDeletedGlbIndex(): void {
   try {
     fs.mkdirSync(GLB_STORAGE_DIR, { recursive: true });
-    const obj: Partial<Record<CharacterId, number>> = {};
+    const obj: Partial<Record<GlbSlotId, number>> = {};
     deletedGlbModels.forEach((ts, charId) => {
       obj[charId] = ts;
     });
@@ -367,7 +383,7 @@ function saveDeletedGlbIndex(): void {
   }
 }
 
-function getServerDeletedGlbList(): Array<{ characterId: CharacterId; deletedAt: number }> {
+function getServerDeletedGlbList(): Array<{ characterId: GlbSlotId; deletedAt: number }> {
   return Array.from(deletedGlbModels.entries()).map(([characterId, deletedAt]) => ({
     characterId,
     deletedAt,
@@ -375,14 +391,14 @@ function getServerDeletedGlbList(): Array<{ characterId: CharacterId; deletedAt:
 }
 
 function resolveSafeGlbPaths(characterId: string): {
-  characterId: CharacterId;
+  characterId: GlbSlotId;
   glbPath: string;
   metaPath: string;
 } | null {
-  if (!VALID_CHARACTERS.includes(characterId as CharacterId)) {
+  if (!VALID_GLB_SLOTS.includes(characterId as GlbSlotId)) {
     return null;
   }
-  const safeId = characterId as CharacterId;
+  const safeId = characterId as GlbSlotId;
   const glbPath = path.resolve(GLB_STORAGE_DIR, `${safeId}.glb`);
   const metaPath = path.resolve(GLB_STORAGE_DIR, `${safeId}.meta.json`);
   const prefix = GLB_STORAGE_DIR + path.sep;
@@ -401,7 +417,7 @@ function loadServerGlbIndex(): void {
           string,
           unknown
         >;
-        for (const charId of VALID_CHARACTERS) {
+        for (const charId of VALID_GLB_SLOTS) {
           const ts = Number(parsedDel?.[charId]);
           if (Number.isFinite(ts) && ts > 0) {
             deletedGlbModels.set(charId, ts);
@@ -411,7 +427,7 @@ function loadServerGlbIndex(): void {
         // Ignore corrupt delete log
       }
     }
-    for (const charId of VALID_CHARACTERS) {
+    for (const charId of VALID_GLB_SLOTS) {
       const paths = resolveSafeGlbPaths(charId);
       if (!paths || !fs.existsSync(paths.glbPath)) continue;
       const stat = fs.statSync(paths.glbPath);

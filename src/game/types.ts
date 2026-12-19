@@ -1,11 +1,38 @@
 export type CharacterId = 'asian' | 'african' | 'western' | 'middle_eastern';
+export type MinionGlbId =
+  | 'minion_asian'
+  | 'minion_african'
+  | 'minion_western'
+  | 'minion_middle_eastern';
+export type GlbSlotId = CharacterId | MinionGlbId;
+
+export const MINION_GLB_SLOTS: MinionGlbId[] = [
+  'minion_asian',
+  'minion_african',
+  'minion_western',
+  'minion_middle_eastern',
+];
+
+export const ALL_GLB_SLOTS: GlbSlotId[] = [
+  'asian',
+  'african',
+  'western',
+  'middle_eastern',
+  ...MINION_GLB_SLOTS,
+];
+
+export function getMinionGlbId(characterId: CharacterId): MinionGlbId {
+  return `minion_${characterId}` as MinionGlbId;
+}
+
 export type FightStyleId = 1 | 2 | 3 | 4;
-export type ArenaId = 'street' | 'ring' | 'mall' | 'beach';
+export type ArenaId = 'street' | 'ring' | 'mall' | 'beach' | 'town';
 export type MatchModeId = '1v1' | '2v2' | 'ffa';
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 export type AimZone = 'head' | 'body';
 export type CameraMode = 'fps' | 'third';
 export type EnginePlayMode = 'solo' | 'pvp' | 'spectate_live' | 'replay';
+export type TownUnitRole = 'master' | 'attacker' | 'defender' | 'guard' | 'healer';
 
 export interface CharacterConfig {
   id: CharacterId;
@@ -61,7 +88,7 @@ export interface MatchModeConfig {
   maxPlayers: number;
 }
 
-export type AiDifficultyId = 'medium' | 'hard' | 'extreme';
+export type AiDifficultyId = 'easy' | 'medium' | 'hard';
 
 export interface AiDifficultyConfig {
   id: AiDifficultyId;
@@ -73,6 +100,13 @@ export interface AiDifficultyConfig {
 
 export const AI_DIFFICULTIES: AiDifficultyConfig[] = [
   {
+    id: 'easy',
+    name: 'Easy',
+    shortName: 'Easy',
+    description: 'Beginner-friendly sparring — slower strikes so you can master the controls.',
+    accentHex: '#10B981',
+  },
+  {
     id: 'medium',
     name: 'Medium',
     shortName: 'Medium',
@@ -83,14 +117,7 @@ export const AI_DIFFICULTIES: AiDifficultyConfig[] = [
     id: 'hard',
     name: 'Hard',
     shortName: 'Hard',
-    description: 'Tactical veteran — sharp blocks, fast combos, and headshots.',
-    accentHex: '#F97316',
-  },
-  {
-    id: 'extreme',
-    name: 'Extreme',
-    shortName: 'Extreme',
-    description: 'Grandmaster — lethal counters, limb breaks, and relentless pressure.',
+    description: 'Tactical veteran — sharp blocks, fast combos, headshots, and counters.',
     accentHex: '#EF4444',
   },
 ];
@@ -345,6 +372,14 @@ export const ARENAS: ArenaConfig[] = [
     isSquare: false,
     accentHex: '#FB923C',
   },
+  {
+    id: 'town',
+    name: 'The Town',
+    subtitle: '2v2 Dojos · 4-Corner War',
+    radius: 30,
+    isSquare: true,
+    accentHex: '#10B981',
+  },
 ];
 
 export const MATCH_MODES: MatchModeConfig[] = [
@@ -418,6 +453,59 @@ export interface FighterHUDState {
   damageDealt: number;
   headshotsLanded: number;
   limbsBroken: number;
+  role?: TownUnitRole;
+  ownerMasterId?: string;
+  isControlled?: boolean;
+  isHealing?: boolean;
+}
+
+export interface TownUnitSummary {
+  id: string;
+  label: string;
+  role: TownUnitRole;
+  hp: number;
+  maxHp: number;
+  isKO: boolean;
+  isControlled: boolean;
+  isHealing: boolean;
+  switchable: boolean;
+}
+
+export interface TownMinimapUnit {
+  id: string;
+  x: number;
+  z: number;
+  team: number;
+  role: TownUnitRole;
+  isControlled: boolean;
+  isPlayerTeam: boolean;
+  isKO: boolean;
+  colorHex: string;
+}
+
+export interface TownHUDState {
+  radius: number;
+  controlledUnitId: string;
+  controlledRole: TownUnitRole;
+  controlledLabel: string;
+  isHealing: boolean;
+  playerCornerUnits: TownUnitSummary[];
+  mastersAlive: number;
+  alliedMastersAlive: number;
+  enemyMastersAlive: number;
+  isTeamWar: boolean;
+  minimapUnits: TownMinimapUnit[];
+  corners: Array<{
+    index: number;
+    label: string;
+    team: number;
+    isPlayerTeam: boolean;
+    dojoX: number;
+    dojoZ: number;
+    hospitalX: number;
+    hospitalZ: number;
+    colorHex: string;
+  }>;
 }
 
 export interface CombatCallout {
@@ -457,6 +545,7 @@ export interface MatchHUDState {
   winnerUid?: string;
   winnerEntranceSongTitle?: string;
   playerWon: boolean | null;
+  town?: TownHUDState;
   replayProgress?: {
     currentTime: number;
     duration: number;

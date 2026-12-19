@@ -47,6 +47,7 @@ interface CombatHUDProps {
   onReplayTogglePause: () => void;
   onReplaySeek: (sec: number) => void;
   onReplaySpeed: (speed: number) => void;
+  onSwitchTownUnit?: (unitId?: string) => void;
 }
 
 function formatClock(sec: number): string {
@@ -212,6 +213,7 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
   onReplayTogglePause,
   onReplaySeek,
   onReplaySpeed,
+  onSwitchTownUnit,
 }) => {
   const [dockCollapsed, setDockCollapsed] = useState(false);
 
@@ -220,18 +222,21 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
   const isViewerOnly = isSpectating || isReplay;
 
   const player = hud.fighters.find((f) => f.isPlayer);
+  const topBarPool = hud.town
+    ? hud.fighters.filter((f) => !f.role || f.role === 'master')
+    : hud.fighters;
   const leftSide =
     mode === '1v1'
-      ? hud.fighters.slice(0, 1)
+      ? topBarPool.slice(0, 1)
       : mode === '2v2'
-        ? hud.fighters.filter((f) => f.team === 0)
-        : hud.fighters.slice(0, 2);
+        ? topBarPool.filter((f) => f.team === 0)
+        : topBarPool.slice(0, 2);
   const rightSide =
     mode === '1v1'
-      ? hud.fighters.slice(1)
+      ? topBarPool.slice(1)
       : mode === '2v2'
-        ? hud.fighters.filter((f) => f.team !== 0)
-        : hud.fighters.slice(2);
+        ? topBarPool.filter((f) => f.team !== 0)
+        : topBarPool.slice(2);
 
   const isHead = hud.playerAimZone === 'head';
   const useCenterReticle = hud.cameraMode === 'fps' || touchControlsEnabled;
@@ -304,6 +309,95 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
           ))}
         </div>
       </div>
+
+      {/* The Town Static Minimap (desktop only, crisp SVG with zero backdrop-blur or pulsing dots) */}
+      {hud.town && !touchControlsEnabled && (
+        <div className="fixed top-24 left-6 z-20 w-36 rounded-lg border border-white/14 bg-[#0C0F15]/92 p-2 shadow-xl">
+          <div className="mb-1 flex items-center justify-between text-[9px] font-bold tracking-wider text-emerald-300">
+            <span>{hud.town.isTeamWar ? '2v2 DOJOS' : 'THE TOWN'}</span>
+            <span className="text-slate-300 font-mono-nums">
+              {hud.town.isTeamWar
+                ? `${hud.town.alliedMastersAlive}v${hud.town.enemyMastersAlive}`
+                : `${hud.town.mastersAlive}M`}
+            </span>
+          </div>
+          <svg viewBox="-32 -32 64 64" className="w-full h-32 rounded bg-[#182419] border border-white/10">
+            <rect x="-8.5" y="-8.5" width="17" height="17" fill="#4b5563" rx="1" />
+            <rect x="-2.8" y="-28" width="5.6" height="56" fill="#3f4652" />
+            <rect x="-28" y="-2.8" width="56" height="5.6" fill="#3f4652" />
+            {hud.town.isTeamWar && (
+              <line
+                x1="0"
+                y1="-30"
+                x2="0"
+                y2="30"
+                stroke="#f8fafc"
+                strokeOpacity="0.35"
+                strokeWidth="0.7"
+                strokeDasharray="2 2"
+              />
+            )}
+            {hud.town.corners.map((c) => (
+              <g key={c.index}>
+                <rect
+                  x={c.dojoX - 4.4}
+                  y={c.dojoZ - 4.4}
+                  width="8.8"
+                  height="8.8"
+                  fill={c.colorHex}
+                  fillOpacity="0.65"
+                  stroke={
+                    hud.town?.isTeamWar && c.team >= 0
+                      ? c.isPlayerTeam
+                        ? '#34D399'
+                        : '#EF4444'
+                      : '#f8fafc'
+                  }
+                  strokeWidth={hud.town?.isTeamWar ? '1.1' : '0.6'}
+                />
+                <rect
+                  x={c.hospitalX - 3.6}
+                  y={c.hospitalZ - 3.4}
+                  width="7.2"
+                  height="6.8"
+                  fill="#0f766e"
+                  stroke={
+                    hud.town?.isTeamWar && c.team >= 0
+                      ? c.isPlayerTeam
+                        ? '#34D399'
+                        : '#EF4444'
+                      : '#10b981'
+                  }
+                  strokeWidth="0.6"
+                />
+              </g>
+            ))}
+            {hud.town.minimapUnits.map((u) => {
+              if (u.isKO) return null;
+              const r = u.role === 'master' ? 2.1 : u.role === 'healer' ? 1.5 : u.role === 'guard' ? 1.6 : 1.3;
+              return (
+                <circle
+                  key={u.id}
+                  cx={u.x}
+                  cy={u.z}
+                  r={r}
+                  fill={
+                    u.isControlled
+                      ? '#F59E0B'
+                      : u.role === 'healer'
+                        ? '#10B981'
+                        : u.isPlayerTeam
+                          ? '#34D399'
+                          : '#EF4444'
+                  }
+                  stroke={u.isControlled ? '#FFFFFF' : '#0B0D11'}
+                  strokeWidth={u.isControlled ? 0.9 : 0.4}
+                />
+              );
+            })}
+          </svg>
+        </div>
+      )}
 
       {/* Mobile Mode Single-Row Top Utility & Style Strip (zero wrap, zero overlap) */}
       {!isViewerOnly && touchControlsEnabled && (
@@ -661,6 +755,52 @@ export const CombatHUD: React.FC<CombatHUDProps> = ({
           {hud.cameraMode === 'fps' && !hud.pointerLocked && !dockCollapsed && (
             <div className="mb-1.5 text-[11px] text-slate-300 bg-[#0E1117]/88 border border-white/10 px-3 py-1 rounded-md">
               Click arena to lock 360° first-person look · Right-Click to strike
+            </div>
+          )}
+
+          {hud.town && !dockCollapsed && (
+            <div className="mb-1.5 flex flex-wrap items-center justify-center gap-1.5 rounded-lg border border-emerald-500/35 bg-[#0C0F15]/95 px-2.5 py-1.5 shadow-lg">
+              <span className="text-[10px] font-bold tracking-wider text-emerald-300 mr-1">
+                [T] SWITCH:
+              </span>
+              {hud.town.playerCornerUnits.map((u) => {
+                const pct = Math.max(0, Math.min(100, (u.hp / Math.max(1, u.maxHp)) * 100));
+                return (
+                  <button
+                    key={u.id}
+                    type="button"
+                    disabled={!u.switchable || !onSwitchTownUnit}
+                    onClick={() => onSwitchTownUnit?.(u.id)}
+                    className={`flex flex-col min-w-[78px] rounded-md border px-2 py-1 text-left transition-colors ${
+                      u.isKO
+                        ? 'border-white/10 bg-[#141820] opacity-45 cursor-not-allowed'
+                        : u.isControlled
+                          ? 'border-amber-400 bg-amber-500/20 text-white cursor-pointer'
+                          : u.switchable
+                            ? 'border-white/15 bg-[#181d27] text-slate-200 hover:border-emerald-400 cursor-pointer'
+                            : 'border-white/10 bg-[#12161E] text-slate-400 cursor-default'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1 text-[10px] font-semibold leading-none">
+                      <span className="truncate">{u.label}</span>
+                      <span className="font-mono-nums">{u.isKO ? 'KO' : u.hp}</span>
+                    </div>
+                    <div className="mt-1 h-1 w-full rounded bg-black/50 overflow-hidden">
+                      <div
+                        className={`h-full ${
+                          u.isKO ? 'bg-slate-600' : u.isHealing ? 'bg-emerald-400' : u.isControlled ? 'bg-amber-400' : 'bg-emerald-500'
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+              {hud.town.isHealing && (
+                <span className="rounded bg-emerald-500/20 border border-emerald-400/50 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                  +HP HEALING
+                </span>
+              )}
             </div>
           )}
 

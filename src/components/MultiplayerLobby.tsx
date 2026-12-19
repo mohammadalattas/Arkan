@@ -464,22 +464,32 @@ export const MultiplayerLobby: React.FC<MultiplayerLobbyProps> = ({
                         <label className="mb-1.5 block text-xs font-medium text-slate-300">
                           Arena Field
                         </label>
-                        <div className="grid grid-cols-2 gap-1.5">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                           {ARENAS.map((a) => (
                             <button
                               key={a.id}
                               type="button"
-                              onClick={() => setArena(a.id)}
-                              className={`rounded-lg border px-2.5 py-2 text-xs font-medium cursor-pointer ${
+                              onClick={() => {
+                                setArena(a.id);
+                                if (a.id === 'town') setMode('2v2');
+                              }}
+                              className={`rounded-lg border px-2 py-2 text-xs font-medium cursor-pointer truncate ${
                                 arena === a.id
                                   ? 'border-white bg-white text-slate-950 font-semibold'
-                                  : 'border-white/10 bg-[#0E1117] text-slate-300 hover:border-white/25'
+                                  : a.id === 'town'
+                                    ? 'border-emerald-500/35 bg-emerald-950/60 text-emerald-200 hover:border-emerald-400'
+                                    : 'border-white/10 bg-[#0E1117] text-slate-300 hover:border-white/25'
                               }`}
                             >
                               {a.name}
                             </button>
                           ))}
                         </div>
+                        {arena === 'town' && (
+                          <p className="mt-1 text-[10px] text-emerald-300/90 leading-snug">
+                            2 allied Dojos fight together against 2 rival Dojos (West vs East).
+                          </p>
+                        )}
                       </div>
 
                       <div>

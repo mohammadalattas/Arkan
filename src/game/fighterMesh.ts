@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import {
   getCharacterGlbPalette,
   instantiateCharacterGlb,
+  instantiateMinionGlb,
   LoadedGlbInstance,
 } from './glbLoader';
 import {
@@ -14,7 +15,16 @@ import {
   createWristWrapPBRMaps,
   PBRMapSet,
 } from './textures';
-import { CharacterConfig, FighterStateKind, FightStyleId } from './types';
+import { CharacterConfig, FighterStateKind, FightStyleId, TownUnitRole } from './types';
+
+export interface FighterRigOptions {
+  role?: TownUnitRole;
+  pantsColorOverride?: number;
+  pantsAccentOverride?: number;
+  scaleOverride?: number;
+  useMinionGlb?: boolean;
+  skipGlb?: boolean;
+}
 
 export interface FighterRig {
   root: THREE.Group;
@@ -904,7 +914,12 @@ export function createFighterRig(
   teamColorHex: number,
   shadowTexture: THREE.Texture,
   maxAnisotropy: number,
+  options?: FighterRigOptions,
 ): FighterRig {
+  const role: TownUnitRole = options?.role ?? 'master';
+  const effectivePantsColor = options?.pantsColorOverride ?? config.pantsColor;
+  const effectivePantsAccent = options?.pantsAccentOverride ?? config.pantsAccent;
+
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
   const mapSets: PBRMapSet[] = [];
@@ -923,12 +938,17 @@ export function createFighterRig(
   const skinMaps = createSkinPBRMaps(config.skinColor, maxAnisotropy);
   const torsoAlbedo = createTorsoShadingMap(config, maxAnisotropy);
   const faceAlbedo = createPortraitFaceTexture(config, maxAnisotropy);
-  const pantsMaps = createFabricPBRMaps(config.pantsColor, config.pantsAccent, maxAnisotropy, {
-    withKneePanels: config.id === 'middle_eastern',
-  });
+  const pantsMaps = createFabricPBRMaps(
+    role === 'healer' ? 0xf1f5f9 : effectivePantsColor,
+    role === 'healer' ? 0x10b981 : effectivePantsAccent,
+    maxAnisotropy,
+    {
+      withKneePanels: config.id === 'middle_eastern' && role !== 'healer',
+    },
+  );
   const beltMaps = createFabricPBRMaps(config.beltColor, 0x090a0c, maxAnisotropy);
   const gloveMaps = createLeatherPBRMaps(config.gloveColor, maxAnisotropy);
-  const wrapMaps = createWristWrapPBRMaps(0xe7e2d8, config.pantsAccent, maxAnisotropy);
+  const wrapMaps = createWristWrapPBRMaps(0xe7e2d8, effectivePantsAccent, maxAnisotropy);
   mapSets.push(skinMaps, pantsMaps, beltMaps, gloveMaps, wrapMaps);
   extraTextures.push(torsoAlbedo, faceAlbedo);
 
@@ -1108,13 +1128,20 @@ export function createFighterRig(
   root.add(teamRing);
 
   const bodyPivot = new THREE.Group();
+  if (options?.scaleOverride && options.scaleOverride !== 1) {
+    bodyPivot.scale.setScalar(options.scaleOverride);
+  }
   root.add(bodyPivot);
 
   const proceduralGroup = new THREE.Group();
   proceduralGroup.scale.set(...config.buildScale);
   bodyPivot.add(proceduralGroup);
 
-  const glbInstance = instantiateCharacterGlb(config.id);
+  const glbInstance = options?.skipGlb
+    ? null
+    : options?.useMinionGlb
+      ? instantiateMinionGlb(config.id)
+      : instantiateCharacterGlb(config.id);
   if (glbInstance) {
     proceduralGroup.visible = false;
     bodyPivot.add(glbInstance.group);
@@ -1299,6 +1326,91 @@ export function createFighterRig(
     mustache.rotation.z = Math.PI / 2;
     mustache.position.set(0, 0.072, 0.11);
     headGroup.add(mustache);
+  }
+
+  // Distinct Town role silhouettes & uniform overlays (all students/guards wear Master's pants color)
+  if (role === 'healer') {
+    // Lady Hospital Healer: white clinic robe, emerald/red medical cross sash, hair bun & soft aura
+    headGroup.scale.setScalar(0.95);
+    const bun = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.068, 12, 10)), hairMat);
+    bun.position.set(0, 0.17, -0.105);
+    headGroup.add(bun);
+
+    const robeMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.72, metalness: 0.02 }),
+    );
+    const coat = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.185, 0.245, 0.62, 16)), robeMat);
+    coat.position.set(0, 0.26, 0);
+    coat.castShadow = true;
+    torsoGroup.add(coat);
+
+    const crossMat = trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xdc2626,
+        emissive: 0x7f1d1d,
+        emissiveIntensity: 0.22,
+        roughness: 0.48,
+      }),
+    );
+    const crossH = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.12, 0.036, 0.02)), crossMat);
+    crossH.position.set(0, 0.36, 0.175);
+    const crossV = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.036, 0.12, 0.02)), crossMat);
+    crossV.position.set(0, 0.36, 0.175);
+    torsoGroup.add(crossH, crossV);
+
+    const healAura = new THREE.Mesh(
+      trackGeo(new THREE.RingGeometry(0.76, 0.92, 32)),
+      trackMat(
+        new THREE.MeshBasicMaterial({
+          color: 0x10b981,
+          transparent: true,
+          opacity: 0.62,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      ),
+    );
+    healAura.rotation.x = -Math.PI / 2;
+    healAura.position.y = 0.032;
+    root.add(healAura);
+  } else if (role === 'guard') {
+    // Hospital Security Guard man: dark navy tactical vest, badge, epaulettes & cap + master pants
+    const vestMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.68, metalness: 0.16 }),
+    );
+    const badgeMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.25, metalness: 0.85 }),
+    );
+    const vest = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.215, 0.19, 0.44, 16)), vestMat);
+    vest.position.set(0, 0.31, 0);
+    vest.scale.set(1.06, 1, 0.82);
+    vest.castShadow = true;
+    torsoGroup.add(vest);
+
+    const badge = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.055, 0.06, 0.02)), badgeMat);
+    badge.position.set(-0.08, 0.38, 0.165);
+    torsoGroup.add(badge);
+
+    [-0.19, 0.19].forEach((ex) => {
+      const ep = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.09, 0.025, 0.08)), badgeMat);
+      ep.position.set(ex, 0.51, 0);
+      torsoGroup.add(ep);
+    });
+
+    const capCrown = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.118, 0.122, 0.085, 16)), vestMat);
+    capCrown.position.set(0, 0.205, 0);
+    const capBrim = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.16, 0.018, 0.095)), vestMat);
+    capBrim.position.set(0, 0.168, 0.115);
+    headGroup.add(capCrown, capBrim);
+  } else if (role === 'attacker' || role === 'defender') {
+    // Dojo student headband matching the master's pants color (plus slightly larger kid head proportion for defender)
+    if (role === 'defender') {
+      headGroup.scale.setScalar(1.16);
+    }
+    const band = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.114, 0.016, 8, 20)), pantsMat);
+    band.rotation.x = Math.PI / 2;
+    band.position.set(0, 0.162, 0.004);
+    headGroup.add(band);
   }
 
   // Sculpted Anatomical Arms
