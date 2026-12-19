@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   User,
@@ -22,6 +22,7 @@ import {
   isPlayerAdminFrozen,
   PlayerProfile,
   roundUsd,
+  timestampToMillis,
 } from '../game/types';
 import { EntranceAudioStatus, soundEngine } from '../game/audio';
 import {
@@ -35,6 +36,14 @@ import {
   updatePlayerProfile,
 } from '../services/firestoreService';
 import { SafeMediaImage } from './SafeMediaImage';
+
+function toEditablePaymentInput(rawUrl: string): string {
+  const info = formatPaymentLinkDisplay(rawUrl || '');
+  if (info.isPayPalEmail && info.paypalEmail) {
+    return info.paypalEmail;
+  }
+  return rawUrl || '';
+}
 
 interface ProfileModalProps {
   profile: PlayerProfile;
@@ -60,12 +69,51 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [countryCode, setCountryCode] = useState(profile.countryCode || 'US');
   const [adSlotPriceUsd, setAdSlotPriceUsd] = useState(String(profile.adSlotPriceUsd || 50));
-  const [paymentLink, setPaymentLink] = useState(profile.paymentLink || '');
+  const [paymentLink, setPaymentLink] = useState(() =>
+    toEditablePaymentInput(profile.paymentLink || ''),
+  );
   const [flagImageUrl, setFlagImageUrl] = useState(profile.flagImageUrl || '');
   const [entranceSongUrl, setEntranceSongUrl] = useState(profile.entranceSongUrl || '');
   const [entranceSongTitle, setEntranceSongTitle] = useState(
     profile.entranceSongTitle || 'Arkan Arena Walkout',
   );
+  const lastProfileKeyRef = useRef(
+    [
+      profile.uid,
+      timestampToMillis(profile.updatedAt) ?? 0,
+      profile.displayName,
+      profile.countryCode || 'US',
+      profile.adSlotPriceUsd || 50,
+      profile.paymentLink || '',
+      profile.flagImageUrl || '',
+      profile.entranceSongUrl || '',
+      profile.entranceSongTitle || 'Arkan Arena Walkout',
+    ].join('|'),
+  );
+
+  useEffect(() => {
+    const nextKey = [
+      profile.uid,
+      timestampToMillis(profile.updatedAt) ?? 0,
+      profile.displayName,
+      profile.countryCode || 'US',
+      profile.adSlotPriceUsd || 50,
+      profile.paymentLink || '',
+      profile.flagImageUrl || '',
+      profile.entranceSongUrl || '',
+      profile.entranceSongTitle || 'Arkan Arena Walkout',
+    ].join('|');
+    if (nextKey === lastProfileKeyRef.current) return;
+    lastProfileKeyRef.current = nextKey;
+    setDisplayName(profile.displayName);
+    setCountryCode(profile.countryCode || 'US');
+    setAdSlotPriceUsd(String(profile.adSlotPriceUsd || 50));
+    setPaymentLink(toEditablePaymentInput(profile.paymentLink || ''));
+    setFlagImageUrl(profile.flagImageUrl || '');
+    setEntranceSongUrl(profile.entranceSongUrl || '');
+    setEntranceSongTitle(profile.entranceSongTitle || 'Arkan Arena Walkout');
+  }, [profile]);
+
   const [saving, setSaving] = useState(false);
   const [retryingLoad, setRetryingLoad] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -246,7 +294,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSave} className="flex-1 space-y-4 overflow-y-auto p-5">
+        <form onSubmit={handleSave} noValidate className="flex-1 space-y-4 overflow-y-auto p-5">
           {signedInEmail && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-[#0E1117] px-3 py-2 text-[11px] text-slate-300">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -465,7 +513,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               </label>
               <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
                 {ENTRANCE_ANTHEM_PRESETS.map((preset) => {
-                  const active = entranceSongTitle === preset.title && !entranceSongUrl;
+                  const active = entranceSongTitle === preset.title && !entranceSongUrl.trim();
                   return (
                     <button
                       key={preset.id}

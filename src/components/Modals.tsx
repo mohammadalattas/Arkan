@@ -1,17 +1,17 @@
-import React from 'react';
-import { X, RotateCcw, Home, Play, Film, Flag, Music, Swords } from 'lucide-react';
+import React, { useState } from 'react';
+import { X, RotateCcw, Home, Play, Film, Flag, Music, Swords, Monitor, Smartphone } from 'lucide-react';
 import { CareerStats, FighterHUDState, getCountryOption } from '../game/types';
 import { SafeMediaImage } from './SafeMediaImage';
 
-const CONTROL_ROWS: Array<{ key: string; action: string }> = [
-  { key: 'W / S / A / D', action: 'First-person movement Forward / Back / Strafe Left & Right' },
+const PC_CONTROL_ROWS: Array<{ key: string; action: string }> = [
+  { key: 'W / S / A / D', action: 'Move Forward / Back / Strafe Left & Right' },
   { key: 'S (Tap)', action: 'Stop sprint / cancel attack windup' },
-  { key: 'Mouse Look', action: 'First-person 360° aim (Click arena to lock · aim up for HEAD)' },
+  { key: 'Mouse Look', action: '360° aim (Click arena to lock · aim up for HEAD)' },
   { key: 'Right Click', action: 'Attack targeted fighter directly' },
   { key: 'Q', action: 'Left hand punch (style-authentic technique)' },
   { key: 'E', action: 'Right hand punch (style-authentic technique)' },
   { key: 'F', action: 'Kick (Muay Thai shin, Shaolin crescent, Capoeira Meia Lua, Karate Mawashi)' },
-  { key: 'Shift', action: 'Block while moving (1–2 HP chip dmg · mobile tracks nearest target) or escape capture' },
+  { key: 'Shift', action: 'Block while moving (1–2 HP chip dmg) or escape capture' },
   { key: 'Shift + C', action: 'Capture attacking or grounded limb (standing or on ground)' },
   { key: 'V', action: 'Break captured limb within 2s (standing or on ground · instant KO)' },
   { key: 'Space', action: 'Big jump attack forward (or back-off leap with S)' },
@@ -20,44 +20,108 @@ const CONTROL_ROWS: Array<{ key: string; action: string }> = [
   { key: 'T', action: 'The Town: Switch control (Master / Attacker / Defender)' },
   { key: 'B', action: 'Toggle run / sprint' },
   { key: 'P', action: 'Toggle scoreboard' },
-  { key: 'Tab', action: 'Toggle control keys' },
+  { key: 'Tab', action: 'Toggle this guide' },
 ];
 
-export const ControlsModal: React.FC<{ onClose: () => void }> = ({ onClose }) => {
+const MOBILE_CONTROL_ROWS: Array<{ key: string; action: string }> = [
+  { key: 'Left Joystick', action: 'Move forward, back, and strafe in any direction (W/A/S/D)' },
+  { key: 'Slide Screen', action: 'Drag anywhere on open screen to rotate 360° camera' },
+  { key: 'AIM Circle', action: 'Hold to lock onto nearest target, then slide onto any attack or release' },
+  { key: 'L PUNCH / R PUNCH', action: 'Tap or slide from AIM for left or right hand strikes' },
+  { key: 'KICK', action: 'Tap or slide from AIM for your style kick' },
+  { key: 'BLOCK', action: 'Hold to block (1–2 HP chip dmg), track nearest target, or escape capture' },
+  { key: 'CATCH', action: 'Tap or slide from AIM to capture an attacking or grounded limb' },
+  { key: 'BREAK', action: 'Tap within 2s of a capture to break the limb (instant KO)' },
+  { key: 'JUMP', action: 'Tap or slide from AIM for a forward jump stomp (or leap back)' },
+  { key: 'RUN', action: 'Toggle sprint on or off (above left joystick)' },
+  { key: 'STOP', action: 'Stop sprint / cancel attack windup immediately' },
+  { key: 'STAND', action: 'Stand back up when knocked down (lights up amber)' },
+  { key: 'SWAP', action: 'The Town: Switch control (Master / Attacker / Defender)' },
+  { key: 'Top Style / Cam', action: 'Switch fighting style (1–4) or toggle 1P / 3P view' },
+];
+
+export const ControlsModal: React.FC<{
+  onClose: () => void;
+  defaultMode?: 'pc' | 'mobile';
+}> = ({ onClose, defaultMode = 'pc' }) => {
+  const [guideMode, setGuideMode] = useState<'pc' | 'mobile'>(defaultMode);
+  const rows = guideMode === 'pc' ? PC_CONTROL_ROWS : MOBILE_CONTROL_ROWS;
+  const isMobileGuide = guideMode === 'mobile';
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
       <div className="w-full max-w-3xl bg-[#11151C] border border-white/14 rounded-xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
-        <div className="flex items-center justify-between px-5 py-4 border-b border-white/10">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-white/10">
           <div>
             <h2 className="font-display text-2xl font-bold text-white tracking-wide">
-              Control Keys &amp; Combat Rules
+              Combat Guide &amp; Controls
             </h2>
-            <p className="text-xs text-slate-400">Press Tab or Esc to close</p>
+            <p className="text-xs text-slate-400">
+              {isMobileGuide
+                ? 'Touch screen controls & combat rules'
+                : 'Press Tab or Esc to close'}
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close controls"
-            className="p-2 rounded-lg bg-[#1a202c] hover:bg-[#252d3d] text-slate-300 cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+
+          <div className="flex items-center gap-2">
+            <div className="inline-flex rounded-lg border border-white/12 bg-[#0B0E14] p-0.5">
+              <button
+                type="button"
+                onClick={() => setGuideMode('pc')}
+                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  guideMode === 'pc'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                PC Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => setGuideMode('mobile')}
+                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                  guideMode === 'mobile'
+                    ? 'bg-sky-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                Mobile Mode
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close controls"
+              className="p-2 rounded-lg bg-[#1a202c] hover:bg-[#252d3d] text-slate-300 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         <div className="p-5 overflow-y-auto grid grid-cols-1 md:grid-cols-2 gap-5">
           <div>
-            <h3 className="text-xs font-semibold text-amber-400 mb-2.5 tracking-wide">
-              Key Bindings
+            <h3
+              className={`text-xs font-semibold mb-2.5 tracking-wide ${
+                isMobileGuide ? 'text-sky-400' : 'text-amber-400'
+              }`}
+            >
+              {isMobileGuide ? 'Mobile Touch Controls' : 'PC Key Bindings'}
             </h3>
             <div className="divide-y divide-white/8 border border-white/10 rounded-lg overflow-hidden">
-              {CONTROL_ROWS.map((row) => (
+              {rows.map((row) => (
                 <div
                   key={row.key}
                   className="flex items-center justify-between gap-3 px-3 py-2 bg-[#151a24] text-xs"
                 >
                   <span
                     translate="no"
-                    className="notranslate font-mono-nums font-bold text-amber-400 whitespace-nowrap"
+                    className={`notranslate font-mono-nums font-bold whitespace-nowrap ${
+                      isMobileGuide ? 'text-sky-300' : 'text-amber-400'
+                    }`}
                   >
                     {row.key}
                   </span>
@@ -68,7 +132,11 @@ export const ControlsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
           </div>
 
           <div className="flex flex-col gap-3">
-            <h3 className="text-xs font-semibold text-amber-400 tracking-wide">
+            <h3
+              className={`text-xs font-semibold tracking-wide ${
+                isMobileGuide ? 'text-sky-400' : 'text-amber-400'
+              }`}
+            >
               Arkan Damage &amp; Finisher Rules
             </h3>
             <div className="space-y-2.5 text-xs text-slate-300 leading-relaxed bg-[#151a24] border border-white/10 rounded-lg p-4">
@@ -79,28 +147,89 @@ export const ControlsModal: React.FC<{ onClose: () => void }> = ({ onClose }) =>
                 reduces damage to very low chip damage (1 HP melee, 2 HP jump stomp).
               </p>
               <p>
-                <strong className="text-white">2x Headshot Knockdown:</strong> Aim high with the
-                mouse to land headshots. Two headshots knock the fighter flat onto the ground and
-                deal 25% max health damage. Press{' '}
-                <span className="text-amber-400 font-mono-nums">R</span> to stand back up.
+                <strong className="text-white">2x Headshot Knockdown:</strong>{' '}
+                {isMobileGuide
+                  ? 'Slide the camera slightly upward or hold AIM to land headshots.'
+                  : 'Aim high with the mouse to land headshots.'}{' '}
+                Two headshots knock the fighter flat onto the ground and deal 25% max health damage.{' '}
+                {isMobileGuide ? (
+                  <>
+                    Tap <span className="text-sky-300 font-mono-nums">STAND</span> to get back up.
+                  </>
+                ) : (
+                  <>
+                    Press <span className="text-amber-400 font-mono-nums">R</span> to stand back up.
+                  </>
+                )}
               </p>
               <p>
                 <strong className="text-white">Jump Stomp &amp; Face Finisher:</strong> Jumping onto
-                an opponent&apos;s body (<span className="text-amber-400 font-mono-nums">Space</span>
+                an opponent&apos;s body (
+                {isMobileGuide ? (
+                  <span className="text-sky-300 font-mono-nums">JUMP</span>
+                ) : (
+                  <span className="text-amber-400 font-mono-nums">Space</span>
+                )}
                 ) deals 25% health unless blocked (2 HP chip if blocked). Jumping onto a downed
                 fighter&apos;s <strong className="text-red-400">face</strong> ends the fight
                 immediately unless they hold{' '}
-                <span className="text-amber-400 font-mono-nums">Shift</span> to block!
+                {isMobileGuide ? (
+                  <span className="text-sky-300 font-mono-nums">BLOCK</span>
+                ) : (
+                  <span className="text-amber-400 font-mono-nums">Shift</span>
+                )}{' '}
+                to block!
               </p>
               <p>
                 <strong className="text-white">Capture &amp; Break (Standing or On Ground):</strong>{' '}
-                Press <span className="text-amber-400 font-mono-nums">Shift + C</span> whether
-                standing or downed on the ground to catch an incoming attack or grab a downed
-                opponent&apos;s limb. Press <span className="text-amber-400 font-mono-nums">V</span>{' '}
-                within 2 seconds to break the limb and drain all remaining health! If captured,
-                press <span className="text-amber-400 font-mono-nums">Shift</span> to release.
+                {isMobileGuide ? (
+                  <>
+                    Tap <span className="text-sky-300 font-mono-nums">CATCH</span> whether standing
+                    or downed on the ground to catch an incoming attack or grab a limb. Tap{' '}
+                    <span className="text-sky-300 font-mono-nums">BREAK</span> within 2 seconds to
+                    break it for an instant KO. If captured, hold{' '}
+                    <span className="text-sky-300 font-mono-nums">BLOCK</span> to release.
+                  </>
+                ) : (
+                  <>
+                    Press <span className="text-amber-400 font-mono-nums">Shift + C</span> whether
+                    standing or downed on the ground to catch an incoming attack or grab a downed
+                    opponent&apos;s limb. Press{' '}
+                    <span className="text-amber-400 font-mono-nums">V</span> within 2 seconds to
+                    break the limb and drain all remaining health! If captured, press{' '}
+                    <span className="text-amber-400 font-mono-nums">Shift</span> to release.
+                  </>
+                )}
+              </p>
+              <p>
+                <strong className="text-white">The Town (2v2 Dojos):</strong> Two allied Dojos fight
+                together against two rival Dojos. Step inside either allied Hospital to heal with
+                your Healer, protect your Master (losing your Master ends your match), and{' '}
+                {isMobileGuide ? (
+                  <>
+                    tap <span className="text-sky-300 font-mono-nums">SWAP</span>
+                  </>
+                ) : (
+                  <>
+                    press <span className="text-amber-400 font-mono-nums">T</span>
+                  </>
+                )}{' '}
+                to switch between your Master, Attackers, and Defenders.
               </p>
             </div>
+            {isMobileGuide && (
+              <div className="rounded-lg border border-sky-500/25 bg-sky-950/25 px-3.5 py-2.5 text-[11px] text-sky-200 leading-relaxed">
+                <strong className="text-white">Quick Tip:</strong> You can tap any attack button
+                directly with your thumb, or hold <span className="font-mono-nums font-bold">AIM</span>{' '}
+                in the corner and slide onto <span className="font-mono-nums font-bold">BLOCK</span>,{' '}
+                <span className="font-mono-nums font-bold">KICK</span>,{' '}
+                <span className="font-mono-nums font-bold">L PUNCH</span>,{' '}
+                <span className="font-mono-nums font-bold">R PUNCH</span>,{' '}
+                <span className="font-mono-nums font-bold">CATCH</span>,{' '}
+                <span className="font-mono-nums font-bold">BREAK</span>, or{' '}
+                <span className="font-mono-nums font-bold">JUMP</span> in one motion.
+              </div>
+            )}
           </div>
         </div>
       </div>

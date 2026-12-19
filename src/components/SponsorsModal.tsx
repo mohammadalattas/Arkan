@@ -163,10 +163,19 @@ export const SponsorsModal: React.FC<SponsorsModalProps> = ({
   useEffect(() => {
     loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentProfile?.uid]);
+  }, [
+    currentProfile?.uid,
+    currentProfile?.adSlotPriceUsd,
+    currentProfile?.paymentLink,
+    currentProfile?.entranceSongTitle,
+  ]);
 
-  const selectedTarget =
+  const rawTarget =
     players.find((p) => p.uid === targetUid) ?? initialTargetPlayer ?? null;
+  const selectedTarget =
+    rawTarget && currentProfile && rawTarget.uid === currentProfile.uid
+      ? currentProfile
+      : rawTarget;
 
   const handleSubmitProposal = async (e: React.FormEvent) => {
     e.preventDefault();

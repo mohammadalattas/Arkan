@@ -1112,7 +1112,12 @@ function ArkanAppInner() {
       )}
 
       {/* Controls Overlay (Tab) */}
-      {showControls && <ControlsModal onClose={() => setShowControls(false)} />}
+      {showControls && (
+        <ControlsModal
+          defaultMode={touchControlsEnabled ? 'mobile' : 'pc'}
+          onClose={() => setShowControls(false)}
+        />
+      )}
 
       {/* Scoreboard Overlay (P) */}
       {showScoreboard && (

@@ -459,7 +459,7 @@ function buildSanitizedPlayerWriteDoc(
     !adminOverrides?.accountStatus &&
     rawAccStatus === 'frozen' &&
     rawFrozenUntil !== null &&
-    rawFrozenUntil.toMillis() <= Date.now() - 5000;
+    rawFrozenUntil.toMillis() <= Date.now() - 60_000;
   const accountStatus: AccountModerationStatus = timedFreezeExpired ? 'active' : rawAccStatus;
   const frozenUntil = accountStatus === 'frozen' ? rawFrozenUntil : null;
   const accountNote = timedFreezeExpired
@@ -467,7 +467,7 @@ function buildSanitizedPlayerWriteDoc(
     : adminOverrides && typeof adminOverrides.accountNote === 'string'
       ? adminOverrides.accountNote.trim().slice(0, 160)
       : typeof raw.accountNote === 'string'
-        ? raw.accountNote.trim().slice(0, 160)
+        ? raw.accountNote.slice(0, 160)
         : '';
 
   return {
@@ -911,6 +911,7 @@ export async function updatePlayerProfile(
       flagImageUrl: safeFlag,
       entranceSongUrl: safeSong,
       entranceSongTitle: safeTitle,
+      updatedAt: Date.now(),
     });
     saveCachedPlayerProfile(next);
     return next;
@@ -931,7 +932,58 @@ export async function updatePlayerProfile(
     }
   };
 
+  let stage = 'auth_check';
+  let lastRawForDiag: Record<string, unknown> | undefined;
+  let lastDocExists: boolean | null = null;
+  let lastIsAdmin = false;
+
+  const buildDiagnosticSummary = (): string => {
+    const keys = lastRawForDiag ? Object.keys(lastRawForDiag) : [];
+    const missingKeys = lastRawForDiag
+      ? PLAYER_SCHEMA_KEYS.filter((k) => !(k in lastRawForDiag!))
+      : [];
+    const extraKeys = lastRawForDiag
+      ? keys.filter((k) => !PLAYER_SCHEMA_KEY_SET.has(k))
+      : [];
+    const createdAtKind = !lastRawForDiag
+      ? 'none'
+      : lastRawForDiag.createdAt instanceof Timestamp
+        ? 'timestamp'
+        : typeof lastRawForDiag.createdAt;
+    const subDue = lastRawForDiag ? String(lastRawForDiag.subscriptionDueUsd ?? 'missing') : 'n/a';
+    const subStatus = lastRawForDiag ? String(lastRawForDiag.subscriptionStatus ?? 'missing') : 'n/a';
+    const accStatus = lastRawForDiag ? String(lastRawForDiag.accountStatus ?? 'missing') : 'n/a';
+    const flagStatus = lastRawForDiag ? String(lastRawForDiag.flagStatus ?? 'missing') : 'n/a';
+    const songStatus = lastRawForDiag ? String(lastRawForDiag.songStatus ?? 'missing') : 'n/a';
+    const parts = [
+      `stage=${stage}`,
+      `docExists=${lastDocExists === null ? 'unknown' : String(lastDocExists)}`,
+      `admin=${lastIsAdmin ? 'yes' : 'no'}`,
+      `emailVerified=${String(Boolean(currentUser?.emailVerified))}`,
+      `price=${safePrice}`,
+      `payLen=${safePaymentLink.length}`,
+      `flagLen=${safeFlag.length}`,
+      `songLen=${safeSong.length}`,
+      `nameLen=${safeName.length}`,
+      `titleLen=${safeTitle.length}`,
+    ];
+    if (lastRawForDiag) {
+      parts.push(
+        `createdAt=${createdAtKind}`,
+        `acc=${accStatus}`,
+        `sub=${subStatus}(${subDue})`,
+        `flagSt=${flagStatus}`,
+        `songSt=${songStatus}`,
+      );
+      if (missingKeys.length > 0) parts.push(`missing=[${missingKeys.join(',')}]`);
+      if (extraKeys.length > 0) parts.push(`extra=[${extraKeys.join(',')}]`);
+    }
+    return parts.join(' ');
+  };
+
   try {
+    stage = 'read';
+    lastIsAdmin = currentUser.email?.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
     let existingSnap;
     try {
       existingSnap = await fetchAuthoritativePlayerSnap();
@@ -943,7 +995,13 @@ export async function updatePlayerProfile(
       throw err;
     }
 
+    lastDocExists = existingSnap.exists();
+    if (existingSnap.exists()) {
+      lastRawForDiag = existingSnap.data() as Record<string, unknown>;
+    }
+
     const createNewProfileDoc = async (): Promise<PlayerProfile> => {
+      stage = 'create';
       const createdProfile: PlayerProfile = {
         uid,
         displayName: safeName,
@@ -977,7 +1035,7 @@ export async function updatePlayerProfile(
       const normalized = normalizeProfile({
         ...createdProfile,
         createdAt: undefined,
-        updatedAt: undefined,
+        updatedAt: Date.now(),
       });
       saveCachedPlayerProfile(normalized);
       return normalized;
@@ -1006,14 +1064,17 @@ export async function updatePlayerProfile(
     };
 
     const writeWithServerMigration = async (fallbackRaw?: Record<string, unknown>) => {
+      stage = 'migrate_read';
       let latestRaw = fallbackRaw;
       try {
         const freshSnap = await withTimeout(getDocFromServer(ref), 8000, 'Profile refresh');
+        lastDocExists = freshSnap.exists();
         if (!freshSnap.exists()) {
           await createNewProfileDoc();
           return;
         }
         latestRaw = freshSnap.data() as Record<string, unknown>;
+        lastRawForDiag = latestRaw;
       } catch (readErr) {
         if (isPermissionError(readErr)) {
           await withTimeout(currentUser!.getIdToken(true), 6000, 'Token refresh').catch(() => {});
@@ -1023,11 +1084,13 @@ export async function updatePlayerProfile(
             'Profile refresh retry',
           ).catch(() => null);
           if (retriedSnap) {
+            lastDocExists = retriedSnap.exists();
             if (!retriedSnap.exists()) {
               await createNewProfileDoc();
               return;
             }
             latestRaw = retriedSnap.data() as Record<string, unknown>;
+            lastRawForDiag = latestRaw;
           }
         }
       }
@@ -1035,8 +1098,34 @@ export async function updatePlayerProfile(
         await createNewProfileDoc();
         return;
       }
+      lastRawForDiag = latestRaw;
+      stage = 'migrate_set';
       const migratedDoc = buildSanitizedPlayerWriteDoc(latestRaw, uid, profileOverrides);
-      await withTimeout(setDoc(ref, migratedDoc), 10000, 'Profile save');
+      try {
+        await withTimeout(setDoc(ref, migratedDoc), 10000, 'Profile save');
+      } catch (migErr) {
+        if (isPermissionError(migErr)) {
+          stage = 'migrate_retry';
+          const fallbackAccountStatus: AccountModerationStatus =
+            latestRaw.accountStatus === 'frozen' || latestRaw.accountStatus === 'blocked'
+              ? latestRaw.accountStatus
+              : 'active';
+          const safeDoc = buildSanitizedPlayerWriteDoc(latestRaw, uid, profileOverrides, {
+            accountStatus: fallbackAccountStatus,
+            frozenUntil:
+              fallbackAccountStatus === 'frozen'
+                ? toFirestoreTimestamp(latestRaw.frozenUntil)
+                : null,
+            accountNote:
+              typeof latestRaw.accountNote === 'string'
+                ? latestRaw.accountNote.slice(0, 160)
+                : '',
+          });
+          await withTimeout(setDoc(ref, safeDoc), 10000, 'Profile save retry');
+        } else {
+          throw migErr;
+        }
+      }
     };
 
     if (!existingSnap.exists()) {
@@ -1052,6 +1141,8 @@ export async function updatePlayerProfile(
           ).catch(() => null);
           if (serverRetrySnap?.exists()) {
             const serverRaw = serverRetrySnap.data() as Record<string, unknown>;
+            lastDocExists = true;
+            lastRawForDiag = serverRaw;
             const serverCur = normalizeProfile({ ...(serverRaw as Partial<PlayerProfile>), uid });
             if (isPlayerAccountFrozen(serverCur)) {
               throw new Error(formatFrozenErrorMessage(serverCur));
@@ -1067,6 +1158,7 @@ export async function updatePlayerProfile(
     }
 
     const raw = existingSnap.data() as Record<string, unknown>;
+    lastRawForDiag = raw;
     const curProfile = normalizeProfile({ ...(raw as Partial<PlayerProfile>), uid });
     if (isPlayerAccountFrozen(curProfile)) {
       throw new Error(formatFrozenErrorMessage(curProfile));
@@ -1078,6 +1170,7 @@ export async function updatePlayerProfile(
     if (hasExpiredFreeze) {
       await writeWithServerMigration(raw);
     } else {
+      stage = 'update';
       try {
         await withTimeout(
           updateDoc(ref, {
@@ -1102,6 +1195,16 @@ export async function updatePlayerProfile(
   } catch (err) {
     if (isQuotaError(err)) {
       markFirestoreQuotaExceededFromError(err);
+    }
+    const diag = buildDiagnosticSummary();
+    console.error('Profile save diagnostic:', diag);
+    if (isPermissionError(err)) {
+      const msg = err instanceof Error ? err.message : String(err);
+      handleFirestoreError(
+        new Error(`${msg} [${diag}]`),
+        OperationType.UPDATE,
+        `players/${uid}`,
+      );
     }
     handleFirestoreError(err, OperationType.UPDATE, `players/${uid}`);
   }
